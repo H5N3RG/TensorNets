@@ -130,7 +130,7 @@ TensorNets includes a built-in **Training Agent** directly in the Web UI and CLI
 - **Provider & Auth Flexibility:**
   - **Generic OpenAI-compatible endpoints** (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, other TensorNets `/v1` nodes, or any custom URL)
   - **Anthropic Messages API** (`/v1/messages`)
-  - **Optional ChatGPT / Claude Sign-In** via OAuth 2.0 PKCE or pasted setup/access token (works on both localhost and headless/remote homelab servers)
+  - **Optional Sign in with ChatGPT (OpenAI SIWC)** via official Open-Source OAuth 2.0 PKCE (`127.0.0.1` loopback callback, dynamic registration or configurable `client_id`, Responses API `/v1/responses`) plus Anthropic via API key
   - Raw keys and OAuth tokens are **never** written to `config.json`; sign-in tokens are stored locally in `.tensornets/agent_auth.json`, `.tensornets/peers.json` (`0600`), and API keys can be referenced via environment variable names (`api_key_env`).
 - **Safety Modes:** **Ask** (default) runs read-only tools immediately and pauses for explicit inline approval before any mutating tool (`apply_preset`, `update_training_config`, `start_training`, `stop_training`); **Auto** executes enabled tools autonomously.
 

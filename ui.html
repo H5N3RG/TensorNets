@@ -225,14 +225,13 @@
     <h2>Providers &amp; Endpoints</h2>
     <button id="agent-open-drawer-from-cfg" type="button" class="primary">Open Agent Chat</button>
   </div>
-  <p class="muted">Configure any OpenAI-compatible endpoint (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, or another TensorNets node), Anthropic API, or optional ChatGPT/Claude Sign-In. Raw API keys and OAuth tokens are never written to <code>config.json</code>.</p>
+  <p class="muted">Configure any OpenAI-compatible endpoint (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, or another TensorNets node), Anthropic API (API key), or official Sign in with ChatGPT. Raw API keys and OAuth tokens are never written to <code>config.json</code>.</p>
   <div id="agent-provider-list" class="muted small">Loading providers …</div>
   <div id="agent-auth-panel" class="pair-card" style="margin-top:14px" hidden>
     <div class="cardhead"><h3 id="agent-auth-title">Provider Sign-In</h3><button id="agent-auth-close" type="button" class="subtle">Close</button></div>
     <p class="small muted" id="agent-auth-note">Optional user-initiated sign-in. Credentials are stored locally in <code>.tensornets/agent_auth.json</code> (0600 permissions).</p>
     <div class="controls" style="margin-bottom:10px">
-      <button id="agent-auth-start" type="button" class="primary">Start OAuth Sign-In</button>
-      <button id="agent-auth-import-codex" type="button" hidden>Import from ~/.codex/auth.json</button>
+      <button id="agent-auth-start" type="button" class="primary">Continue with ChatGPT</button>
       <button id="agent-auth-signout" type="button" class="subtle">Sign Out</button>
       <span id="agent-auth-status" class="small muted"></span>
     </div>
@@ -248,7 +247,7 @@
     <form id="agent-auth-complete-form">
       <div class="grid">
         <label class="field span2">Callback URL or Authorization Code (OAuth PKCE)
-          <input id="agent-auth-code" type="text" placeholder="Paste full http://localhost:1455/auth/callback?code=... or code#state" autocomplete="off">
+          <input id="agent-auth-code" type="text" placeholder="Paste full http://127.0.0.1:1455/auth/callback?code=...&amp;state=...&amp;client_id=..." autocomplete="off">
         </label>
         <label class="field span2">Or paste Access / Setup Token directly (ideal for headless/remote servers)
           <input id="agent-auth-token" type="password" placeholder="Paste setup-token or access token" autocomplete="off">
@@ -276,9 +275,8 @@
           <option value="openwebui">Open WebUI (OpenAI-Compatible)</option>
           <option value="tensornets">Local TensorNets Node (/v1)</option>
           <option value="custom">Custom OpenAI-Compatible Endpoint</option>
-          <option value="anthropic">Anthropic API (Claude)</option>
-          <option value="chatgpt_oauth">ChatGPT Sign-In (OAuth / Token)</option>
-          <option value="claude_oauth">Claude Sign-In (OAuth / Setup-Token)</option>
+          <option value="anthropic">Anthropic API (Claude · API Key)</option>
+          <option value="chatgpt_oauth">Sign in with ChatGPT (OpenAI SIWC)</option>
         </select>
       </label>
       <label class="field">Provider name (ID)
@@ -287,9 +285,8 @@
       <label class="field">Provider type
         <select id="ap-type">
           <option value="openai_compatible">OpenAI-Compatible (/v1/chat/completions)</option>
-          <option value="anthropic">Anthropic Messages API (/v1/messages)</option>
-          <option value="chatgpt_oauth">ChatGPT Sign-In (OAuth PKCE / Token)</option>
-          <option value="claude_oauth">Claude Sign-In (OAuth / Setup-Token)</option>
+          <option value="anthropic">Anthropic Messages API (/v1/messages · API Key)</option>
+          <option value="chatgpt_oauth">Sign in with ChatGPT (OpenAI SIWC · /v1/responses)</option>
         </select>
       </label>
       <label class="field">Auth mode
@@ -305,11 +302,14 @@
       </label>
       <div class="field span2" id="ap-oauth-endpoint" hidden>
         <span class="small muted">Endpoint</span>
-        <div id="ap-oauth-endpoint-summary">ChatGPT Codex Backend (chatgpt.com/backend-api/codex)</div>
+        <div id="ap-oauth-endpoint-summary">OpenAI Responses API (https://api.openai.com/v1)</div>
+        <label class="field" style="margin-top:6px">Client ID (optional — leave blank for dynamic registration)
+          <input id="ap-client-id" type="text" maxlength="256" placeholder="Leave blank for dynamic_agent_client, or enter custom OAuth client_id">
+        </label>
         <details id="ap-oauth-advanced">
           <summary class="small muted">Advanced endpoint override</summary>
           <label class="field">Base URL override
-            <input id="ap-base-url-override" type="url" placeholder="https://chatgpt.com/backend-api/codex">
+            <input id="ap-base-url-override" type="url" placeholder="https://api.openai.com/v1">
           </label>
         </details>
       </div>
@@ -609,8 +609,7 @@ const PROVIDER_PRESETS={
   tensornets:{name:'local-tensornets',type:'openai_compatible',auth_mode:'none',base_url:location.origin+'/v1',model:'tensornets:merged',api_key_env:''},
   custom:{name:'custom-openai',type:'openai_compatible',auth_mode:'api_key_env',base_url:'http://127.0.0.1:8080/v1',model:'my-model',api_key_env:'CUSTOM_API_KEY'},
   anthropic:{name:'anthropic',type:'anthropic',auth_mode:'api_key_env',base_url:'https://api.anthropic.com',model:'claude-sonnet-5-6',api_key_env:'ANTHROPIC_API_KEY'},
-  chatgpt_oauth:{name:'chatgpt',type:'chatgpt_oauth',auth_mode:'oauth',base_url:'https://chatgpt.com/backend-api/codex',model:'gpt-6.2-sol',api_key_env:''},
-  claude_oauth:{name:'claude-signin',type:'claude_oauth',auth_mode:'oauth',base_url:'https://api.anthropic.com',model:'claude-sonnet-5-6',api_key_env:''},
+  chatgpt_oauth:{name:'chatgpt',type:'chatgpt_oauth',auth_mode:'oauth',base_url:'https://api.openai.com/v1',model:'gpt-6.2-sol',api_key_env:'',client_id:''},
 };
 
 function setAgentDrawer(open){
@@ -650,8 +649,9 @@ $('agent-mode-pill').onclick=()=>{
 function authBadge(a){
   if(!a)return '<span class="pill">Unknown</span>';
   if(a.auth_type==='none')return '<span class="pill good">No auth</span>';
+  if(a.plan_usage_enabled===false)return '<span class="pill warn">ChatGPT plan usage not granted</span>';
   if(a.authenticated){
-    const lbl=a.auth_type==='api_key_env'?'Env var set':(a.auth_type==='oauth'?'Signed in (OAuth)':'Token stored');
+    const lbl=a.auth_type==='api_key_env'?'Env var set':(a.auth_type==='oauth'?'Signed in (ChatGPT)':'Token stored');
     return '<span class="pill good">'+esc(lbl)+(a.masked_preview?' · '+esc(a.masked_preview):'')+'</span>';
   }
   if(a.expired)return '<span class="pill warn">Token expired</span>';
@@ -677,21 +677,21 @@ function renderProviderSelects(){
 function renderProvidersList(){
   const box=$('agent-provider-list');
   if(!agentProviders.length){
-    box.innerHTML='<div class="empty">No providers configured yet. Add an OpenAI-compatible endpoint, Anthropic API, or ChatGPT/Claude Sign-In below.</div>';
+    box.innerHTML='<div class="empty">No providers configured yet. Add an OpenAI-compatible endpoint, Anthropic API (API key), or Sign in with ChatGPT below.</div>';
     return;
   }
   box.innerHTML=agentProviders.map(p=>{
-    const needsAuth=p.auth_mode==='oauth'||p.auth_mode==='stored_token'||p.type==='chatgpt_oauth'||p.type==='claude_oauth';
+    const needsAuth=p.auth_mode==='oauth'||p.auth_mode==='stored_token'||p.type==='chatgpt_oauth';
     return '<div class="provider-row" data-pid="'+esc(p.name)+'">'
       +'<div class="provider-row-head">'
       +'<div><b>'+esc(p.name)+'</b> <span class="pill">'+esc(p.type)+'</span> '+(p.enabled?'':'<span class="pill warn">Disabled</span> ')+authBadge(p.auth)+'</div>'
       +'<div class="provider-actions">'
       +'<button type="button" data-p-test="'+esc(p.name)+'">Test</button>'
-      +(needsAuth?'<button type="button" data-p-auth="'+esc(p.name)+'">Sign In / Auth</button>':'')
+      +(needsAuth?'<button type="button" data-p-auth="'+esc(p.name)+'">'+(p.type==='chatgpt_oauth'?'Continue with ChatGPT':'Sign In / Auth')+'</button>':'')
       +'<button type="button" class="subtle" data-p-edit="'+esc(p.name)+'">Edit</button>'
       +'<button type="button" class="subtle" data-p-del="'+esc(p.name)+'">Delete</button>'
       +'</div></div>'
-      +'<div class="small muted">'+esc(isOauthProviderType(p.type)?(p.type==='chatgpt_oauth'&&p.base_url==='https://chatgpt.com/backend-api/codex'?'ChatGPT Codex Backend (chatgpt.com/backend-api/codex)':(p.type==='claude_oauth'&&p.base_url==='https://api.anthropic.com'?'Anthropic Claude Backend (api.anthropic.com)':p.base_url)):p.base_url)+' · model <code>'+esc(p.model)+'</code>'+(p.api_key_env&&!isOauthProviderType(p.type)?' · env <code>'+esc(p.api_key_env)+'</code>':'')+'</div>'
+      +'<div class="small muted">'+esc(isOauthProviderType(p.type)&&p.base_url==='https://api.openai.com/v1'?'OpenAI Responses API (https://api.openai.com/v1)':p.base_url)+' · model <code>'+esc(p.model)+'</code>'+(p.api_key_env&&!isOauthProviderType(p.type)?' · env <code>'+esc(p.api_key_env)+'</code>':'')+(p.client_id?' · client_id <code>'+esc(p.client_id)+'</code>':'')+'</div>'
       +'<div class="small muted" id="ptest-'+esc(p.name)+'"></div>'
       +'</div>';
   }).join('');
@@ -727,19 +727,16 @@ const MODEL_SUGGESTIONS={
   chatgpt_oauth:['gpt-6.2-sol','gpt-6.3-astra','gpt-6.1-terra','gpt-6-luna'],
   openai_compatible:['gpt-6.1-terra','gpt-6.2-sol','gpt-6.3-astra','gpt-6-luna'],
   anthropic:['claude-sonnet-5-6','claude-opus-5-6','claude-haiku-5-5'],
-  claude_oauth:['claude-sonnet-5-6','claude-opus-5-6','claude-haiku-5-5'],
 };
 const OAUTH_ENDPOINT_DEFAULTS={
-  chatgpt_oauth:'https://chatgpt.com/backend-api/codex',
-  claude_oauth:'https://api.anthropic.com',
+  chatgpt_oauth:'https://api.openai.com/v1',
 };
 const OAUTH_ENDPOINT_LABELS={
-  chatgpt_oauth:'ChatGPT Codex Backend (chatgpt.com/backend-api/codex)',
-  claude_oauth:'Anthropic Claude Backend (api.anthropic.com)',
+  chatgpt_oauth:'OpenAI Responses API (https://api.openai.com/v1)',
 };
 let agentAuthPollTimer=null;
 
-function isOauthProviderType(t){return t==='chatgpt_oauth'||t==='claude_oauth'}
+function isOauthProviderType(t){return t==='chatgpt_oauth'}
 
 function fillModelSuggestions(type,models){
   const list=(models&&models.length)?models:(MODEL_SUGGESTIONS[type]||MODEL_SUGGESTIONS.openai_compatible);
@@ -755,7 +752,7 @@ function syncProviderFormForType(){
   if(oauth){
     const def=OAUTH_ENDPOINT_DEFAULTS[t];
     const cur=$('ap-base-url').value.trim();
-    if(!cur||(t==='chatgpt_oauth'&&/^https:\/\/api\.openai\.com(\/v1)?\/?$/.test(cur))){
+    if(!cur||(t==='chatgpt_oauth'&&/^https:\/\/chatgpt\.com\//.test(cur))){
       $('ap-base-url').value=def;
     }
     $('ap-oauth-endpoint-summary').textContent=OAUTH_ENDPOINT_LABELS[t];
@@ -771,7 +768,7 @@ $('ap-type').onchange=()=>{
     $('ap-auth-mode').value='oauth';
     $('ap-base-url').value=OAUTH_ENDPOINT_DEFAULTS[t];
     if(!$('ap-model').value.trim()){
-      $('ap-model').value=t==='chatgpt_oauth'?'gpt-6.2-sol':'claude-sonnet-5-6';
+      $('ap-model').value='gpt-6.2-sol';
     }
   }
   syncProviderFormForType();
@@ -841,11 +838,12 @@ $('ap-preset').onchange=()=>{
   $('ap-base-url').value=p.base_url;
   $('ap-model').value=p.model;
   $('ap-api-key-env').value=p.api_key_env;
+  $('ap-client-id').value=p.client_id||'';
   $('ap-enabled').checked=true;
   syncProviderFormForType();
 };
 
-$('ap-reset').onclick=()=>{$('agent-provider-form').reset();$('ap-enabled').checked=true;$('ap-msg').textContent='';$('ap-models-msg').textContent='';syncProviderFormForType()};
+$('ap-reset').onclick=()=>{$('agent-provider-form').reset();$('ap-client-id').value='';$('ap-enabled').checked=true;$('ap-msg').textContent='';$('ap-models-msg').textContent='';syncProviderFormForType()};
 
 $('agent-provider-form').onsubmit=async e=>{
   e.preventDefault();
@@ -858,6 +856,7 @@ $('agent-provider-form').onsubmit=async e=>{
       base_url:$('ap-base-url').value.trim(),
       model:$('ap-model').value.trim(),
       api_key_env:$('ap-api-key-env').value.trim(),
+      client_id:$('ap-client-id').value.trim(),
       enabled:$('ap-enabled').checked,
     };
     const saved=await api('/api/agent/providers',body);
@@ -881,24 +880,12 @@ function openAuthPanel(pid){
   $('agent-auth-code').value='';
   $('agent-auth-token').value='';
   $('agent-auth-msg').textContent='';
-  $('agent-auth-import-codex').hidden=prov.type!=='chatgpt_oauth';
+  $('agent-auth-start').textContent=prov.type==='chatgpt_oauth'?'Continue with ChatGPT':'Start Sign-In';
   stopAuthPolling();
   $('agent-auth-panel').hidden=false;
 }
 
 $('agent-auth-close').onclick=()=>{$('agent-auth-panel').hidden=true;agentAuthTarget=null;stopAuthPolling()};
-
-$('agent-auth-import-codex').onclick=async()=>{
-  if(!agentAuthTarget)return;
-  $('agent-auth-msg').textContent='Importing ~/.codex/auth.json …';
-  try{
-    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name)+'/import-codex',{});
-    $('agent-auth-status').innerHTML=authBadge(res.auth);
-    $('agent-auth-msg').textContent='Imported ChatGPT credentials from ~/.codex/auth.json.';
-    stopAuthPolling();
-    await loadAgentConfig();
-  }catch(err){$('agent-auth-msg').textContent=err.message}
-};
 
 $('agent-auth-start').onclick=async()=>{
   if(!agentAuthTarget)return;
@@ -988,6 +975,7 @@ $('agent-provider-list').onclick=async e=>{
       $('ap-base-url').value=prov.base_url;
       $('ap-model').value=prov.model;
       $('ap-api-key-env').value=prov.api_key_env||'';
+      $('ap-client-id').value=prov.client_id||'';
       $('ap-enabled').checked=!!prov.enabled;
       $('ap-msg').textContent='Editing '+prov.name;
       syncProviderFormForType();

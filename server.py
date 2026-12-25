@@ -2451,24 +2451,6 @@ def api_agent_auth_status(pid):
     return H().send({"provider": prov["name"], "auth": agent_auth.auth_status(prov["name"], prov)})
 
 
-@app.route("/api/agent/auth/<pid>/import-codex", methods=["POST"])
-def api_agent_auth_import_codex(pid):
-    err = _require_api_token()
-    if err:
-        return err
-    prov = _find_provider(pid)
-    if prov is None:
-        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
-    if prov.get("type") != "chatgpt_oauth":
-        return H().send({"error": "Importing ~/.codex/auth.json is only supported for ChatGPT Sign-In providers."}, code=400)
-    try:
-        status = agent_auth.import_codex_auth(prov["name"])
-    except (ValueError, RuntimeError) as ex:
-        return H().send({"error": str(ex)}, code=400)
-    event("Agent", f"Imported Codex CLI credentials for provider: {prov['name']}")
-    return H().send({"provider": prov["name"], "auth": status})
-
-
 @app.route("/api/agent/auth/<pid>/start", methods=["POST"])
 def api_agent_auth_start(pid):
     err = _require_api_token()
@@ -2481,7 +2463,12 @@ def api_agent_auth_start(pid):
     if perr:
         return perr
     try:
-        res = agent_auth.start_oauth(prov["name"], prov["type"], redirect_uri=str(d.get("redirect_uri") or ""))
+        res = agent_auth.start_oauth(
+            prov["name"],
+            prov["type"],
+            redirect_uri=str(d.get("redirect_uri") or ""),
+            provider_entry=prov,
+        )
         return H().send(res)
     except (ValueError, RuntimeError) as ex:
         return H().send({"error": str(ex)}, code=400)
@@ -2522,7 +2509,7 @@ def api_agent_auth_delete(pid):
     prov = _find_provider(pid)
     if prov is None:
         return H().send({"error": f"Provider '{pid}' not found"}, code=404)
-    agent_auth.delete_token(prov["name"])
+    agent_auth.sign_out(prov["name"])
     event("Agent", f"Signed out provider: {prov['name']}")
     return H().send({"provider": prov["name"], "auth": agent_auth.public_status(prov["name"], prov)})
 

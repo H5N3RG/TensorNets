@@ -3,6 +3,7 @@ import copy
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import re
 import os
@@ -52,7 +53,7 @@ def default_firewall():
         'denylist': [],
     }
 
-PROVIDER_TYPES = ('openai_compatible', 'anthropic', 'chatgpt_oauth', 'claude_oauth')
+PROVIDER_TYPES = ('openai_compatible', 'anthropic', 'chatgpt_oauth')
 PROVIDER_AUTH_MODES = ('none', 'api_key_env', 'oauth', 'stored_token')
 AGENT_AUTONOMY_MODES = ('ask', 'auto')
 
@@ -749,7 +750,7 @@ def load():
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
     cfg['instance'] = validate_instance(raw.get('instance'), base=cfg.get('instance'))
     cfg['firewall'] = validate_firewall(cfg.get('firewall', {}))
-    cfg['providers'] = validate_providers(cfg.get('providers', []))
+    cfg['providers'] = validate_providers(_migrate_legacy_providers(cfg.get('providers', [])))
     cfg['agent'] = validate_agent(cfg.get('agent', {}))
     return cfg
 
@@ -1548,15 +1549,53 @@ _FORBIDDEN_PROVIDER_KEYS = frozenset({
 _FORBIDDEN_HEADER_NAMES = frozenset({
     'authorization', 'x-api-key', 'api-key', 'cookie', 'x-token', 'x-broker-token',
 })
+_LOG = logging.getLogger('tensornets.config')
 _DEFAULT_PROVIDER_BASE_URLS = {
     'anthropic': 'https://api.anthropic.com',
-    'chatgpt_oauth': 'https://chatgpt.com/backend-api/codex',
-    'claude_oauth': 'https://api.anthropic.com',
+    'chatgpt_oauth': 'https://api.openai.com/v1',
 }
-_LEGACY_CHATGPT_OAUTH_BASE_URLS = frozenset({
-    'https://api.openai.com/v1',
-    'https://api.openai.com',
-})
+
+
+def _migrate_legacy_providers(raw):
+    """Migrate removed/legacy provider entries from existing config.json without crashing startup.
+
+    Legacy 'claude_oauth' providers are disabled, converted to API-key Anthropic entries,
+    and any stored tokens for them are deleted from .tensornets/agent_auth.json.
+    """
+    if not isinstance(raw, list):
+        return raw
+    migrated = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            migrated.append(entry)
+            continue
+        ptype = str(entry.get('type', '') or '').strip().lower()
+        if ptype == 'claude_oauth':
+            name = str(entry.get('name', '') or '').strip()
+            _LOG.warning(
+                "Legacy provider '%s' used removed type 'claude_oauth'. "
+                "It has been disabled and converted to 'anthropic' (API key via ANTHROPIC_API_KEY); "
+                "any stored OAuth tokens for this provider have been deleted.",
+                name or '<unnamed>',
+            )
+            if name:
+                try:
+                    import agent_auth
+                    agent_auth.delete_token(name)
+                except Exception:
+                    pass
+            updated = dict(entry)
+            updated['type'] = 'anthropic'
+            updated['enabled'] = False
+            updated['auth_mode'] = 'api_key_env'
+            if not str(updated.get('api_key_env', '') or '').strip():
+                updated['api_key_env'] = 'ANTHROPIC_API_KEY'
+            if not str(updated.get('base_url', '') or '').strip():
+                updated['base_url'] = _DEFAULT_PROVIDER_BASE_URLS['anthropic']
+            migrated.append(updated)
+            continue
+        migrated.append(entry)
+    return migrated
 
 
 def validate_providers(raw):
@@ -1601,9 +1640,8 @@ def validate_providers(raw):
         base_url = str(entry.get('base_url', '') or '').strip().rstrip('/')
         if not base_url and ptype in _DEFAULT_PROVIDER_BASE_URLS:
             base_url = _DEFAULT_PROVIDER_BASE_URLS[ptype]
-        # Migrate the legacy Phase 7 default: ChatGPT Sign-In tokens only work against the
-        # ChatGPT Codex Responses backend, never against the public OpenAI API endpoint.
-        if ptype == 'chatgpt_oauth' and base_url in _LEGACY_CHATGPT_OAUTH_BASE_URLS:
+        # Migrate any legacy chatgpt.com base_url to the official OpenAI Responses API endpoint.
+        if ptype == 'chatgpt_oauth' and base_url and urlsplit(base_url).hostname == 'chatgpt.com':
             base_url = _DEFAULT_PROVIDER_BASE_URLS['chatgpt_oauth']
         if not base_url:
             raise ValueError(f"providers[{i}].base_url is required.")
@@ -1627,7 +1665,7 @@ def validate_providers(raw):
 
         default_auth_mode = (
             'api_key_env' if api_key_env
-            else ('oauth' if ptype in ('chatgpt_oauth', 'claude_oauth') else 'none')
+            else ('oauth' if ptype == 'chatgpt_oauth' else 'none')
         )
         auth_mode = str(entry.get('auth_mode', default_auth_mode) or default_auth_mode).strip().lower()
         if auth_mode not in PROVIDER_AUTH_MODES:
@@ -1657,6 +1695,13 @@ def validate_providers(raw):
                 raise ValueError(f"providers[{i}].headers['{hks}'] has invalid value.")
             headers[hks] = hvs
 
+        client_id = str(entry.get('client_id', '') or '').strip()
+        if client_id:
+            if len(client_id) > 256 or any(ord(c) < 33 or ord(c) > 126 for c in client_id):
+                raise ValueError(
+                    f"providers[{i}].client_id must be 1..256 printable non-whitespace ASCII characters."
+                )
+
         enabled = entry.get('enabled', True)
         if type(enabled) is not bool:
             raise ValueError(f"providers[{i}].enabled must be a boolean.")
@@ -1668,6 +1713,7 @@ def validate_providers(raw):
             'base_url': base_url,
             'model': model,
             'api_key_env': api_key_env,
+            'client_id': client_id,
             'headers': headers,
             'enabled': enabled,
         })

@@ -85,14 +85,10 @@ def _extract_error_message(body, status_code: int) -> str:
 def _build_auth_headers(provider: dict, secret: str, auth_type: str) -> dict:
     headers = dict(provider.get("headers") or {})
     ptype = provider.get("type", "openai_compatible")
-    if ptype in ("anthropic", "claude_oauth"):
+    if ptype == "anthropic":
         headers.setdefault("anthropic-version", "2023-06-01")
         if secret:
-            if ptype == "claude_oauth" or auth_type == "oauth" or secret.startswith("sk-ant-oat"):
-                headers["Authorization"] = f"Bearer {secret}"
-                headers.setdefault("anthropic-beta", "oauth-2025-04-20")
-            else:
-                headers["x-api-key"] = secret
+            headers["x-api-key"] = secret
     else:
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
@@ -100,7 +96,7 @@ def _build_auth_headers(provider: dict, secret: str, auth_type: str) -> dict:
 
 
 def list_provider_models(provider: dict, timeout_s: float = 12.0) -> dict:
-    """List models exposed by a provider (Codex catalog, OpenAI /models, or Anthropic /v1/models)."""
+    """List models exposed by a provider (OpenAI /v1/models or Anthropic /v1/models)."""
     res = test_provider(provider, timeout_s=timeout_s)
     models = list(res.get("models") or res.get("available_models") or [])[:50]
     return {
@@ -155,16 +151,13 @@ def test_provider(provider: dict, timeout_s: float = 12.0) -> dict:
             "error": hint,
         }
 
+    headers = _build_auth_headers(provider, secret, auth_type)
     if ptype == "chatgpt_oauth":
-        headers = _codex_headers(provider, secret, accept="application/json")
-        url = _codex_endpoint(provider.get("base_url") or CHATGPT_CODEX_DEFAULT_BASE_URL, "/models")
-        url = f"{url}?client_version={CHATGPT_CODEX_CLIENT_VERSION}"
+        url = _openai_endpoint(provider.get("base_url") or OPENAI_SIWC_DEFAULT_BASE_URL, "/models")
+    elif ptype == "anthropic":
+        url = _anthropic_endpoint(provider["base_url"], "/v1/models")
     else:
-        headers = _build_auth_headers(provider, secret, auth_type)
-        if ptype in ("anthropic", "claude_oauth"):
-            url = _anthropic_endpoint(provider["base_url"], "/v1/models")
-        else:
-            url = _openai_endpoint(provider["base_url"], "/models")
+        url = _openai_endpoint(provider["base_url"], "/models")
 
     try:
         code, body, elapsed_ms = _http_json("GET", url, headers, timeout_s=timeout_s)
@@ -411,8 +404,8 @@ def _call_anthropic(provider: dict, messages: list, tools: list, *, temperature:
 def call_provider(provider: dict, messages: list, tools: list, *, temperature: float, max_tokens: int) -> dict:
     ptype = provider.get("type", "openai_compatible")
     if ptype == "chatgpt_oauth":
-        return _call_chatgpt_codex(provider, messages, tools, temperature=temperature, max_tokens=max_tokens)
-    if ptype in ("anthropic", "claude_oauth"):
+        return _call_openai_responses(provider, messages, tools)
+    if ptype == "anthropic":
         return _call_anthropic(provider, messages, tools, temperature=temperature, max_tokens=max_tokens)
     return _call_openai_compatible(provider, messages, tools, temperature=temperature, max_tokens=max_tokens)
 
@@ -1016,31 +1009,22 @@ class AgentHarness:
                     "content": tool_out,
                 })
 
-CHATGPT_CODEX_DEFAULT_BASE_URL = "https://chatgpt.com/backend-api/codex"
-CHATGPT_CODEX_CLIENT_VERSION = "0.101.0"
+OPENAI_SIWC_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
-def _codex_endpoint(base_url: str, suffix: str) -> str:
-    b = str(base_url or "").strip().rstrip("/") or CHATGPT_CODEX_DEFAULT_BASE_URL
-    if b.endswith(suffix):
-        return b
-    return f"{b}{suffix}"
-
-
-def _codex_headers(provider: dict, secret: str, *, accept: str) -> dict:
+def _responses_headers(provider: dict, secret: str) -> dict:
     headers = dict(provider.get("headers") or {})
     headers["Authorization"] = f"Bearer {secret}"
-    account_id = agent_auth.resolve_account_id(provider)
-    if account_id:
-        headers["ChatGPT-Account-ID"] = account_id
-    headers["originator"] = "codex_cli_rs"
-    headers["Accept"] = accept
+    headers["Accept"] = "text/event-stream"
     headers["Content-Type"] = "application/json"
     return headers
 
 
 def _responses_input(messages: list):
-    """Convert chat-completions style messages into Responses API input items."""
+    """Convert chat-completions style messages into Responses API instructions + input items.
+
+    Never emits {role: 'system'} items inside 'input' (system messages go to 'instructions').
+    """
     instructions = []
     items = []
     for m in messages:
@@ -1091,7 +1075,7 @@ def _parse_tool_arguments(raw_args):
     return args if isinstance(args, dict) else {}
 
 
-def _collect_codex_output_item(item, text_parts, calls, seen_calls):
+def _collect_responses_output_item(item, text_parts, calls, seen_calls):
     if not isinstance(item, dict):
         return
     itype = item.get("type")
@@ -1114,7 +1098,18 @@ def _collect_codex_output_item(item, text_parts, calls, seen_calls):
                 text_parts.append(str(part["text"]))
 
 
-def _parse_codex_sse(raw: str):
+def _format_siwc_error(err_obj, fallback: str = "Responses API error") -> str:
+    if isinstance(err_obj, dict):
+        code = str(err_obj.get("code") or "").strip()
+        msg = str(err_obj.get("message") or "").strip()
+        if code and msg and code not in msg:
+            return f"{code}: {msg}"
+        return msg or code or fallback
+    return str(err_obj or fallback)
+
+
+def _parse_responses_sse(raw: str):
+    """Parse an OpenAI Responses API SSE stream and verify terminal response.completed."""
     text_parts = []
     delta_seen = False
     calls = []
@@ -1122,6 +1117,7 @@ def _parse_codex_sse(raw: str):
     usage = {}
     model = ""
     error = None
+    completed = False
     completed_items = []
     for block in raw.replace("\r\n", "\n").split("\n\n"):
         data_lines = []
@@ -1145,53 +1141,46 @@ def _parse_codex_sse(raw: str):
             text_parts.append(str(evt.get("delta") or ""))
         elif etype == "response.output_item.done":
             completed_items.append(evt.get("item"))
-        elif etype in ("response.completed", "response.done"):
+        elif etype == "response.completed":
+            completed = True
             resp = evt.get("response") if isinstance(evt.get("response"), dict) else evt
             usage = resp.get("usage") or usage
             model = str(resp.get("model") or model)
             for item in resp.get("output") or []:
                 completed_items.append(item)
-        elif etype in ("error", "response.failed"):
-            err = evt.get("error") or (evt.get("response") or {}).get("error") or evt.get("message")
-            if isinstance(err, dict):
-                error = str(err.get("message") or err.get("code") or "Codex backend error")
-            else:
-                error = str(err or "Codex backend error")
+        elif etype in ("response.failed", "response.incomplete", "error"):
+            err_obj = evt.get("error") or (evt.get("response") or {}).get("error") or evt.get("message")
+            error = _format_siwc_error(err_obj, fallback=f"Response ended with {etype}")
     final_text = []
     for item in completed_items:
-        _collect_codex_output_item(item, final_text, calls, seen_calls)
+        _collect_responses_output_item(item, final_text, calls, seen_calls)
     if not delta_seen:
         text_parts = final_text
+    if not error and not completed:
+        error = "Response stream ended before response.completed."
     return "".join(text_parts), calls, usage, model, error
 
 
-def _parse_codex_json(body: dict):
-    text_parts = []
-    calls = []
-    seen = set()
-    for item in body.get("output") or []:
-        _collect_codex_output_item(item, text_parts, calls, seen)
-    text = "".join(text_parts)
-    if not text and isinstance(body.get("output_text"), str):
-        text = body["output_text"]
-    return text, calls, body.get("usage") or {}, str(body.get("model") or ""), None
+def _call_openai_responses(provider: dict, messages: list, tools: list, *, timeout_s: float = 120.0) -> dict:
+    """Call the official OpenAI Responses API (POST /v1/responses) for Sign in with ChatGPT.
 
-
-def _call_chatgpt_codex(provider: dict, messages: list, tools: list, *, temperature: float, max_tokens: int, timeout_s: float = 120.0) -> dict:
-    """Call the ChatGPT Codex Responses backend used by ChatGPT Sign-In tokens."""
+    Sets store=False and stream=True, uses instructions + input, and omits all
+    unsupported SIWC preview fields (temperature, max_output_tokens, top_p, etc.).
+    """
     secret, _auth_type = agent_auth.resolve_credentials(provider)
     if not secret:
         raise RuntimeError(
-            f"Missing ChatGPT sign-in for provider '{provider['name']}'. Complete Sign-In or import ~/.codex/auth.json first."
+            f"Missing ChatGPT sign-in for provider '{provider['name']}'. "
+            "Complete 'Continue with ChatGPT' sign-in first."
         )
-    headers = _codex_headers(provider, secret, accept="text/event-stream")
-    url = _codex_endpoint(provider.get("base_url") or CHATGPT_CODEX_DEFAULT_BASE_URL, "/responses")
+    headers = _responses_headers(provider, secret)
+    url = _openai_endpoint(provider.get("base_url") or OPENAI_SIWC_DEFAULT_BASE_URL, "/responses")
     instructions, input_items = _responses_input(messages)
     payload = {
         "model": provider["model"],
+        "input": input_items,
         "store": False,
         "stream": True,
-        "input": input_items,
     }
     if instructions:
         payload["instructions"] = instructions
@@ -1212,33 +1201,19 @@ def _call_chatgpt_codex(provider: dict, messages: list, tools: list, *, temperat
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-            ctype = str(resp.headers.get("Content-Type") or "")
-            status = resp.status
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", errors="replace")
         try:
             body = json.loads(raw) if raw.strip() else {}
         except Exception:
             body = {"error": raw[:500]}
+        err_obj = body.get("error") if isinstance(body, dict) else body
         raise RuntimeError(
-            f"Provider '{provider['name']}' error ({e.code}): {_extract_error_message(body, e.code)}"
+            f"Provider '{provider['name']}' error ({e.code}): {_format_siwc_error(err_obj, f'HTTP {e.code}')}"
         ) from e
     elapsed_ms = int((time.monotonic() - t0) * 1000)
 
-    stripped = raw.lstrip()
-    is_sse = "text/event-stream" in ctype or stripped.startswith("event:") or stripped.startswith("data:")
-    if is_sse:
-        text, calls, usage, model, error = _parse_codex_sse(raw)
-    else:
-        try:
-            body = json.loads(raw) if raw.strip() else {}
-        except Exception as ex:
-            raise RuntimeError(f"Provider '{provider['name']}' returned an unreadable response.") from ex
-        if not isinstance(body, dict):
-            raise RuntimeError(f"Provider '{provider['name']}' returned an unexpected response.")
-        if body.get("error"):
-            raise RuntimeError(f"Provider '{provider['name']}' error: {_extract_error_message(body, status)}")
-        text, calls, usage, model, error = _parse_codex_json(body)
+    text, calls, usage, model, error = _parse_responses_sse(raw)
     if error:
         raise RuntimeError(f"Provider '{provider['name']}' error: {error}")
 
@@ -1257,8 +1232,11 @@ def _extract_model_ids(body) -> list:
     if not isinstance(body, dict):
         return models
     if isinstance(body.get("models"), list):
+        has_visibility = any(isinstance(it, dict) and "visibility" in it for it in body["models"])
         for item in body["models"]:
             if isinstance(item, dict):
+                if has_visibility and item.get("visibility") != "list":
+                    continue
                 mid = item.get("slug") or item.get("id") or item.get("name")
                 if mid:
                     models.append(str(mid))
