@@ -84,6 +84,43 @@ TN_TOKEN='<coordinator-token>' python node.py http://<coordinator-ip>:8700 --dev
 
 Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda:0|xpu|mps`.
 
+## OpenAI-compatible inference API (`/v1`)
+
+Every Coordinator serves trained models over standard OpenAI-compatible endpoints (accepting `Authorization: Bearer <token>` or `X-Token: <token>` using `.tensornets/token`):
+
+- `GET /v1/models` — lists available variants (`tensornets:<variant>` and `<run_id>:<variant>`).
+- `POST /v1/completions` — standard text completions (`model`, `prompt`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
+- `POST /v1/chat/completions` — standard chat completions (`model`, `messages`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
+
+Connect **Open WebUI**, `curl`, or any OpenAI SDK by pointing the base URL to `http://<coordinator-ip>:8700/v1` and using the instance token as the API key:
+
+```sh
+curl -H "Authorization: Bearer $(cat .tensornets/token)" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"tensornets:merged","messages":[{"role":"user","content":"Hello"}],"max_tokens":64}' \
+  http://127.0.0.1:8700/v1/chat/completions
+```
+
+When connected to a **Broker**, Coordinators also advertise their available inference models in heartbeats; clients can discover online networks' direct `/v1` base URLs via `GET /api/broker/v1/inference/models` (or `GET /api/federation/inference/models`) without routing inference traffic through the Broker.
+
+## Provider registry & MCP bridge
+
+Register any OpenAI-compatible or custom endpoint (local Open WebUI, Ollama, another TensorNets node, or a cloud API) without storing raw API keys in `config.json` (only the environment variable name is saved):
+
+```sh
+python cli.py providers add local-tensornets --base-url http://127.0.0.1:8700/v1 --model tensornets:merged --api-key-env TN_TOKEN
+python cli.py providers list
+python cli.py providers remove local-tensornets
+```
+
+TensorNets also ships a self-contained, zero-dependency **MCP server** (`mcp_server.py`, JSON-RPC 2.0 over stdio) for any MCP-capable agent client:
+
+```sh
+python mcp_server.py --coordinator http://127.0.0.1:8700
+```
+
+It exposes declarative tools for status, presets, configuration, parameter/VRAM estimation, starting jobs, text generation, federation status, and federated inference discovery (`TN_COORDINATOR_URL`, `TN_TOKEN`, `TN_BROKER_URL`, `TN_BROKER_TOKEN` are read automatically).
+
 ## Security note
 
 **Use only on a private LAN or Tailnet.** HTTP without TLS is not suitable for exposure on the public internet. For Tailscale, use `./setup.sh --host <Tailscale-IP>`. Tokens (`.tensornets/token`, `.tensornets/broker_token`), corpus files, and weights are stored locally with owner-only permissions and excluded from Git.

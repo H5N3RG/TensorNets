@@ -204,15 +204,99 @@ def load_variant(run, model, training=None):
     raise ValueError("Unknown model variant")
 
 
-def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=42, training=None, tok=None):
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 8192:
-        raise ValueError("Prompt: 1–8192 UTF-8 bytes")
-    if type(max_bytes) is not int or not 1 <= max_bytes <= 256:
-        raise ValueError("Output length: 1–256 Bytes")
+def normalize_stop(stop):
+    """Normalize an OpenAI-style stop parameter (None, str, or list[str])."""
+    if stop is None:
+        return []
+    if isinstance(stop, str):
+        items = [stop]
+    elif isinstance(stop, list):
+        items = stop
+    else:
+        raise ValueError("stop must be a string or a list of strings")
+    if len(items) > 8:
+        raise ValueError("At most 8 stop sequences are allowed")
+    cleaned = []
+    for item in items:
+        if not isinstance(item, str) or not item:
+            raise ValueError("Each stop sequence must be a non-empty string")
+        if len(item) > 256:
+            raise ValueError("Each stop sequence must be at most 256 characters")
+        cleaned.append(item)
+    return cleaned
+
+
+def _extract_message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+            elif isinstance(part, str):
+                parts.append(part)
+        return "".join(parts)
+    raise ValueError("Message content must be a string or list of text content parts")
+
+
+def format_chat_messages(messages):
+    """Format OpenAI chat messages into a clean prompt string for autoregressive inference."""
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages must be a non-empty list")
+    lines = []
+    role_labels = {
+        "system": "System",
+        "developer": "System",
+        "user": "User",
+        "assistant": "Assistant",
+        "tool": "Tool",
+    }
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each message must be a JSON object")
+        role = str(msg.get("role", "")).strip().lower()
+        if role not in role_labels:
+            raise ValueError(f"Unsupported message role: {role!r}")
+        text = _extract_message_text(msg.get("content", ""))
+        lines.append(f"{role_labels[role]}: {text}")
+    lines.append("Assistant:")
+    return "\n".join(lines)
+
+
+def _apply_stop(text, stops):
+    earliest = None
+    for s in stops:
+        idx = text.find(s)
+        if idx != -1 and (earliest is None or idx < earliest):
+            earliest = idx
+    if earliest is not None:
+        return text[:earliest], True
+    return text, False
+
+
+def generate(
+    run,
+    model,
+    prompt,
+    max_bytes=64,
+    temperature=0.8,
+    top_k=40,
+    seed=42,
+    training=None,
+    tok=None,
+    stop=None,
+    max_limit=256,
+):
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 32768:
+        raise ValueError("Prompt: 1–32768 UTF-8 bytes")
+    if type(max_bytes) is not int or not 1 <= max_bytes <= max_limit:
+        raise ValueError(f"Output length: 1–{max_limit} tokens/bytes")
     if not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or not 0 <= temperature <= 2:
         raise ValueError("Temperature: 0–2")
     if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
         raise ValueError("Seed: 0–2147483647")
+    stops = normalize_stop(stop)
     if model not in {m["id"] for m in available(run, training=training)}:
         raise ValueError("This model variant has not been trained or saved yet")
 
@@ -237,6 +321,8 @@ def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=4
     history = list(prompt_ids[-ctx_len:])
     out = []
     eos_id = tok.eos_id
+    finish_reason = "length"
+    continuation = None
     rng = torch.Generator(device="cpu").manual_seed(seed)
     start = time.monotonic()
     with torch.inference_mode():
@@ -256,16 +342,31 @@ def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=4
                 else:
                     n = int(torch.multinomial(logits.softmax(-1), 1, generator=rng).item())
             if eos_id is not None and n == eos_id:
+                finish_reason = "stop"
                 break
             out.append(n)
             history.append(n)
-    continuation = tok.decode(out)
+            if stops:
+                decoded = tok.decode(out)
+                trimmed, hit = _apply_stop(decoded, stops)
+                if hit:
+                    continuation = trimmed
+                    finish_reason = "stop"
+                    break
+    if continuation is None:
+        continuation = tok.decode(out)
+        if stops:
+            continuation, hit = _apply_stop(continuation, stops)
+            if hit:
+                finish_reason = "stop"
     return {
         "model": model,
         "expert_slots": slots,
         "continuation": continuation,
-        "generated_bytes": len(out) if tok.type == "byte" else len(continuation.encode("utf-8")),
+        "generated_bytes": len(out) if (tok.type == "byte" and not stops) else len(continuation.encode("utf-8")),
         "generated_tokens": len(out),
+        "prompt_tokens": len(prompt_ids),
+        "finish_reason": finish_reason,
         "tokenizer_type": tok.type,
         "context_bytes": ctx_len,
         "prompt_truncated": len(prompt_ids) > ctx_len,

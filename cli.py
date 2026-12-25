@@ -6,6 +6,9 @@
   python cli.py config preset [<name>] [--list]
   python cli.py tokenize <input_files...> --out <dir> [--vocab-size 32000] [--tokenizer path.json]
   python cli.py params [--preset <name>] [--json]
+  python cli.py providers list [--json]
+  python cli.py providers add <name> --base-url <url> --model <model> [--api-key-env <VAR>] [--disabled]
+  python cli.py providers remove <name>
 
 Uses the same config.py load/save/validate functions as the control panel and API.
 """
@@ -141,6 +144,48 @@ def cmd_params(args):
     return 0
 
 
+def cmd_providers_list(args):
+    cfg = config.load()
+    providers = cfg.get("providers", [])
+    if args.json:
+        print(json.dumps(providers, indent=2, ensure_ascii=False))
+        return 0
+    if not providers:
+        print("No providers configured. Add one with: python cli.py providers add <name> --base-url <url> --model <model>")
+        return 0
+    for p in providers:
+        state = "enabled" if p.get("enabled", True) else "disabled"
+        env_info = f"api_key_env={p['api_key_env']}" if p.get("api_key_env") else "no-auth"
+        print(f"- {p['name']} [{state}]: {p['base_url']} (model={p['model']}, {env_info})")
+    return 0
+
+
+def cmd_providers_add(args):
+    cfg = config.load()
+    entry = {
+        "name": args.name,
+        "base_url": args.base_url,
+        "model": args.model,
+        "api_key_env": args.api_key_env or "",
+        "enabled": not bool(args.disabled),
+    }
+    updated = config.add_provider(cfg, entry)
+    config.save(updated)
+    print(f"Saved provider '{entry['name']}' -> {entry['base_url']} (model={entry['model']})")
+    return 0
+
+
+def cmd_providers_remove(args):
+    cfg = config.load()
+    updated, removed = config.remove_provider(cfg, args.name)
+    if not removed:
+        print(f"Provider '{args.name}' not found.", file=sys.stderr)
+        return 1
+    config.save(updated)
+    print(f"Removed provider '{args.name}'")
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="cli.py", description="Inspect and change TensorNets configuration.")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -173,6 +218,25 @@ def build_parser():
     pm.add_argument("--preset", default=None, help="Built-in or custom preset name (defaults to active config)")
     pm.add_argument("--json", action="store_true", help="Print parameter breakdown as JSON")
     pm.set_defaults(func=cmd_params)
+
+    pv = sub.add_parser("providers", help="Manage provider-agnostic OpenAI-compatible/custom endpoints")
+    psub = pv.add_subparsers(dest="action", required=True)
+
+    pv_list = psub.add_parser("list", help="List configured providers")
+    pv_list.add_argument("--json", action="store_true", help="Print providers as JSON")
+    pv_list.set_defaults(func=cmd_providers_list)
+
+    pv_add = psub.add_parser("add", help="Add or update a provider endpoint (stores env var name only, never raw keys)")
+    pv_add.add_argument("name", help="Short provider name, e.g. local-owui or tensornets-node2")
+    pv_add.add_argument("--base-url", required=True, help="OpenAI-compatible base URL, e.g. http://127.0.0.1:8700/v1")
+    pv_add.add_argument("--model", required=True, help="Model ID to request, e.g. tensornets:merged")
+    pv_add.add_argument("--api-key-env", default="", help="Optional environment variable name holding the API key")
+    pv_add.add_argument("--disabled", action="store_true", help="Register the provider as disabled")
+    pv_add.set_defaults(func=cmd_providers_add)
+
+    pv_rm = psub.add_parser("remove", help="Remove a provider by name")
+    pv_rm.add_argument("name", help="Provider name to remove")
+    pv_rm.set_defaults(func=cmd_providers_remove)
     return ap
 
 

@@ -588,6 +588,8 @@ class FederationClient:
         payload = {
             "name": net_name,
             "advertise_url": adv,
+            "inference_base_url": f"{adv}/v1",
+            "inference_models": advertised_inference_models(),
             "capabilities": aggregate_worker_capabilities(),
             "share_capacity": bool(brk.get("share_capacity", True)),
             "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
@@ -620,6 +622,8 @@ class FederationClient:
                 nid = self.network_id
         payload = {
             "advertise_url": adv,
+            "inference_base_url": f"{adv}/v1",
+            "inference_models": advertised_inference_models(),
             "capabilities": aggregate_worker_capabilities(),
             "share_capacity": bool(brk.get("share_capacity", True)),
             "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
@@ -711,6 +715,9 @@ class FederationClient:
 
     def fetch_broker_runs(self):
         return self._call("GET", "/api/broker/v1/runs")
+
+    def discover_inference_models(self):
+        return self._call("GET", "/api/broker/v1/inference/models")
 
     def status(self):
         url, brk, net_name, _ = self._broker_endpoint()
@@ -842,7 +849,7 @@ class H:
                 event("Coordinator", f"{u.path}: {ex}", "ERROR")
                 return s.send({"error": str(ex)}, code=500)
 
-        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware", "/api/federation/status"}
+        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware", "/api/federation/status", "/api/federation/inference/models"}
         post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/hardware", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample", "/api/federation/config", "/api/federation/register", "/api/federation/runs/request"}
         put_paths = {"/api/training"}
         all_paths = get_paths | post_paths | put_paths
@@ -952,7 +959,7 @@ class H:
                     pair_window.clear()
                 event("Instance", f"Remote coordinator {address}: {'Registration confirmed' if tok else 'Target saved'}")
                 return s.send(role_status())
-            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/federation/status", "/api/federation/config"} and not settings["roles"]["coordinator"]:
+            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/federation/status", "/api/federation/config", "/api/federation/inference/models"} and not settings["roles"]["coordinator"]:
                 return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
             if u.path == "/api/federation/status":
                 with lock:
@@ -967,6 +974,22 @@ class H:
                     "broker_runs": broker_service.list_runs() if brk_role else None,
                 }
                 return s.send(out_status)
+            if u.path == "/api/federation/inference/models":
+                if federation.is_configured():
+                    try:
+                        return s.send(federation.discover_inference_models())
+                    except Exception as ex:
+                        return s.send({"error": str(ex)}, code=502)
+                with lock:
+                    brk_role = bool(settings["roles"].get("broker", False))
+                if brk_role:
+                    return s.send(broker_service.list_inference_models())
+                return s.send({
+                    "networks": [],
+                    "total_networks": 0,
+                    "total_models": 0,
+                    "note": "Not connected to a Broker and local Broker role is disabled",
+                })
             if u.path == "/api/federation/config":
                 d = json.loads(raw) if raw.strip() else {}
                 if not isinstance(d, dict):
@@ -1658,6 +1681,305 @@ def federation_artifact_transfer(run_id, name):
     tmp.write_bytes(raw)
     os.replace(tmp, dst)
     return h.send({"run_id": run_id, "name": name, "sha256": digest, "size_bytes": len(raw)}, code=200)
+
+
+def _openai_error(message, *, code=400, err_type="invalid_request_error", err_code=None):
+    payload = {
+        "error": {
+            "message": str(message),
+            "type": err_type,
+            "code": err_code,
+        }
+    }
+    return H().send(payload, code=code)
+
+
+def _extract_openai_token(req):
+    auth = req.headers.get("Authorization", "")
+    if isinstance(auth, str) and auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return req.headers.get("X-Token", "").strip()
+
+
+def _authorize_openai(req):
+    provided = _extract_openai_token(req)
+    if not provided or not secrets.compare_digest(provided.encode("utf-8"), TOKEN.encode("utf-8")):
+        return _openai_error(
+            "Invalid API key or token. Pass 'Authorization: Bearer <token>' or 'X-Token: <token>'.",
+            code=401,
+            err_type="authentication_error",
+            err_code="invalid_api_key",
+        )
+    return None
+
+
+def _run_created_unix(rdir):
+    try:
+        return int(rdir.stat().st_mtime)
+    except OSError:
+        return int(time.time())
+
+
+def list_openai_models():
+    """List all locally available trained variants in OpenAI /v1/models format."""
+    entries = []
+    seen = set()
+    with lock:
+        act_id = active_run_id
+    runs = list_runs()
+    by_id = {r["run_id"]: r for r in runs}
+
+    def add_run_variants(rid, prefix):
+        rdir = run_dir_for(rid)
+        if not rdir.is_dir():
+            return
+        try:
+            meta = load_run_meta(rid)
+            training = meta["training"]
+            ah = meta["arch_hash"]
+        except Exception:
+            training = None
+            ah = by_id.get(rid, {}).get("arch_hash", "")
+        created = _run_created_unix(rdir)
+        for m in inference.available(rdir, training=training):
+            mid = f"{prefix}:{m['id']}"
+            if mid in seen:
+                continue
+            seen.add(mid)
+            entries.append({
+                "id": mid,
+                "object": "model",
+                "created": created,
+                "owned_by": "tensornets",
+                "run_id": rid,
+                "variant": m["id"],
+                "arch_hash": ah,
+            })
+
+    if act_id and act_id in by_id:
+        add_run_variants(act_id, "tensornets")
+    elif runs:
+        add_run_variants(runs[0]["run_id"], "tensornets")
+
+    for r in runs:
+        add_run_variants(r["run_id"], r["run_id"])
+    return entries
+
+
+def advertised_inference_models():
+    """Compact model list advertised by this Coordinator to a Federation Broker."""
+    return [
+        {
+            "id": m["id"],
+            "run_id": m["run_id"],
+            "variant": m["variant"],
+            "arch_hash": m["arch_hash"],
+        }
+        for m in list_openai_models()
+    ]
+
+
+def resolve_openai_model(requested):
+    """Resolve an OpenAI model string to (run_id, run_dir, variant, resolved_model_id)."""
+    models = list_openai_models()
+    if not models:
+        raise KeyError("No trained models are available yet")
+    name = str(requested or "").strip()
+    if not name or name in ("default", "tensornets", "tensornets:default"):
+        first = models[0]
+        return first["run_id"], run_dir_for(first["run_id"]), first["variant"], first["id"]
+
+    for m in models:
+        if m["id"] == name:
+            return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+
+    if ":" in name:
+        prefix, variant = name.split(":", 1)
+        if prefix == "tensornets":
+            for m in models:
+                if m["variant"] == variant:
+                    return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+        else:
+            for m in models:
+                if m["run_id"] == prefix and m["variant"] == variant:
+                    return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+    else:
+        # Plain variant name like "merged", "trunk", "expert0", "baseline"
+        for m in models:
+            if m["variant"] == name:
+                return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+
+    raise KeyError(f"Model '{name}' not found")
+
+
+def _run_openai_generate(model_name, prompt, *, max_tokens=128, temperature=0.8, top_k=40, seed=42, stop=None):
+    with lock:
+        if not settings["roles"].get("coordinator"):
+            return None, _openai_error("This instance's coordinator role is disabled", code=409, err_type="server_error")
+        if merge_running or local_worker_name in active:
+            return None, _openai_error("Coordinator is busy; wait for training or merge to finish", code=409, err_type="server_error")
+        if not inference_lock.acquire(blocking=False):
+            return None, _openai_error("Inference is already running", code=409, err_type="server_error")
+    try:
+        try:
+            rid, rdir, variant, resolved_id = resolve_openai_model(model_name)
+        except KeyError as ex:
+            return None, _openai_error(str(ex), code=404, err_type="invalid_request_error", err_code="model_not_found")
+        generated = inference.generate(
+            rdir,
+            variant,
+            prompt,
+            max_bytes=max_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=seed,
+            stop=stop,
+            max_limit=2048,
+        )
+        generated["resolved_model"] = resolved_id
+        generated["run_id"] = rid
+        event("Inference", f"/v1 {resolved_id}: {generated['generated_tokens']} tokens in {generated['seconds']} s")
+        return generated, None
+    except ValueError as ex:
+        return None, _openai_error(str(ex), code=400)
+    except Exception as ex:
+        event("Inference", f"/v1 error: {ex}", "ERROR")
+        return None, _openai_error(str(ex), code=500, err_type="server_error")
+    finally:
+        inference_lock.release()
+
+
+def _parse_openai_json():
+    size = request.content_length or 0
+    if size < 0 or size > 2_000_000:
+        return None, _openai_error("Request body too large", code=413)
+    raw = request.get_data(cache=False)
+    if len(raw) > 2_000_000:
+        return None, _openai_error("Request body too large", code=413)
+    try:
+        d = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        return None, _openai_error("Invalid JSON body", code=400)
+    if not isinstance(d, dict):
+        return None, _openai_error("Request body must be a JSON object", code=400)
+    if d.get("stream"):
+        return None, _openai_error("Streaming (stream=true) is not supported yet; set stream=false.", code=400)
+    return d, None
+
+
+@app.route("/v1/models", methods=["GET"])
+def openai_list_models():
+    err = _authorize_openai(request)
+    if err:
+        return err
+    return H().send({"object": "list", "data": list_openai_models()})
+
+
+@app.route("/v1/completions", methods=["POST"])
+def openai_completions():
+    err = _authorize_openai(request)
+    if err:
+        return err
+    d, perr = _parse_openai_json()
+    if perr:
+        return perr
+    prompt = d.get("prompt")
+    if isinstance(prompt, list):
+        if len(prompt) != 1 or not isinstance(prompt[0], str):
+            return _openai_error("prompt must be a string or single-element list of strings", code=400)
+        prompt = prompt[0]
+    if not isinstance(prompt, str) or not prompt.strip():
+        return _openai_error("prompt is required and must be a non-empty string", code=400)
+    max_tokens = d.get("max_tokens", 128)
+    temperature = d.get("temperature", 0.8)
+    top_k = d.get("top_k", 40)
+    seed = d.get("seed", 42)
+    stop = d.get("stop")
+    generated, gerr = _run_openai_generate(
+        d.get("model"),
+        prompt,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        seed=seed,
+        stop=stop,
+    )
+    if gerr:
+        return gerr
+    pt = int(generated["prompt_tokens"])
+    ct = int(generated["generated_tokens"])
+    return H().send({
+        "id": f"cmpl-{secrets.token_hex(12)}",
+        "object": "text_completion",
+        "created": int(time.time()),
+        "model": generated["resolved_model"],
+        "choices": [
+            {
+                "text": generated["continuation"],
+                "index": 0,
+                "logprobs": None,
+                "finish_reason": generated["finish_reason"],
+            }
+        ],
+        "usage": {
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": pt + ct,
+        },
+    })
+
+
+@app.route("/v1/chat/completions", methods=["POST"])
+def openai_chat_completions():
+    err = _authorize_openai(request)
+    if err:
+        return err
+    d, perr = _parse_openai_json()
+    if perr:
+        return perr
+    try:
+        prompt = inference.format_chat_messages(d.get("messages"))
+    except ValueError as ex:
+        return _openai_error(str(ex), code=400)
+    max_tokens = d.get("max_tokens", 128)
+    temperature = d.get("temperature", 0.8)
+    top_k = d.get("top_k", 40)
+    seed = d.get("seed", 42)
+    stop = d.get("stop")
+    generated, gerr = _run_openai_generate(
+        d.get("model"),
+        prompt,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        seed=seed,
+        stop=stop,
+    )
+    if gerr:
+        return gerr
+    pt = int(generated["prompt_tokens"])
+    ct = int(generated["generated_tokens"])
+    return H().send({
+        "id": f"chatcmpl-{secrets.token_hex(12)}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": generated["resolved_model"],
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": generated["continuation"],
+                },
+                "finish_reason": generated["finish_reason"],
+            }
+        ],
+        "usage": {
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": pt + ct,
+        },
+    })
 
 
 @app.route("/", methods=["GET"])

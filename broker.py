@@ -95,6 +95,38 @@ def _clean_network_capabilities(raw):
     }
 
 
+def _clean_inference_models(raw):
+    """Validate optional advertised inference models from a Coordinator."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("inference_models must be a list.")
+    if len(raw) > 128:
+        raise ValueError("At most 128 inference_models may be advertised per network.")
+    out = []
+    seen = set()
+    for i, item in enumerate(raw):
+        if isinstance(item, str):
+            mid = item.strip()
+            entry = {"id": mid}
+        elif isinstance(item, dict):
+            mid = str(item.get("id", "")).strip()
+            entry = {"id": mid}
+            for k in ("variant", "run_id", "arch_hash"):
+                v = item.get(k)
+                if isinstance(v, str) and v.strip():
+                    entry[k] = v.strip()[:128]
+        else:
+            raise ValueError(f"inference_models[{i}] must be a model ID string or object.")
+        if not mid or len(mid) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in mid):
+            raise ValueError(f"inference_models[{i}].id must be 1..128 printable characters.")
+        if mid in seen:
+            continue
+        seen.add(mid)
+        out.append(entry)
+    return out
+
+
 def _validate_artifact_descriptor(raw, default_source=None):
     if not isinstance(raw, dict):
         raise ValueError("Artifact descriptor must be a JSON object.")
@@ -352,6 +384,14 @@ class BrokerService:
         quotas = body.get("quotas") or {}
         if not isinstance(quotas, dict):
             raise ValueError("quotas must be a JSON object.")
+        inf_models = _clean_inference_models(body.get("inference_models"))
+        inf_base_url = body.get("inference_base_url", "")
+        if inf_base_url:
+            inf_base_url = _validate_http_url(inf_base_url, "inference_base_url")
+        elif advertise_url:
+            inf_base_url = f"{advertise_url}/v1"
+        else:
+            inf_base_url = ""
 
         now = self._now()
         with self._lock:
@@ -360,6 +400,8 @@ class BrokerService:
                 "network_id": nid,
                 "name": name,
                 "advertise_url": advertise_url,
+                "inference_base_url": inf_base_url,
+                "inference_models": inf_models,
                 "capabilities": caps,
                 "share_capacity": share_capacity,
                 "max_concurrent_leases": max_leases,
@@ -404,6 +446,12 @@ class BrokerService:
                 net["max_concurrent_leases"] = ml
             if "advertise_url" in body and body["advertise_url"]:
                 net["advertise_url"] = _validate_http_url(body["advertise_url"], "advertise_url")
+                if not net.get("inference_base_url"):
+                    net["inference_base_url"] = f"{net['advertise_url']}/v1"
+            if "inference_base_url" in body and body["inference_base_url"]:
+                net["inference_base_url"] = _validate_http_url(body["inference_base_url"], "inference_base_url")
+            if "inference_models" in body and body["inference_models"] is not None:
+                net["inference_models"] = _clean_inference_models(body["inference_models"])
             net["last_heartbeat"] = now
             self._expire_leases(now)
             pending = [
@@ -450,6 +498,8 @@ class BrokerService:
                     "network_id": nid,
                     "name": net["name"],
                     "advertise_url": net["advertise_url"],
+                    "inference_base_url": net.get("inference_base_url", ""),
+                    "inference_models": copy.deepcopy(net.get("inference_models", [])),
                     "online": online,
                     "status": "online" if online else "offline",
                     "capabilities": copy.deepcopy(caps),
@@ -472,6 +522,39 @@ class BrokerService:
                     "total_ram_gb": round(total_ram, 2),
                     "backends": sorted(backends),
                 },
+            }
+
+    def list_inference_models(self):
+        """Return advertised inference models across all currently online networks.
+
+        Control Plane only: clients call each network's direct base_url (/v1)
+        for completions/chat completions without routing payloads through the Broker.
+        """
+        now = self._now()
+        with self._lock:
+            self._expire_leases(now)
+            networks = []
+            total_models = 0
+            for nid, net in sorted(self.networks.items(), key=lambda kv: kv[1]["name"].lower()):
+                if not self._is_online(net, now):
+                    continue
+                models = copy.deepcopy(net.get("inference_models") or [])
+                if not models:
+                    continue
+                base_url = net.get("inference_base_url") or (f"{net['advertise_url']}/v1" if net.get("advertise_url") else "")
+                if not base_url:
+                    continue
+                networks.append({
+                    "network_id": nid,
+                    "network_name": net["name"],
+                    "base_url": base_url,
+                    "models": models,
+                })
+                total_models += len(models)
+            return {
+                "networks": networks,
+                "total_networks": len(networks),
+                "total_models": total_models,
             }
 
     def request_run(self, body):
@@ -817,6 +900,13 @@ def register_broker_routes(app, service, enabled_fn=None):
         if err:
             return err
         return _json_response(service.list_networks(), code=200)
+
+    @app.route("/api/broker/v1/inference/models", methods=["GET"])
+    def broker_list_inference_models():
+        err = _guard()
+        if err:
+            return err
+        return _json_response(service.list_inference_models(), code=200)
 
     @app.route("/api/broker/v1/runs/request", methods=["POST"])
     def broker_request_run():

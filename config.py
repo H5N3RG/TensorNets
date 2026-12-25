@@ -618,6 +618,7 @@ def defaults():
             'merge_device': 'auto',
         },
         'training': default_training(),
+        'providers': [],
         'workers': {},
     }
 
@@ -687,6 +688,7 @@ def load():
     cfg['schema_version'] = SCHEMA_VERSION
     cfg['training'] = validate_training(cfg.get('training', {}))
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
+    cfg['providers'] = validate_providers(cfg.get('providers', []))
     return cfg
 
 
@@ -703,6 +705,7 @@ def save(cfg):
     out['schema_version'] = SCHEMA_VERSION
     out['training'] = validate_training(out.get('training', {}))
     out['broker'] = validate_broker(out.get('broker', {}))
+    out['providers'] = validate_providers(out.get('providers', []))
     write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
 
 
@@ -1331,3 +1334,104 @@ def sample_path(sample_id=STARTER_SAMPLE):
         known = ', '.join(s['id'] for s in list_samples()) or 'none'
         raise ValueError(f'Unknown sample corpus: {sample_id!r}. Available: {known}.')
     return p
+
+
+_PROVIDER_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+_ENV_VAR_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
+_FORBIDDEN_PROVIDER_KEYS = frozenset({'api_key', 'apikey', 'token', 'secret', 'password', 'bearer'})
+
+
+def validate_providers(raw):
+    """Validate provider-agnostic OpenAI-compatible/custom provider entries.
+
+    Never allows raw API keys or secret fields in config.json — only an optional
+    environment variable name via api_key_env.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError('providers must be a list of provider objects.')
+    if len(raw) > 100:
+        raise ValueError('At most 100 providers may be configured.')
+    out = []
+    seen = set()
+    for i, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValueError(f'providers[{i}] must be a JSON object.')
+        for k in entry:
+            if str(k).lower() in _FORBIDDEN_PROVIDER_KEYS:
+                raise ValueError(
+                    f"providers[{i}] must not store raw credentials ('{k}'); "
+                    "use 'api_key_env' with an environment variable name instead."
+                )
+        name = str(entry.get('name', '')).strip()
+        if not _PROVIDER_NAME_RE.fullmatch(name):
+            raise ValueError(
+                f"providers[{i}].name must be 1..64 characters matching [A-Za-z0-9._-]."
+            )
+        if name.lower() in seen:
+            raise ValueError(f"Duplicate provider name: '{name}'.")
+        seen.add(name.lower())
+
+        base_url = str(entry.get('base_url', '')).strip().rstrip('/')
+        if not base_url:
+            raise ValueError(f"providers[{i}].base_url is required.")
+        p = urlsplit(base_url)
+        if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password:
+            raise ValueError(
+                f"providers[{i}].base_url must be a clean http:// or https:// URL without embedded credentials."
+            )
+
+        model = str(entry.get('model', '')).strip()
+        if not model or len(model) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in model):
+            raise ValueError(f"providers[{i}].model must be 1..128 printable characters.")
+
+        api_key_env = str(entry.get('api_key_env', '') or '').strip()
+        if api_key_env:
+            if not _ENV_VAR_NAME_RE.fullmatch(api_key_env):
+                raise ValueError(
+                    f"providers[{i}].api_key_env must be a valid environment variable name "
+                    "(e.g. OPENAI_API_KEY, OWUI_API_KEY), never a raw API key."
+                )
+
+        enabled = entry.get('enabled', True)
+        if type(enabled) is not bool:
+            raise ValueError(f"providers[{i}].enabled must be a boolean.")
+
+        out.append({
+            'name': name,
+            'base_url': base_url,
+            'model': model,
+            'api_key_env': api_key_env,
+            'enabled': enabled,
+        })
+    return out
+
+
+def add_provider(cfg, entry):
+    """Return a copy of cfg with a new or updated provider entry."""
+    new = copy.deepcopy(cfg)
+    validated = validate_providers([entry])[0]
+    existing = validate_providers(new.get('providers', []))
+    replaced = False
+    for idx, item in enumerate(existing):
+        if item['name'].lower() == validated['name'].lower():
+            existing[idx] = validated
+            replaced = True
+            break
+    if not replaced:
+        existing.append(validated)
+    new['providers'] = validate_providers(existing)
+    return new
+
+
+def remove_provider(cfg, name):
+    """Return (new_cfg, removed_bool) removing a provider by name."""
+    new = copy.deepcopy(cfg)
+    target = str(name or '').strip().lower()
+    existing = validate_providers(new.get('providers', []))
+    kept = [p for p in existing if p['name'].lower() != target]
+    if len(kept) == len(existing):
+        return new, False
+    new['providers'] = kept
+    return new, True
