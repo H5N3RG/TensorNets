@@ -95,7 +95,7 @@ class H:
         if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Token falsch"}, code=403)
         get_paths = {"/api/state", "/api/config", "/api/roles", "/api/corpus", "/api/trunk"}
-        post_paths = {"/api/config", "/api/roles", "/api/pairing/open", "/api/pairing/close", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
+        post_paths = {"/api/config", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
         if u.path not in get_paths | post_paths: return s.send({"error": "unbekannt"}, code=404)
         if u.path not in (get_paths if request.method == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
         try:
@@ -119,17 +119,24 @@ class H:
                     if not worker or target!="remote":
                         with pair_lock:pair_window.clear()
                 return s.send(role_status())
-            if u.path in ("/api/pairing/open","/api/pairing/close"):
-                if u.path.endswith("/close"):
-                    with pair_lock:pair_window.clear()
-                    return s.send(role_status())
-                d=json.loads(raw); allowed=d.get("allow_coordinator","").strip()
-                if allowed:allowed=pairing.private_ipv4(allowed)
+            if u.path == "/api/remote":
+                d=json.loads(raw); host,port=pairing.endpoint(d["address"]); address=f"{host}:{port}"; url="http://"+address
+                supplied=d.get("token", "")
+                if not isinstance(supplied,str):raise ValueError("Ungültiger Token")
+                paired=pairing.load_worker(); name=(paired or {}).get("name") or socket.gethostname()
                 with lock:
-                    role=settings["roles"]
+                    role=dict(settings["roles"])
                     if not role["worker"] or role["target"]!="remote":return s.send({"error":"Worker-Rolle mit Remote-Ziel auswählen"},code=409)
-                with pair_lock:
-                    pair_window.update({"deadline":time.monotonic()+300,"nonce":secrets.token_urlsafe(24),"allowed":allowed})
+                token=supplied or ((paired or {}).get("token") if (paired or {}).get("server")==url else None)
+                if token:
+                    if not valid_token(token):raise ValueError("Ungültiger Cluster-Token")
+                    # Confirm membership without polling for a job or starting training.
+                    result_join=pairing.request(host,port,"/api/join",{"name":name,"port":active_address["port"],"device":role["device"]},active_address["bind_host"],token)
+                    if not result_join.get("registered"):raise ValueError("Coordinator hat Registrierung nicht bestätigt")
+                    config.write_atomic(pairing.PAIR_FILE,json.dumps({"server":url,"token":token,"name":name})+"\n")
+                with lock:
+                    config.save({**settings,"remote_address":address});settings["remote_address"]=address
+                with pair_lock:pair_window.clear()
                 return s.send(role_status())
             if u.path not in {"/api/state","/api/config"} and not settings["roles"]["coordinator"]:
                 return s.send({"error":"Coordinator-Rolle dieser Instanz ist deaktiviert"},code=409)
@@ -151,6 +158,17 @@ class H:
                     return s.send({"network": {k: v for k,v in settings.items() if k != "workers"},
                         "active": active_address, "local_ip": config.lan_ip(), "tailnet_ip": config.tailnet_ip(),
                         "restart_required": any(settings[k]!=active_address[k] for k in active_address)})
+            if u.path == "/api/join":
+                d=json.loads(raw); name=valid_name(d["name"]); port=d["port"]
+                if type(port) is not int or not 1<=port<=65535:raise ValueError("Ungültiger Worker-Port")
+                peer=f"{pairing.private_ipv4(request.remote_addr)}:{port}"
+                with lock:
+                    old=settings["workers"].get(name,{"slot":None,"enabled":False})
+                    if old.get("endpoint") not in (None,peer):return s.send({"error":"Worker-Name ist bereits für eine andere Adresse registriert"},code=409)
+                    workers={**settings["workers"],name:{**old,"endpoint":peer}}
+                    config.save({**settings,"workers":workers});settings["workers"]=workers
+                    nodes[name]={**nodes.get(name,{}),"device":str(d.get("device","auto"))[:80],"seen":time.time(),"protocol":2}
+                return s.send({"registered":True,"name":name})
             if u.path == "/api/pair":
                 d=json.loads(raw); address=d["address"]
                 host,port,info=pairing.inspect(address,active_address["bind_host"])
@@ -261,35 +279,54 @@ class H:
         except Exception as ex: return s.send({"error": str(ex)}, code=500)
 
 
-def role_status():
-    with lock: roles=dict(settings["roles"])
-    with pair_lock: remaining=max(0,int(pair_window.get("deadline",0)-time.monotonic()))
+def valid_token(token):
+    return isinstance(token,str) and 12<=len(token)<=256 and token.isascii() and all(32<ord(c)<127 for c in token)
+
+
+def configured_remote():
+    """Use explicit address or migrate previously trusted pairing automatically."""
+    address=settings.get("remote_address", "")
+    if address:return address
     paired=pairing.load_worker()
-    return {"roles":roles,"worker_runtime":dict(worker_runtime),"pair_seconds":remaining,
-            "remote_server":paired.get("server") if paired else None,"worker_name":paired.get("name",socket.gethostname()) if paired else socket.gethostname()}
+    return (paired or {}).get("server", "").removeprefix("http://")
+
+
+def role_status():
+    with lock: roles=dict(settings["roles"]); address=configured_remote()
+    paired=pairing.load_worker(); remote=(paired or {}).get("server")
+    return {"roles":roles,"worker_runtime":dict(worker_runtime),"remote_address":address,
+            "remote_server":remote if remote=="http://"+address else None,"worker_name":(paired or {}).get("name") or socket.gethostname()}
 
 
 @app.route("/pairing/info",methods=["GET"])
 @app.route("/pairing/accept",methods=["POST"])
 def panel_pairing():
+    # No separate enable window: a remote-worker role and a specific trusted
+    # coordinator address constitute consent to accept enrollment from that peer.
     h=H()
     try: peer=pairing.private_ipv4(request.remote_addr)
     except ValueError: return h.send({"error":"Nur private Gegenstellen"},code=403)
     with lock:
-        roles=dict(settings["roles"])
-    if not roles["worker"] or roles["target"]!="remote":return h.send({"error":"Remote-Worker-Rolle ist nicht aktiv"},code=403)
+        roles=dict(settings["roles"]); address=configured_remote()
+    if not roles["worker"] or roles["target"]!="remote" or not address:
+        return h.send({"error":"Remote-Worker-Rolle aktivieren und Coordinator-Adresse eintragen"},code=403)
+    try: host,wanted_port=pairing.endpoint(address)
+    except ValueError:return h.send({"error":"Ungültige Coordinator-Adresse"},code=403)
+    if peer!=host:return h.send({"error":"Coordinator-IP ist nicht freigegeben"},code=403)
     with pair_lock:
-        if time.monotonic()>=pair_window.get("deadline",0) or (pair_window.get("allowed") and pair_window["allowed"]!=peer):
-            return h.send({"error":"Pairing-Fenster geschlossen oder Gegenstelle nicht freigegeben"},code=403)
         paired=pairing.load_worker(); name=(paired or {}).get("name") or socket.gethostname()
-        if request.method=="GET":return h.send({"protocol":"tensornets-pair-v1","name":name,"device":worker_runtime.get("device", "auto"),"nonce":pair_window["nonce"]})
+        if request.method=="GET":
+            pair_window.update({"deadline":time.monotonic()+30,"nonce":secrets.token_urlsafe(24),"peer":peer})
+            return h.send({"protocol":"tensornets-pair-v1","name":name,"device":worker_runtime.get("device", "auto"),"nonce":pair_window["nonce"]})
         try:
             if not 0<(request.content_length or 0)<=4096:raise ValueError("Länge")
             d=json.loads(request.get_data(cache=False));nonce=d["nonce"];tok=d["token"];port=d["port"]
-            if not isinstance(nonce,str) or not secrets.compare_digest(nonce,pair_window["nonce"]):raise ValueError("Nonce")
-            if type(port) is not int or not 1<=port<=65535:raise ValueError("Port")
-            if not isinstance(tok,str) or not 12<=len(tok)<=256 or not tok.isascii() or not all(32<ord(c)<127 for c in tok):raise ValueError("Token")
-            config.write_atomic(pairing.PAIR_FILE,json.dumps({"server":f"http://{peer}:{port}","token":tok,"name":name})+"\n")
+            if time.monotonic()>=pair_window.get("deadline",0) or pair_window.get("peer")!=peer or not isinstance(nonce,str) or not secrets.compare_digest(nonce,pair_window.get("nonce","")):raise ValueError("Nonce")
+            if type(port) is not int or port!=wanted_port:raise ValueError("Port")
+            if not valid_token(tok):raise ValueError("Token")
+            url=f"http://{peer}:{port}"
+            if paired and paired.get("server")==url and not secrets.compare_digest(tok,paired["token"]):return h.send({"error":"Token geändert: im Worker-Panel neu bestätigen"},code=403)
+            config.write_atomic(pairing.PAIR_FILE,json.dumps({"server":url,"token":tok,"name":name})+"\n")
             pair_window.clear()
             return h.send({"name":name,"device":worker_runtime.get("device","auto"),"paired":True})
         except (ValueError,TypeError,KeyError):return h.send({"error":"Ungültige Kopplungsanfrage"},code=400)
@@ -318,7 +355,7 @@ def run_local_worker(stop, host, port, name, device):
             return (f'http://{address}:{port}',name,roles["device"],TOKEN,True)
         if roles["target"]=="remote":
             p=pairing.load_worker()
-            if p:return (p["server"],p.get("name") or socket.gethostname(),roles["device"],p["token"],False)
+            if p and p["server"]=="http://"+configured_remote():return (p["server"],p.get("name") or socket.gethostname(),roles["device"],p["token"],False)
         return None
     try:
         while not stop.is_set():

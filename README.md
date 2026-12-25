@@ -27,7 +27,7 @@ Auf jedem beteiligten Rechner dasselbe `./setup.sh --systemd` starten. Dies stel
 
 - **Coordinator (Masterserver im lokalen Cluster):** verwaltet Jobs, Korpus und registrierte Worker.
 - **Worker mit eigenem Coordinator:** der Rechner trainiert bei Bedarf für sich selbst; keine zweite CLI nötig. Coordinator und Worker können beide aktiv sein.
-- **Worker mit anderem Coordinator:** Remote-Ziel auswählen und Worker aktivieren. Dann im eigenen Panel das Pairing-Fenster öffnen. Im Panel des anderen Rechners die IP:Port-Adresse dieser Instanz eintragen, koppeln und Slot zuweisen. Das Fenster schließt nach Erfolg, die Verbindung bleibt gespeichert.
+- **Worker mit anderem Coordinator:** Remote-Ziel auswählen und Worker aktivieren. Im eigenen Panel Coordinator-IP:Port und dessen Cluster-Token eintragen, dann „Verbinden“. Der Worker registriert sich sofort beim Coordinator, wo du ihn auswählst und einen Slot zuweist. Alternativ nur die vertrauenswürdige Coordinator-Adresse eintragen: dieser Coordinator kann dann die Worker-IP im eigenen Panel koppeln. Kein separates Pairing-Fenster und keine ungeprüfte Annahme fremder Rechner; einmal etablierte Verbindungen bleiben gespeichert.
 - **Nur Panel:** beide Rollen deaktivieren. Die WebUI bleibt erreichbar, die Coordinator-API nimmt keine Trainingsaufträge an.
 
 Rollenwechsel benötigen keinen Dienstneustart. Ein lokaler Worker mit Auftrag und ein Coordinator mit aktiven/wartenden Jobs lassen sich nicht mitten im Training abschalten. Beim Remote-Worker wartet der Supervisor auf das Ende des aktuellen Auftrags, bevor er den Prozess wechselt. Netzwerk-Bind-IP und Port erfordern dagegen weiterhin einen Neustart.

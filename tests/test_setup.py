@@ -126,12 +126,15 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(call('/api/roles',{'coordinator':False,'worker':True,'target':'remote','device':'cpu'})[0],200)
             self.assertEqual(call('/api/poll',{'name':'not-coordinator','slot':0,'device':'cpu'})[0],409)
             wait_until(lambda:call('/api/roles')[1]['worker_runtime']['phase']=='waiting_pair')
-            self.assertEqual(call('/api/pairing/open',{'allow_coordinator':'127.0.0.1'})[0],200)
+            self.assertEqual(call('/api/remote',{'address':f'127.0.0.1:{self.port}','token':''})[0],200)
             code,paired=self.request('/api/pair',{'address':address});self.assertEqual(code,200,paired)
             name=paired['name']
             wait_until(lambda:self.request('/api/state')[1]['nodes'].get(name,{}).get('online'))
             self.assertEqual(self.request('/api/state')[1]['nodes'][name]['endpoint'],address)
-            self.assertEqual(call('/pairing/info',auth=False)[0],403)
+            self.assertEqual(call('/pairing/info',auth=False)[0],200)
+            # Worker-initiated join authenticates with the coordinator token and reuses registration.
+            self.assertEqual(call('/api/remote',{'address':f'127.0.0.1:{self.port}','token':self.token})[0],200)
+            self.assertEqual(call('/api/remote',{'address':f'127.0.0.1:{self.port}','token':'wrong-token-123456'})[0],400)
             self.assertEqual(call('/api/roles',{'coordinator':True,'worker':True,'target':'local','device':'cpu'})[0],200)
             wait_until(lambda:call('/api/state')[1]['nodes'].get('peer-local',{}).get('online') and call('/api/roles')[1]['worker_runtime']['target']=='http://'+address)
             self.assertEqual(call('/api/roles')[1]['roles']['coordinator'],True)

@@ -28,13 +28,14 @@ def endpoint(value):
     return private_ipv4(host), int(port)
 
 
-def request(host, port, path, body=None, source=None):
+def request(host, port, path, body=None, source=None, token=None):
     connection = http.client.HTTPConnection(host, port, timeout=5,
         source_address=(source,0) if source and source!='0.0.0.0' else None)
     try:
         raw = json.dumps(body).encode() if body is not None else None
-        connection.request('POST' if raw is not None else 'GET',path,body=raw,
-            headers={'Content-Type':'application/json'} if raw is not None else {})
+        headers={'Content-Type':'application/json'} if raw is not None else {}
+        if token is not None: headers['X-Token']=token
+        connection.request('POST' if raw is not None else 'GET',path,body=raw,headers=headers)
         r = connection.getresponse(); data = r.read(16385)
         if len(data)>16384: raise ValueError('Worker-Antwort zu groß.')
         result=json.loads(data)

@@ -44,7 +44,7 @@ def defaults():
     local = lan_ip()
     return {'bind_host': local, 'port': 8700, 'advertise_host': local,
             'wan_ip': '', 'masterservers': [], 'masterserver_index': None, 'workers': {},
-            'roles': {'coordinator': True, 'worker': True, 'target': 'local', 'device': 'auto'}}
+            'roles': {'coordinator': True, 'worker': True, 'target': 'local', 'device': 'auto'}, 'remote_address': ''}
 
 
 def ensure_state():
