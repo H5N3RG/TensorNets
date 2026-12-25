@@ -499,11 +499,11 @@ class Phase7AgentTests(unittest.TestCase):
         self.assertTrue(td["model_found"])
         self.assertIn("mock-gpt-4o", td["available_models"])
 
-        # Tools endpoint lists 12 tools with read/write classification
+        # Tools endpoint lists 17 tools with read/write classification
         r_tools = self.client.get("/api/agent/tools", headers=self.headers)
         self.assertEqual(r_tools.status_code, 200)
         tools_list = r_tools.get_json()["tools"]
-        self.assertEqual(len(tools_list), 12)
+        self.assertEqual(len(tools_list), 17)
         modes = {t["name"]: t["mode"] for t in tools_list}
         self.assertEqual(modes["get_status"], "read")
         self.assertEqual(modes["start_training"], "write")

@@ -21,8 +21,10 @@ class EventLog:
     def add(self,level,source,message):
         with self.lock:
             self.seq+=1
-            self.events.append({'id':self.seq,'time':datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
-                'level':level if level in ('INFO','WARN','ERROR','TRAIN') else 'INFO','source':self.clean(source,80),'message':self.clean(message,600)})
+            entry = {'id':self.seq,'time':datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
+                'level':level if level in ('INFO','WARN','ERROR','TRAIN') else 'INFO','source':self.clean(source,80),'message':self.clean(message,600)}
+            self.events.append(entry)
+        return dict(entry)
 
     def read(self,after=0,limit=250):
         if type(after) is not int or after<0:raise ValueError('Invalid log cursor')

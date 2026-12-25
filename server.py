@@ -44,8 +44,182 @@ _RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 _job_seq = itertools.count(1)
 
 
+# ---------------------------------------------------------------------------
+# Per-run persistence: run/<run_id>/metrics.jsonl and run/<run_id>/logs.jsonl
+# ---------------------------------------------------------------------------
+
+_persist_lock = threading.Lock()
+_persist_state = {"log_run_id": None, "hydrated": False}
+METRICS_FILE = "metrics.jsonl"
+LOGS_FILE = "logs.jsonl"
+_JSONL_MAX_BYTES = 8_000_000
+_JSONL_KEEP_LINES = 20_000
+
+
+def _persist_dir_for(run_id):
+    """Directory that holds per-run metrics/logs (legacy flat runs live directly in run/)."""
+    if not run_id:
+        return None
+    try:
+        return run_dir_for(run_id)
+    except ValueError:
+        return None
+
+
+def _append_jsonl(path, record):
+    """Append one JSON object as a line, flushing to disk; cap the file when it grows huge."""
+    line = json.dumps(record, ensure_ascii=False) + chr(10)
+    with _persist_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        try:
+            if path.stat().st_size > _JSONL_MAX_BYTES:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text("".join(lines[-_JSONL_KEEP_LINES:]), encoding="utf-8")
+                os.replace(tmp, path)
+        except OSError:
+            pass
+
+
+def read_jsonl(path):
+    out = []
+    try:
+        if not path.is_file():
+            return out
+        with _persist_lock:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def _run_exists(run_id):
+    if run_id == "legacy":
+        return has_legacy_files() or (RUN / METRICS_FILE).is_file() or (RUN / LOGS_FILE).is_file()
+    try:
+        valid_run_id(run_id)
+    except ValueError:
+        return False
+    return (RUN / run_id / "run.json").is_file()
+
+
+def latest_persisted_run_id(filename):
+    """Most recent run (by creation time, then name) that has the given persisted file."""
+    best = None
+    for r in list_runs():
+        rdir = _persist_dir_for(r["run_id"])
+        if rdir is None or not (rdir / filename).is_file():
+            continue
+        key = (str(r.get("created_at") or ""), r["run_id"])
+        if best is None or key > best[0]:
+            best = (key, r["run_id"])
+    return best[1] if best else None
+
+
+def _log_target_run_id():
+    """Run that new log entries are persisted to: the active run, else the most recent run."""
+    if active_run_id is not None:
+        return active_run_id
+    if _persist_state["log_run_id"] and _run_exists(_persist_state["log_run_id"]):
+        return _persist_state["log_run_id"]
+    runs = list_runs()
+    if not runs:
+        return None
+    best = max(runs, key=lambda r: (str(r.get("created_at") or ""), r["run_id"]))
+    return best["run_id"]
+
+
 def event(source, message, level="INFO"):
-    logs.add(level, source, message)
+    entry = logs.add(level, source, message)
+    try:
+        rid = _log_target_run_id()
+        rdir = _persist_dir_for(rid)
+        if rdir is not None and rdir.is_dir():
+            _persist_state["log_run_id"] = rid
+            _append_jsonl(rdir / LOGS_FILE, {**entry, "run_id": rid})
+    except Exception:
+        pass
+    return entry
+
+
+def read_run_logs(run_id):
+    rdir = _persist_dir_for(run_id)
+    if rdir is None:
+        return []
+    return read_jsonl(rdir / LOGS_FILE)
+
+
+def curves_from_metrics(records):
+    """Replay persisted metric records into the {name: [[step, loss], ...]} curve shape.
+
+    Mirrors curve(): a step that does not advance the series starts a new segment.
+    """
+    out = {}
+    for rec in records:
+        try:
+            name = str(rec["name"])
+            step = int(rec["step"])
+            loss = round(float(rec["loss"]), 4)
+        except (KeyError, TypeError, ValueError):
+            continue
+        c = out.setdefault(name, [])
+        if c and step <= c[-1][0]:
+            c.clear()
+        c.append([step, loss])
+    return out
+
+
+def load_run_metrics(run_id):
+    rdir = _persist_dir_for(run_id)
+    records = read_jsonl(rdir / METRICS_FILE) if rdir is not None else []
+    return records, curves_from_metrics(records)
+
+
+def restore_persisted_history():
+    """On startup, restore loss curves and recent logs of the active/most recent run."""
+    restored = {"metrics_run_id": None, "logs_run_id": None}
+    try:
+        rid = active_run_id if active_run_id is not None else None
+        if rid is None or not ((_persist_dir_for(rid) or RUN) / METRICS_FILE).is_file():
+            rid = latest_persisted_run_id(METRICS_FILE) or rid
+        if rid is not None:
+            _, loaded = load_run_metrics(rid)
+            if loaded:
+                with lock:
+                    if not curves:
+                        curves.update(loaded)
+                        restored["metrics_run_id"] = rid
+        lrid = active_run_id if active_run_id is not None else None
+        if lrid is None or not ((_persist_dir_for(lrid) or RUN) / LOGS_FILE).is_file():
+            lrid = latest_persisted_run_id(LOGS_FILE) or lrid
+        if lrid is not None:
+            entries = read_run_logs(lrid)
+            if entries and not logs.read(0)["events"]:
+                for e in entries[-1000:]:
+                    logs.add(e.get("level", "INFO"), e.get("source", ""), e.get("message", ""))
+                restored["logs_run_id"] = lrid
+            _persist_state["log_run_id"] = lrid
+    except Exception:
+        pass
+    _persist_state["hydrated"] = True
+    return restored
 
 
 settings = config.load()
@@ -279,6 +453,7 @@ def num_experts():
 
 
 detect_initial_run()
+restore_persisted_history()
 
 
 def shards(training=None, *, run_dir=None):
@@ -423,12 +598,26 @@ def merge(run_id):
         event("Merge", str(ex), "ERROR")
 
 
-def curve(name, step, loss):
+def curve(name, step, loss, run_id=None):
     with lock:
         c = curves.setdefault(name, [])
         if c and step <= c[-1][0]:
             c.clear()
         c.append([step, round(loss, 4)])
+        rid = run_id or active_run_id
+    try:
+        rdir = _persist_dir_for(rid)
+        if rdir is not None:
+            rdir.mkdir(parents=True, exist_ok=True)
+            _append_jsonl(rdir / METRICS_FILE, {
+                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "run_id": rid,
+                "name": str(name),
+                "step": int(step),
+                "loss": round(float(loss), 6),
+            })
+    except Exception:
+        pass
 
 
 def valid_name(value):
@@ -961,10 +1150,35 @@ class H:
                 return s.send({"error": "Request too large"}, code=413)
             raw = request.get_data(cache=False)
             if u.path == "/api/logs":
+                run_q = (q.get("run_id") or "").strip()
+                if run_q:
+                    if not _run_exists(run_q):
+                        return s.send({"error": f"Unknown run: {run_q}"}, code=404)
+                    entries = read_run_logs(run_q)
+                    limit_q = q.get("limit")
+                    if limit_q:
+                        entries = entries[-max(1, min(5000, int(limit_q))):]
+                    return s.send({
+                        "epoch": logs.epoch,
+                        "events": entries,
+                        "entries": entries,
+                        "cursor": logs.seq,
+                        "dropped": 0,
+                        "reset": False,
+                        "latest": logs.seq,
+                        "run_id": run_q,
+                        "persisted": True,
+                    })
                 after = int(q.get("after", 0))
                 if q.get("epoch") and q.get("epoch") != logs.epoch:
                     after = 0
-                return s.send(logs.read(after))
+                data = logs.read(after)
+                if not data["events"] and after == 0:
+                    rid = _log_target_run_id()
+                    persisted = read_run_logs(rid) if rid else []
+                    if persisted:
+                        data = {**data, "events": persisted[-1000:], "run_id": rid, "persisted": True}
+                return s.send(data)
             if u.path == "/api/roles":
                 if request.method == "POST":
                     d = json.loads(raw)
@@ -1291,9 +1505,19 @@ class H:
                     rdir = active_run_dir()
                     files = [f.stem for f in rdir.glob("*.pt")] if rdir is not None and rdir.is_dir() else []
                     inf_models = inference.available(rdir) if rdir is not None and rdir.is_dir() else []
+                    state_curves = curves
+                    curves_run_id = active_run_id if curves else None
+                    if not curves:
+                        fallback_rid = active_run_id if (active_run_id and (run_dir_for(active_run_id) / METRICS_FILE).is_file()) else latest_persisted_run_id(METRICS_FILE)
+                        if fallback_rid:
+                            _, loaded_curves = load_run_metrics(fallback_rid)
+                            if loaded_curves:
+                                state_curves = loaded_curves
+                                curves_run_id = fallback_rid
                     return s.send({
                         "nodes": roster,
-                        "curves": curves,
+                        "curves": state_curves,
+                        "curves_run_id": curves_run_id,
                         "result": result,
                         "queued": jobs,
                         "files": files,
@@ -1492,7 +1716,12 @@ class H:
                 return s.send({})
             if u.path == "/api/progress":
                 d = json.loads(raw)
-                curve(d["job"], d["step"], d["loss"])
+                progress_run = None
+                with lock:
+                    pj = active.get(d.get("name")) or jobs.get(d.get("name"))
+                    if isinstance(pj, dict):
+                        progress_run = pj.get("run_id")
+                curve(d["job"], d["step"], d["loss"], run_id=progress_run)
                 event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN")
                 with lock:
                     if d["name"] in nodes:
@@ -2181,16 +2410,36 @@ def _agent_tool_get_status(args):
 
 
 def _agent_tool_get_logs(args):
-    limit = max(1, min(200, int((args or {}).get("limit") or 40)))
-    level_f = str((args or {}).get("level") or "").strip().upper()
-    source_f = str((args or {}).get("source") or "").strip().lower()
-    raw = logs.read(0)
-    entries = raw.get("entries") or []
+    a = args or {}
+    limit = max(1, min(200, int(a.get("limit") or 40)))
+    level_f = str(a.get("level") or "").strip().upper()
+    source_f = str(a.get("source") or "").strip().lower()
+    run_q = str(a.get("run_id") or "").strip()
+    source_kind = "memory"
+    if run_q:
+        if not _run_exists(run_q):
+            raise ValueError(f"Unknown run: {run_q}")
+        entries = read_run_logs(run_q)
+        source_kind = "run"
+    else:
+        # EventLog.read returns the list under "events" (not "entries").
+        entries = list(logs.read(0, limit=1000).get("events") or [])
+        if not entries:
+            rid = _log_target_run_id()
+            if rid:
+                entries = read_run_logs(rid)
+                run_q = rid
+                source_kind = "run"
     if level_f:
         entries = [e for e in entries if str(e.get("level", "")).upper() == level_f]
     if source_f:
         entries = [e for e in entries if source_f in str(e.get("source", "")).lower()]
-    return {"entries": entries[-limit:], "total_matched": len(entries)}
+    return {
+        "entries": entries[-limit:],
+        "total_matched": len(entries),
+        "run_id": run_q or None,
+        "source": source_kind,
+    }
 
 
 def _agent_tool_list_workers(args):
@@ -2296,6 +2545,319 @@ def _agent_tool_stop_training(args):
     return _stop_training_jobs(str((args or {}).get("node") or ""))
 
 
+def _resolve_worker_id(worker_id):
+    """Resolve an agent-supplied worker id ('local', exact name, case-insensitive name)."""
+    wid = str(worker_id or "").strip()
+    if not wid:
+        raise ValueError("worker_id is required (use 'local' for the local worker or a registered worker name).")
+    with lock:
+        names = list(settings["workers"].keys())
+    if wid in names:
+        return wid
+    if wid.lower() in ("local", "localhost", "local worker"):
+        if local_worker_name in names:
+            return local_worker_name
+        local_nodes = [n for n in names if n.endswith("(lokal)")]
+        if len(local_nodes) == 1:
+            return local_nodes[0]
+        raise ValueError(f"No local worker is registered. Registered workers: {names or 'none'}")
+    for n in names:
+        if n.lower() == wid.lower():
+            return n
+    raise ValueError(f"Unknown worker '{wid}'. Registered workers: {names or 'none'}")
+
+
+def _parse_slot_request(slots, n_exp):
+    """Translate agent slot names into one expert slot index.
+
+    Returns (mode, slot) where mode is 'keep', 'auto' or 'set'.
+    A worker holds exactly one expert slot; trunk and baseline jobs run on any
+    enabled worker that has a slot, so 'trunk'/'baseline' only require a slot.
+    """
+    if slots is None:
+        return "keep", None
+    if isinstance(slots, str):
+        items = [slots]
+    elif isinstance(slots, (list, tuple)):
+        items = list(slots)
+    elif isinstance(slots, int) and not isinstance(slots, bool):
+        items = [slots]
+    else:
+        raise ValueError("slots must be a list of slot names, a slot name, or 'all'.")
+    valid = ", ".join(["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)])
+    expert_idx = []
+    saw_all = False
+    saw_pipeline = False
+    for item in items:
+        if isinstance(item, bool):
+            raise ValueError(f"Invalid slot {item!r}. Valid slots: {valid}")
+        if isinstance(item, int):
+            idx = item
+        else:
+            name = str(item).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+            if name == "all":
+                saw_all = True
+                continue
+            if name in ("trunk", "baseline", "stamm"):
+                saw_pipeline = True
+                continue
+            m = re.fullmatch(r"(?:expert|slot)?(\d+)", name)
+            if not m:
+                raise ValueError(f"Unknown slot '{item}'. Valid slots: {valid}, or 'all'.")
+            idx = int(m.group(1))
+        if not 0 <= idx < n_exp:
+            raise ValueError(f"Expert slot {idx} is out of range for {n_exp} expert(s). Valid slots: {valid}")
+        if idx not in expert_idx:
+            expert_idx.append(idx)
+    if len(expert_idx) > 1:
+        raise ValueError(
+            "A worker can be assigned only one expert slot (it is used for that worker's expert job). "
+            f"Got expert slots {expert_idx}; assign different experts to different workers."
+        )
+    if expert_idx:
+        return "set", expert_idx[0]
+    if saw_all:
+        return "auto", None
+    if saw_pipeline:
+        return "auto", None
+    return "keep", None
+
+
+def _set_worker_enabled_impl(args, *, keep_enabled_if_omitted=False):
+    a = args or {}
+    name = _resolve_worker_id(a.get("worker_id", a.get("worker", a.get("name"))))
+    enabled = a.get("enabled")
+    if isinstance(enabled, str):
+        low = enabled.strip().lower()
+        if low in ("true", "yes", "1", "on", "enable", "enabled"):
+            enabled = True
+        elif low in ("false", "no", "0", "off", "disable", "disabled"):
+            enabled = False
+    if enabled is not None and type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean.")
+    slots = a.get("slots", a.get("slot"))
+    with lock:
+        n_exp = len(settings["training"]["experts"])
+        if name not in settings["workers"]:
+            raise ValueError(f"Worker not registered: {name}")
+        if name in active:
+            raise RuntimeError(f"Worker '{name}' is still training; stop it before changing its assignment.")
+        pref = dict(settings["workers"][name])
+        if enabled is None:
+            enabled = bool(pref.get("enabled")) if keep_enabled_if_omitted else True
+            if keep_enabled_if_omitted and not enabled:
+                # Assigning slots to a disabled worker enables it so the assignment takes effect.
+                enabled = True
+        mode, slot = _parse_slot_request(slots, n_exp)
+        current = pref.get("slot")
+        if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
+            current = None
+        note = ""
+        if mode == "set":
+            new_slot = slot
+        else:
+            new_slot = current
+            if new_slot is None and (enabled or mode == "auto"):
+                taken = {
+                    p.get("slot") for n, p in settings["workers"].items()
+                    if n != name and p.get("slot") is not None
+                }
+                free = [i for i in range(n_exp) if i not in taken]
+                new_slot = free[0] if free else 0
+                note = f"Worker had no slot; auto-assigned expert slot {new_slot}."
+        if enabled and new_slot is None:
+            raise ValueError("Enabled workers require a slot.")
+        workers = {**settings["workers"], name: {**pref, "slot": new_slot, "enabled": enabled}}
+        config.save({**settings, "workers": workers})
+        settings["workers"] = workers
+        jobs.pop(name, None)
+    event(name, f"Slot {new_slot if new_slot is not None else '-'} | {'enabled' if enabled else 'disabled'} (agent)")
+    if new_slot is None:
+        assigned = []
+    elif enabled:
+        assigned = ["trunk", "baseline", f"expert{new_slot}"]
+    else:
+        assigned = []
+    others = []
+    with lock:
+        for n, p in settings["workers"].items():
+            if p.get("enabled") and isinstance(p.get("slot"), int):
+                others.append(p["slot"])
+    unassigned_experts = [f"expert{i}" for i in range(n_exp) if i not in others]
+    return {
+        "worker_id": name,
+        "enabled": enabled,
+        "slot": new_slot,
+        "slot_name": f"expert{new_slot}" if new_slot is not None else None,
+        "assigned_slots": assigned,
+        "unassigned_expert_slots": unassigned_experts,
+        "note": note,
+        "message": (
+            f"Worker '{name}' is now {'enabled' if enabled else 'disabled'}"
+            + (f" with expert slot {new_slot}." if new_slot is not None else " without a slot.")
+        ),
+    }
+
+
+def _agent_tool_set_worker_enabled(args):
+    return _set_worker_enabled_impl(args)
+
+
+def _agent_tool_assign_worker_slots(args):
+    a = dict(args or {})
+    if "slots" not in a and "slot" not in a:
+        raise ValueError("slots is required (list of slot names such as ['trunk', 'baseline', 'expert0'], or 'all').")
+    return _set_worker_enabled_impl(a, keep_enabled_if_omitted=True)
+
+
+def _corpus_status(training):
+    sdir = shards_dir_path(training)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
+        return {"ready": True, "path": str(sdir), "bytes": size, "kind": "shards"}
+    p = corpus_path(training)
+    size = p.stat().st_size if p.is_file() else 0
+    return {
+        "ready": corpus_ready(training),
+        "path": str(p),
+        "bytes": size,
+        "min_bytes": training["corpus"]["min_bytes"],
+        "kind": "file",
+        "exists": p.is_file(),
+    }
+
+
+def _agent_tool_training_preflight(args):
+    with lock:
+        training = settings["training"]
+        workers_cfg = {n: dict(p) for n, p in settings["workers"].items()}
+        node_state = {n: dict(v) for n, v in nodes.items()}
+        roles = dict(settings["roles"])
+        hardware = dict(settings["hardware"])
+        busy = {n: bool(active.get(n) or n in jobs) for n in workers_cfg}
+        rid = active_run_id
+    n_exp = len(training["experts"])
+    required = ["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)]
+    now = time.time()
+    enabled_workers, disabled_workers, worker_infos = [], [], []
+    slot_owner = {}
+    blockers, warnings = [], []
+    for n, pref in workers_cfg.items():
+        v = node_state.get(n, {})
+        online = now - v.get("seen", 0) < 15
+        slot = pref.get("slot")
+        info = {
+            "worker_id": n,
+            "enabled": bool(pref.get("enabled")),
+            "slot": slot,
+            "slot_name": f"expert{slot}" if slot is not None else None,
+            "online": online,
+            "busy": busy.get(n, False),
+            "device": v.get("device"),
+        }
+        caps = v.get("capabilities") or {}
+        if caps.get("device_error"):
+            info["device_error"] = caps["device_error"]
+        worker_infos.append(info)
+        if pref.get("enabled"):
+            enabled_workers.append(n)
+            if slot is None:
+                blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
+            elif not 0 <= slot < n_exp:
+                blockers.append(f"Worker '{n}' has slot {slot}, which is out of range for {n_exp} expert(s)")
+            else:
+                slot_owner.setdefault(slot, []).append(n)
+            if not online:
+                blockers.append(f"Enabled worker '{n}' is offline")
+            if n == local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
+                blockers.append(f"Local worker '{n}' is disabled in instance roles")
+            if caps.get("device_error"):
+                warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
+        else:
+            disabled_workers.append(n)
+    if not workers_cfg:
+        blockers.append("No workers are registered")
+    elif not enabled_workers:
+        blockers.append("No worker is enabled; enable a worker and assign it a slot (set_worker_enabled)")
+    assigned = []
+    missing = []
+    pipeline_ok = any(
+        pref.get("enabled") and pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp
+        for pref in workers_cfg.values()
+    )
+    for part in ("trunk", "baseline"):
+        (assigned if pipeline_ok else missing).append(part)
+    for i in range(n_exp):
+        if slot_owner.get(i):
+            assigned.append(f"expert{i}")
+            if len(slot_owner[i]) > 1:
+                warnings.append(f"Expert slot expert{i} is assigned to several enabled workers: {slot_owner[i]}")
+        else:
+            missing.append(f"expert{i}")
+            warnings.append(f"Slot 'expert{i}' has no enabled worker assigned")
+    if not pipeline_ok and workers_cfg:
+        blockers.append("No enabled worker with a slot is available to train trunk/baseline")
+    corpus = _corpus_status(training)
+    if not corpus["ready"]:
+        blockers.append(f"Corpus is missing or too small: {corpus['path']}")
+    else:
+        try:
+            shards(training)
+        except Exception as ex:
+            blockers.append(f"Corpus cannot be split for the configured architecture: {ex}")
+    if not roles.get("coordinator", True):
+        blockers.append("Coordinator role is disabled on this instance")
+    device_pref = hardware.get("device", "auto")
+    return {
+        "ready": not blockers,
+        "run_id": rid,
+        "preset": training.get("preset"),
+        "required_slots": required,
+        "assigned_slots": assigned,
+        "missing_slots": missing,
+        "enabled_workers": enabled_workers,
+        "disabled_workers": disabled_workers,
+        "workers": worker_infos,
+        "corpus": corpus,
+        "device": {"preference": device_pref, "precision": hardware.get("precision", "auto")},
+        "blockers": blockers,
+        "warnings": warnings,
+    }
+
+
+def _agent_tool_list_runs(args):
+    runs = []
+    for r in list_runs():
+        rdir = _persist_dir_for(r["run_id"])
+        runs.append({
+            **r,
+            "has_metrics": bool(rdir and (rdir / METRICS_FILE).is_file()),
+            "has_logs": bool(rdir and (rdir / LOGS_FILE).is_file()),
+        })
+    return {"runs": runs, "active_run_id": active_run_id}
+
+
+def _agent_tool_get_run_metrics(args):
+    a = args or {}
+    rid = str(a.get("run_id") or "").strip()
+    if not rid:
+        rid = active_run_id or latest_persisted_run_id(METRICS_FILE) or ""
+        if not rid:
+            runs = list_runs()
+            rid = runs[0]["run_id"] if runs else ""
+    if not rid:
+        return {"run_id": None, "curves": {}, "summary": {}, "records": [], "persisted": False, "message": "No runs found."}
+    if not _run_exists(rid):
+        raise ValueError(f"Unknown run: {rid}")
+    payload = _run_metrics_payload(rid)
+    if not payload["curves"] and rid == active_run_id:
+        with lock:
+            payload["curves"] = {k: list(v) for k, v in curves.items()}
+        payload["source"] = "memory"
+    return payload
+
+
+
 def _get_agent_settings_snapshot():
     with lock:
         return {
@@ -2319,6 +2881,11 @@ agent_harness = agent.AgentHarness(
         "update_training_config": _agent_tool_update_training_config,
         "start_training": _agent_tool_start_training,
         "stop_training": _agent_tool_stop_training,
+        "set_worker_enabled": _agent_tool_set_worker_enabled,
+        "assign_worker_slots": _agent_tool_assign_worker_slots,
+        "training_preflight": _agent_tool_training_preflight,
+        "list_runs": _agent_tool_list_runs,
+        "get_run_metrics": _agent_tool_get_run_metrics,
     },
     on_event=event,
 )
@@ -2761,6 +3328,65 @@ def api_radar_peer_action(instance_id, action):
         return H().send({"error": str(ex)}, code=404)
     except ValueError as ex:
         return H().send({"error": str(ex)}, code=400)
+
+
+def _run_metrics_payload(run_id):
+    records, run_curves = load_run_metrics(run_id)
+    summary = {}
+    for name, pts in run_curves.items():
+        if pts:
+            summary[name] = {
+                "points": len(pts),
+                "first_step": pts[0][0],
+                "last_step": pts[-1][0],
+                "first_loss": pts[0][1],
+                "last_loss": pts[-1][1],
+                "min_loss": min(p[1] for p in pts),
+            }
+    return {
+        "run_id": run_id,
+        "curves": run_curves,
+        "records": records[-5000:],
+        "summary": summary,
+        "persisted": bool(records),
+    }
+
+
+@app.route("/api/runs", methods=["GET"])
+def api_runs_list():
+    err = _require_api_token()
+    if err:
+        return err
+    runs = []
+    for r in list_runs():
+        rdir = _persist_dir_for(r["run_id"])
+        runs.append({
+            **r,
+            "has_metrics": bool(rdir and (rdir / METRICS_FILE).is_file()),
+            "has_logs": bool(rdir and (rdir / LOGS_FILE).is_file()),
+        })
+    return H().send({"runs": runs, "active_run_id": active_run_id})
+
+
+@app.route("/api/runs/<run_id>/metrics", methods=["GET"])
+def api_run_metrics(run_id):
+    err = _require_api_token()
+    if err:
+        return err
+    if not _run_exists(run_id):
+        return H().send({"error": f"Unknown run: {run_id}"}, code=404)
+    return H().send(_run_metrics_payload(run_id))
+
+
+@app.route("/api/runs/<run_id>/logs", methods=["GET"])
+def api_run_logs(run_id):
+    err = _require_api_token()
+    if err:
+        return err
+    if not _run_exists(run_id):
+        return H().send({"error": f"Unknown run: {run_id}"}, code=404)
+    entries = read_run_logs(run_id)
+    return H().send({"run_id": run_id, "events": entries, "entries": entries, "total": len(entries)})
 
 
 @app.route("/", methods=["GET"])

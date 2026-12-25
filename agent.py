@@ -424,13 +424,14 @@ TOOL_SPECS = [
     {
         "name": "get_logs",
         "mode": "read",
-        "description": "Read recent TensorNets coordinator/worker log entries. Optionally filter by level or source.",
+        "description": "Read recent TensorNets coordinator/worker log entries. Optionally filter by level or source, or pass run_id to read the persisted logs of a specific run. If the in-memory log is empty, persisted logs of the latest run are returned.",
         "parameters": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Max log lines to return (default 40)."},
                 "level": {"type": "string", "description": "Optional level filter (INFO, TRAIN, WARN, ERROR)."},
                 "source": {"type": "string", "description": "Optional source substring filter."},
+                "run_id": {"type": "string", "description": "Optional run id; read persisted logs from run/<run_id>/logs.jsonl (survives restarts)."},
             },
             "additionalProperties": False,
         },
@@ -482,6 +483,30 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "training_preflight",
+        "mode": "read",
+        "description": "Check whether training can start: required pipeline slots (trunk, baseline, expert0..N-1), assigned and missing slots, enabled/disabled workers, corpus status, device readiness, blockers, and warnings. Call this before start_training.",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "list_runs",
+        "mode": "read",
+        "description": "List training runs under run/<run_id>/ (including legacy flat runs) and whether persisted metrics and logs exist for each.",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "get_run_metrics",
+        "mode": "read",
+        "description": "Read the persisted loss curves of a run from run/<run_id>/metrics.jsonl. Omit run_id for the active or most recent run.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run id to inspect. Defaults to the active or most recent run."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "apply_preset",
         "mode": "write",
         "description": "Apply a named TensorNets training preset (replaces active training architecture/hyperparameters).",
@@ -525,7 +550,40 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "set_worker_enabled",
+        "mode": "write",
+        "description": "Enable or disable a registered worker and optionally assign its expert slot. worker_id may be 'local' for the local worker. slots may be a list of slot names (e.g. ['trunk', 'baseline', 'expert0']), a single slot name, an expert index, or 'all'. A worker holds one expert slot; trunk and baseline jobs run on any enabled worker that has a slot. If the worker has no slot and slots is omitted, an unassigned expert slot is assigned automatically. Requires approval in Ask mode.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "worker_id": {"type": "string", "description": "Worker name, or 'local' for the local worker."},
+                "enabled": {"type": "boolean", "description": "True to enable (default), false to disable."},
+                "slots": {
+                    "description": "Slot assignment: list of names such as ['trunk', 'baseline', 'expert1'], one name, an expert index, or 'all'. Omit to keep the current slot (auto-assign if none).",
+                },
+            },
+            "required": ["worker_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "assign_worker_slots",
+        "mode": "write",
+        "description": "Assign or update the pipeline slots of a worker (enables the worker if it was disabled). Same slot syntax as set_worker_enabled. Requires approval in Ask mode.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "worker_id": {"type": "string", "description": "Worker name, or 'local' for the local worker."},
+                "slots": {"description": "List of slot names, one slot name, an expert index, or 'all'."},
+                "enabled": {"type": "boolean", "description": "Optional enabled state after assignment (default: enable)."},
+            },
+            "required": ["worker_id", "slots"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "stop_training",
+
         "mode": "write",
         "description": "Cancel queued training jobs and request stop on active coordinator jobs.",
         "parameters": {

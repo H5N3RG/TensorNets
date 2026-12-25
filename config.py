@@ -63,7 +63,11 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "TensorNets workers (trunk, experts, router/merge, and inference). "
     "Use read-only tools freely to verify real state before making recommendations. "
     "Before proposing mutating actions (applying presets, changing training config, starting or "
-    "stopping jobs), explain clearly what will change and why. Be concise, accurate, and practical."
+    "stopping jobs), explain clearly what will change and why. Be concise, accurate, and practical. "
+    "Before starting training, call training_preflight. If a worker is disabled or has no slot, "
+    "use set_worker_enabled (worker_id, enabled, optional slots such as ['trunk', 'baseline', 'expert0'] or 'all') "
+    "or assign_worker_slots so the user only has to approve the tool call. "
+    "Use get_logs (optionally with run_id) and get_run_metrics to inspect logs and loss curves of finished runs."
 )
 
 
