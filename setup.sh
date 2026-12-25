@@ -40,7 +40,7 @@ if ((!no_install)); then
       "$py" -m pip install --index-url https://download.pytorch.org/whl/cpu torch
     fi
   fi
-  if ((!worker)); then "$py" -m pip install 'Flask>=3,<4' 'waitress>=3,<4'; fi
+  if ((!worker)); then "$py" -m pip install 'Flask>=3,<4' 'waitress>=3,<4' 'safetensors>=0.4,<1' 'numpy>=1.26,<3'; fi
 else
   if [[ -x "$venv/bin/python" && "$PYTHON" == python3 ]]; then py="$venv/bin/python"; else py=$(command -v "$PYTHON"); fi
 fi
@@ -52,7 +52,7 @@ if ((worker)); then
   [[ -z "$allow_coordinator" ]] || args+=(--allow-coordinator "$allow_coordinator")
   exec "$py" -u node.py "${args[@]}"
 fi
-"$py" -c 'import flask, waitress'
+"$py" -c 'import flask, waitress, safetensors, numpy'
 unset TN_TOKEN
 "$py" setup_config.py --host "$host" --port "$port" --corpus "$corpus" --python "$py" $([[ $systemd == 1 ]] && echo --systemd || true)
 if ((init_only)); then exit 0; fi

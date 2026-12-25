@@ -177,6 +177,20 @@ class SetupTest(unittest.TestCase):
                 if 'expert0' in state['files'] and not state['nodes'][local_name]['busy']:break
                 time.sleep(.25)
             self.assertIn('expert0',state['files']); self.assertIn('expert0',state['curves']);self.assertIsNone(state['nodes'][local_name]['busy'])
+            self.assertEqual(self.request('/api/infer',{'model':'trunk','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
+            self.assertEqual(self.request('/api/infer',{'model':'expert0','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
+            self.assertEqual(self.request('/api/infer',{'model':'trunk','prompt':'learn'},token=False)[0],403)
+            self.assertEqual(self.request('/api/start',{'type':'merge'})[0],200)
+            for _ in range(600):
+                state=self.request('/api/state')[1]
+                if not state['merge_running']:break
+                time.sleep(.2)
+            self.assertFalse(state['merge_running']);self.assertTrue(state['result']['status'].startswith('Fertig'),state['result'])
+            snapshot=self.root/'run/merged.safetensors';self.assertTrue(snapshot.is_file())
+            code,generated=self.request('/api/infer',{'model':'merged','prompt':'learn','max_bytes':8,'temperature':0});self.assertEqual(code,200,generated);self.assertEqual(generated['generated_bytes'],8)
+            req=urllib.request.Request(self.base+'/api/model',headers={'X-Token':self.token})
+            with urllib.request.urlopen(req,timeout=10) as res:self.assertEqual(res.read(),snapshot.read_bytes())
+
 
         finally:self.stop_server()
         self.start_server()

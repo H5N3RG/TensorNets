@@ -44,6 +44,12 @@ Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und T
 - Trainingskorpus als UTF-8-Text (>20 KB, bis 50 MB über Panel) hochladen. Ein vorhandener Korpus kann vor dem ersten Training bewusst ersetzt werden; sobald Gewichte existieren, ist der Wechsel gesperrt.
 - Worker erscheinen automatisch, sobald sie sich bei diesem Coordinator authentifizieren. Slot 0/1/2 auswählen, freigeben, speichern; anschließend Stamm, Experten und Vergleich starten. Training findet weiterhin auf den separat gestarteten Workern statt.
 
+## Inferenz und Export
+
+Nach einem erfolgreichen Merge speichert der Coordinator `run/merged.safetensors` atomar: Stamm, tatsächlich akzeptierte Expertenslots und (falls vorhanden) die trainierten Routergewichte. Architektur und Slot-Liste sind als Safetensors-Metadaten enthalten. Das ist ein eigenständiger Snapshot unseres TensorNets-Modellformats, nicht automatisch ein Hugging-Face- oder GGUF-Modell. Bestehende Trainingsgewichte (`trunk.pt`, `expert*.pt`, `baseline.pt`) funktionieren unverändert; für einen bereits abgeschlossenen Merge einmal erneut zusammenstecken.
+
+Unter **Inferenz** im Panel kannst du Text fortsetzen lassen. Wähle Stamm, einzelne Expertenerweiterung, Merge oder zentralen Vergleich; mit „Stamm gegen Merge testen“ werden identische Prompts und Samplingparameter gegenübergestellt. Temperatur 0 nutzt Greedy-Sampling, sonst Top-k und Seed; das Modell erzeugt UTF-8-Bytes und kann auch ungültige Zeichen bzw. unsinnige Textfortsetzungen erzeugen. Das ist ein Test der tatsächlichen Gewichte, kein Chatbot oder fremdes Sprachmodell. Der Download-Button liefert die exakte `merged.safetensors`.
+
 ## Worker
 
 Der Coordinator startet standardmäßig auch einen lokalen Worker im separaten, vom Server überwachten Python-Prozess. Er erscheint als `<Hostname> (lokal)` im Panel, zunächst ohne Slot und ohne Trainingsfreigabe. Kein Pairing oder zweites Terminal auf HAL nötig. Die lokale Recheneinheit benutzt die Python-/PyTorch-Umgebung des Coordinators (bei Standard-Setup CPU); ein vorhandenes GPU-/ROCm-fähiges PyTorch wird automatisch erkannt, soweit `core.device()` es unterstützt. Für einen reinen Coordinator `python server.py --no-local-worker`; mit `--local-worker-device cpu` erzwingst du CPU.

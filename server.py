@@ -1,10 +1,10 @@
 """Koordinator und Control Panel:  python server.py --host <Tailscale-IP>"""
 import argparse, json, os, random, secrets, signal, socket, subprocess, sys, threading, time
-from flask import Flask, Response, request
+from flask import Flask, Response, request, send_file
 from waitress import create_server
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-import torch, torch.nn as nn, core, config, pairing
+import torch, torch.nn as nn, core, config, pairing, inference
 
 ROOT = Path(__file__).parent; RUN = ROOT/"run"; RUN.mkdir(exist_ok=True)
 TOKEN = os.environ.get("TN_TOKEN") or config.token()
@@ -17,6 +17,7 @@ worker_runtime = {"phase":"starting", "target":None}
 local_worker_name = f"{socket.gethostname()} (lokal)"
 pair_window = {}
 pair_lock = threading.Lock()
+inference_lock = threading.Lock()
 STEPS = {"trunk": 2000, "expert": 600}
 lock = threading.Lock()
 nodes, jobs, curves, result = {}, {}, {}, {"status": "Noch nicht zusammengesteckt."}
@@ -28,7 +29,7 @@ def merge():
         result.clear(); result["status"] = "Prüfe Experten …"
         sh = shards(); trunk = core.unpack(core.Trunk(), (RUN/"trunk.pt").read_bytes()).eval()
         trunk.requires_grad_(False)
-        good, gate = [], []
+        good, good_slots, gate = [], [], []
         for i in range(3):
             f = RUN/f"expert{i}.pt"
             if not f.exists(): continue
@@ -36,7 +37,7 @@ def merge():
             a = core.evaluate(lambda x: core.logits(trunk, x), sh[i][1], "cpu")
             b = core.evaluate(lambda x: core.logits(trunk, x, [e]), sh[i][1], "cpu")
             gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
-            if b < a: good.append(e)
+            if b < a: good.append(e); good_slots.append(i)
         result["gate"] = gate
         val = b"".join(v for _, v in sh); tr = b"".join(t for t, _ in sh)
         router = None
@@ -51,7 +52,8 @@ def merge():
         if base.exists():
             m = core.unpack(nn.ModuleList([core.Trunk(), *map(core.expert, range(3)), nn.Linear(core.D, 3)]), base.read_bytes()).eval()
             result["baseline"] = core.evaluate(lambda x: core.logits(m[0], x, m[1:4], m[4]), val, "cpu")
-        result["status"] = f"Fertig: {len(good)} Experten übernommen."
+        result["snapshot"] = inference.export_merged(RUN/"merged.safetensors",trunk,good_slots,good,router)
+        result["status"] = f"Fertig: {len(good)} Experten übernommen; Safetensors gespeichert."
     except Exception as ex:
         result["status"] = f"Fehler: {ex}"
 
@@ -94,8 +96,8 @@ class H:
         if u.path == "/" and request.method == "GET": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
         if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Token falsch"}, code=403)
-        get_paths = {"/api/state", "/api/config", "/api/roles", "/api/corpus", "/api/trunk"}
-        post_paths = {"/api/config", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
+        get_paths = {"/api/state", "/api/config", "/api/model", "/api/roles", "/api/corpus", "/api/trunk"}
+        post_paths = {"/api/config", "/api/infer", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
         if u.path not in get_paths | post_paths: return s.send({"error": "unbekannt"}, code=404)
         if u.path not in (get_paths if request.method == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
         try:
@@ -148,7 +150,7 @@ class H:
                         roster[n] = {**v, **pref, "online": time.time()-v.get("seen",0) < 15,
                                      "busy": active.get(n), "error": worker_errors.get(n, "")}
                     return s.send({"nodes": roster, "curves": curves, "result": result, "queued": jobs,
-                        "files": [f.stem for f in RUN.glob("*.pt")], "corpus_ready": corpus_ready(), "merge_running": merge_running, "roles":settings["roles"]})
+                        "files": [f.stem for f in RUN.glob("*.pt")], "corpus_ready": corpus_ready(), "merge_running": merge_running, "roles":settings["roles"], "inference_models":inference.available(RUN)})
             if u.path == "/api/config":
                 if request.method == "POST":
                     net = config.validate_network(json.loads(raw))
@@ -169,6 +171,19 @@ class H:
                     config.save({**settings,"workers":workers});settings["workers"]=workers
                     nodes[name]={**nodes.get(name,{}),"device":str(d.get("device","auto"))[:80],"seen":time.time(),"protocol":2}
                 return s.send({"registered":True,"name":name})
+            if u.path == "/api/model":
+                path=RUN/"merged.safetensors"
+                if not path.is_file():return s.send({"error":"Zuerst das Modell zusammenstecken"},code=409)
+                response=send_file(path,as_attachment=True,download_name="tensornets-merged.safetensors",mimetype="application/octet-stream",max_age=0)
+                response.headers["Cache-Control"]="no-store";return response
+            if u.path == "/api/infer":
+                with lock:
+                    if merge_running or local_worker_name in active:return s.send({"error":"Coordinator rechnet bereits; warte auf Training/Merge"},code=409)
+                    if not inference_lock.acquire(blocking=False):return s.send({"error":"Eine Inferenz läuft bereits"},code=409)
+                try:
+                    d=json.loads(raw)
+                    return s.send(inference.generate(RUN,d["model"],d["prompt"],d.get("max_bytes",64),d.get("temperature",.8),d.get("top_k",40),d.get("seed",42)))
+                finally:inference_lock.release()
             if u.path == "/api/pair":
                 d=json.loads(raw); address=d["address"]
                 host,port,info=pairing.inspect(address,active_address["bind_host"])
@@ -235,7 +250,7 @@ class H:
                     return s.send({"error": "Erst den Stamm trainieren"}, code=409)
                 if typ == "merge":
                     with lock:
-                        if merge_running or active or jobs: return s.send({"error":"Warte auf laufende Aufträge"}, code=409)
+                        if merge_running or active or jobs or inference_lock.locked(): return s.send({"error":"Warte auf laufende Aufträge"}, code=409)
                         merge_running=True
                     threading.Thread(target=merge_job, daemon=True).start(); return s.send({})
                 with lock:
@@ -243,6 +258,7 @@ class H:
                     if not pref or not pref["enabled"] or pref["slot"] is None: return s.send({"error":"Worker erst auswählen und Slot zuweisen"}, code=409)
                     if name not in nodes or time.time()-nodes[name]["seen"] >= 15: return s.send({"error":"Worker offline"}, code=409)
                     role=settings["roles"]
+                    if name==local_worker_name and inference_lock.locked():return s.send({"error":"Lokaler Coordinator führt gerade Inferenz aus"},code=409)
                     if name==local_worker_name and (not role["worker"] or role["target"]!="local"):
                         return s.send({"error":"Lokaler Worker ist deaktiviert oder wechselt die Rolle"},code=409)
                     if name in active or name in jobs or merge_running: return s.send({"error":"Worker oder Merge beschäftigt"}, code=409)
