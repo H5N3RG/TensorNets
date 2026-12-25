@@ -1,5 +1,7 @@
 # TensorNets Nursery
 
+![TensorNets-Logo](assets/tensornets.svg)
+
 Verteilter Trainingsprototyp mit Koordinator, Browser-Panel und drei Experten-Slots.
 
 ## Server einrichten

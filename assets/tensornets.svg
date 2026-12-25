@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">TensorNets</title>
+  <desc id="desc">Angular TNS monogram connected to eight open network nodes.</desc>
+  <style>
+    .ink { color: #172f25; }
+    @media (prefers-color-scheme: dark) { .ink { color: #c0f1d0; } }
+  </style>
+  <defs>
+    <path id="monogram" d="M26 48H49V56H42V83H33V56H26Z M53 48H61L73 68V48H82V83H74L62 63V83H53Z M86 48H108V56H95V62H108V83H86V75H99V70H86Z"/>
+    <mask id="clear" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="white"/>
+      <use href="#monogram" fill="black" stroke="black" stroke-width="5" stroke-linejoin="round"/>
+      <g fill="black"><circle cx="14" cy="21" r="4.7"/><circle cx="41" cy="12" r="4.7"/><circle cx="83" cy="9" r="4.7"/><circle cx="114" cy="20" r="4.7"/><circle cx="14" cy="104" r="4.7"/><circle cx="42" cy="117" r="4.7"/><circle cx="83" cy="119" r="4.7"/><circle cx="114" cy="105" r="4.7"/></g>
+    </mask>
+  </defs>
+  <g class="ink" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <g mask="url(#clear)" stroke-width="2.4" opacity=".8">
+      <path d="M14 21L64 97L114 20 M41 12L64 97L83 9 M14 104L64 32L114 105 M42 117L64 32L83 119"/>
+      <path d="M14 21L83 119 M114 20L42 117" opacity=".7"/>
+    </g>
+    <g stroke-width="2.6">
+      <circle cx="14" cy="21" r="4.7"/><circle cx="41" cy="12" r="4.7"/><circle cx="83" cy="9" r="4.7"/><circle cx="114" cy="20" r="4.7"/>
+      <circle cx="14" cy="104" r="4.7"/><circle cx="42" cy="117" r="4.7"/><circle cx="83" cy="119" r="4.7"/><circle cx="114" cy="105" r="4.7"/>
+    </g>
+    <use href="#monogram" fill="currentColor" stroke="none"/>
+  </g>
+</svg>
