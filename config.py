@@ -43,7 +43,8 @@ def tailnet_ip():
 def defaults():
     local = lan_ip()
     return {'bind_host': local, 'port': 8700, 'advertise_host': local,
-            'wan_ip': '', 'masterservers': [], 'masterserver_index': None, 'workers': {}}
+            'wan_ip': '', 'masterservers': [], 'masterserver_index': None, 'workers': {},
+            'roles': {'coordinator': True, 'worker': True, 'target': 'local', 'device': 'auto'}}
 
 
 def ensure_state():

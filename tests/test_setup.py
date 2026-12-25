@@ -97,6 +97,50 @@ class SetupTest(unittest.TestCase):
         finally:
             if worker.poll() is None:worker.terminate();worker.wait(timeout=10)
             worker.stdout.close();self.stop_server()
+    def test_runtime_roles_and_panel_pairing(self):
+        peer_root=Path(self.tmp.name)/'second instance';peer_root.mkdir(exist_ok=True)
+        for p in ROOT.iterdir():
+            if p.is_file():shutil.copy2(p,peer_root/p.name)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+        address=f'127.0.0.1:{port}';self.start_server()
+        subprocess.check_output([PY,'setup_config.py','--host','127.0.0.1','--port',str(port),'--python',PY],cwd=peer_root,env=self.env,stderr=subprocess.STDOUT)
+        peer_token=(peer_root/'.tensornets/token').read_text().strip()
+        peer=subprocess.Popen([PY,'-u','server.py','--local-worker-name','peer-local'],cwd=peer_root,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        def call(path,body=None,auth=True):
+            req=urllib.request.Request('http://'+address+path,data=None if body is None else json.dumps(body).encode(),headers={'X-Token':peer_token} if auth else {})
+            try:
+                with urllib.request.urlopen(req,timeout=5) as r:return r.status,json.loads(r.read())
+            except urllib.error.HTTPError as e:return e.code,json.loads(e.read())
+        def wait_until(fn,timeout=20):
+            for _ in range(int(timeout*5)):
+                try:
+                    r=fn()
+                    if r:return r
+                except (OSError,urllib.error.URLError):pass
+                time.sleep(.2)
+            self.fail('condition not reached')
+        try:
+            wait_until(lambda:call('/api/roles')[0]==200)
+            self.assertEqual(call('/pairing/info',auth=False)[0],403)
+            self.assertEqual(call('/api/roles',{'coordinator':False,'worker':True,'target':'remote','device':'cpu'})[0],200)
+            self.assertEqual(call('/api/poll',{'name':'not-coordinator','slot':0,'device':'cpu'})[0],409)
+            wait_until(lambda:call('/api/roles')[1]['worker_runtime']['phase']=='waiting_pair')
+            self.assertEqual(call('/api/pairing/open',{'allow_coordinator':'127.0.0.1'})[0],200)
+            code,paired=self.request('/api/pair',{'address':address});self.assertEqual(code,200,paired)
+            name=paired['name']
+            wait_until(lambda:self.request('/api/state')[1]['nodes'].get(name,{}).get('online'))
+            self.assertEqual(self.request('/api/state')[1]['nodes'][name]['endpoint'],address)
+            self.assertEqual(call('/pairing/info',auth=False)[0],403)
+            self.assertEqual(call('/api/roles',{'coordinator':True,'worker':True,'target':'local','device':'cpu'})[0],200)
+            wait_until(lambda:call('/api/state')[1]['nodes'].get('peer-local',{}).get('online') and call('/api/roles')[1]['worker_runtime']['target']=='http://'+address)
+            self.assertEqual(call('/api/roles')[1]['roles']['coordinator'],True)
+            self.assertEqual(call('/api/roles',{'coordinator':True,'worker':False,'target':'local','device':'cpu'})[0],200)
+            wait_until(lambda:call('/api/roles')[1]['worker_runtime']['phase']=='disabled')
+            self.assertEqual(json.loads((peer_root/'.tensornets/config.json').read_text())['roles']['worker'],False)
+        finally:
+            if peer.poll() is None:peer.terminate();peer.wait(timeout=10)
+            peer.stdout.close();self.stop_server()
     def test_panel_and_worker_roundtrip(self):
         self.start_server()
         try:

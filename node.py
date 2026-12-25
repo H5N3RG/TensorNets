@@ -1,5 +1,6 @@
 """Rechenknoten:  TN_TOKEN=... python node.py http://<server>:8700 --name hal --slot 2"""
 import argparse, json, os, socket, threading, time, urllib.request, torch.nn as nn, core, config, pairing
+from pathlib import Path
 
 ap = argparse.ArgumentParser()
 ap.add_argument("server", nargs="?"); ap.add_argument("--name", default=None)
@@ -7,6 +8,7 @@ ap.add_argument("--slot", type=int, choices=[0, 1, 2], default=None, help="Optio
 ap.add_argument("--device", default="auto", choices=["auto", "cpu"])
 ap.add_argument("--once", action="store_true", help="Einmal abfragen (Diagnose)")
 ap.add_argument("--local-worker", action="store_true", help=argparse.SUPPRESS)
+ap.add_argument("--stop-file", help=argparse.SUPPRESS)
 ap.add_argument("--listen", nargs="?", const="", default=None, metavar="IP:PORT",help="Einmaliges Pairing-Fenster (Standard LAN-IP:8700)")
 ap.add_argument("--pair-timeout", type=int, default=300)
 ap.add_argument("--allow-coordinator", help="Optional nur diese Coordinator-IP zur Kopplung zulassen")
@@ -68,6 +70,7 @@ while True:
     try:
         if pending_done is not None:
             call("/api/job-done", pending_done); pending_done = None
+        if a.stop_file and Path(a.stop_file).exists(): break
         data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": 2, "local_worker":a.local_worker}))
         assignment = data.get("assignment")
         if assignment != last_assignment:
@@ -83,5 +86,5 @@ while True:
     except Exception as ex:
         print("Fehler:", ex, flush=True)
         if a.once: raise
-    if a.once: break
+    if a.once or (pending_done is None and a.stop_file and Path(a.stop_file).exists()): break
     time.sleep(3)

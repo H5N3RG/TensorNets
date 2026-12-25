@@ -13,6 +13,10 @@ active_address = {"bind_host": settings["bind_host"], "port": settings["port"]}
 active = {}
 worker_errors = {}
 merge_running = False
+worker_runtime = {"phase":"starting", "target":None}
+local_worker_name = f"{socket.gethostname()} (lokal)"
+pair_window = {}
+pair_lock = threading.Lock()
 STEPS = {"trunk": 2000, "expert": 600}
 lock = threading.Lock()
 nodes, jobs, curves, result = {}, {}, {}, {"status": "Noch nicht zusammengesteckt."}
@@ -90,8 +94,8 @@ class H:
         if u.path == "/" and request.method == "GET": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
         if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Token falsch"}, code=403)
-        get_paths = {"/api/state", "/api/config", "/api/corpus", "/api/trunk"}
-        post_paths = {"/api/config", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
+        get_paths = {"/api/state", "/api/config", "/api/roles", "/api/corpus", "/api/trunk"}
+        post_paths = {"/api/config", "/api/roles", "/api/pairing/open", "/api/pairing/close", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
         if u.path not in get_paths | post_paths: return s.send({"error": "unbekannt"}, code=404)
         if u.path not in (get_paths if request.method == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
         try:
@@ -99,6 +103,36 @@ class H:
             if size < 0: raise ValueError("Ungültige Länge")
             if size > 50_000_000: return s.send({"error": "zu gross"}, code=413)
             raw = request.get_data(cache=False)
+            if u.path == "/api/roles":
+                if request.method == "POST":
+                    d=json.loads(raw); coordinator=d["coordinator"]; worker=d["worker"]; target=d["target"]; device=d.get("device","auto")
+                    if type(coordinator) is not bool or type(worker) is not bool or target not in ("local","remote") or device not in ("auto","cpu"):
+                        raise ValueError("Ungültige Instanzrollen")
+                    if worker and target=="local" and not coordinator: raise ValueError("Lokaler Worker benötigt die Coordinator-Rolle; alternativ Remote wählen.")
+                    with lock:
+                        old=settings["roles"]; updated={"coordinator":coordinator,"worker":worker,"target":target,"device":device}
+                        if (old["coordinator"] and not coordinator and (active or jobs or merge_running)):
+                            return s.send({"error":"Coordinator hat noch laufende oder wartende Aufträge"},code=409)
+                        if old["worker"] and old["target"]=="local" and (not worker or target!="local" or device!=old["device"]) and (local_worker_name in active or local_worker_name in jobs):
+                            return s.send({"error":"Lokaler Worker hat noch einen Auftrag"},code=409)
+                        config.save({**settings,"roles":updated});settings["roles"]=updated
+                    if not worker or target!="remote":
+                        with pair_lock:pair_window.clear()
+                return s.send(role_status())
+            if u.path in ("/api/pairing/open","/api/pairing/close"):
+                if u.path.endswith("/close"):
+                    with pair_lock:pair_window.clear()
+                    return s.send(role_status())
+                d=json.loads(raw); allowed=d.get("allow_coordinator","").strip()
+                if allowed:allowed=pairing.private_ipv4(allowed)
+                with lock:
+                    role=settings["roles"]
+                    if not role["worker"] or role["target"]!="remote":return s.send({"error":"Worker-Rolle mit Remote-Ziel auswählen"},code=409)
+                with pair_lock:
+                    pair_window.update({"deadline":time.monotonic()+300,"nonce":secrets.token_urlsafe(24),"allowed":allowed})
+                return s.send(role_status())
+            if u.path not in {"/api/state","/api/config"} and not settings["roles"]["coordinator"]:
+                return s.send({"error":"Coordinator-Rolle dieser Instanz ist deaktiviert"},code=409)
             if u.path == "/api/state":
                 with lock:
                     roster = {}
@@ -107,7 +141,7 @@ class H:
                         roster[n] = {**v, **pref, "online": time.time()-v.get("seen",0) < 15,
                                      "busy": active.get(n), "error": worker_errors.get(n, "")}
                     return s.send({"nodes": roster, "curves": curves, "result": result, "queued": jobs,
-                        "files": [f.stem for f in RUN.glob("*.pt")], "corpus_ready": corpus_ready(), "merge_running": merge_running})
+                        "files": [f.stem for f in RUN.glob("*.pt")], "corpus_ready": corpus_ready(), "merge_running": merge_running, "roles":settings["roles"]})
             if u.path == "/api/config":
                 if request.method == "POST":
                     net = config.validate_network(json.loads(raw))
@@ -154,7 +188,7 @@ class H:
                         config.save({**settings,"workers":workers}); settings["workers"]=workers
                     pref=settings["workers"][name]
                     nodes[name]={"device":str(d.get("device", "?"))[:80], "seen":time.time(), "protocol":d.get("protocol",1), "local_worker":d.get("local_worker",False) is True}
-                    job = jobs.pop(name, None) if pref["enabled"] and name not in active else None
+                    job = jobs.pop(name, None) if pref["enabled"] and name not in active and (name!=local_worker_name or settings["roles"]["worker"] and settings["roles"]["target"]=="local") else None
                     if job and d.get("protocol") == 2: active[name] = job
                     return s.send({"job":job, "assignment":pref})
             if u.path == "/api/heartbeat":
@@ -190,6 +224,9 @@ class H:
                     name=valid_name(d["node"]); pref=settings["workers"].get(name)
                     if not pref or not pref["enabled"] or pref["slot"] is None: return s.send({"error":"Worker erst auswählen und Slot zuweisen"}, code=409)
                     if name not in nodes or time.time()-nodes[name]["seen"] >= 15: return s.send({"error":"Worker offline"}, code=409)
+                    role=settings["roles"]
+                    if name==local_worker_name and (not role["worker"] or role["target"]!="local"):
+                        return s.send({"error":"Lokaler Worker ist deaktiviert oder wechselt die Rolle"},code=409)
                     if name in active or name in jobs or merge_running: return s.send({"error":"Worker oder Merge beschäftigt"}, code=409)
                     slot=pref["slot"]
                     label=f"expert{slot}" if typ=="expert" else typ
@@ -224,6 +261,40 @@ class H:
         except Exception as ex: return s.send({"error": str(ex)}, code=500)
 
 
+def role_status():
+    with lock: roles=dict(settings["roles"])
+    with pair_lock: remaining=max(0,int(pair_window.get("deadline",0)-time.monotonic()))
+    paired=pairing.load_worker()
+    return {"roles":roles,"worker_runtime":dict(worker_runtime),"pair_seconds":remaining,
+            "remote_server":paired.get("server") if paired else None,"worker_name":paired.get("name",socket.gethostname()) if paired else socket.gethostname()}
+
+
+@app.route("/pairing/info",methods=["GET"])
+@app.route("/pairing/accept",methods=["POST"])
+def panel_pairing():
+    h=H()
+    try: peer=pairing.private_ipv4(request.remote_addr)
+    except ValueError: return h.send({"error":"Nur private Gegenstellen"},code=403)
+    with lock:
+        roles=dict(settings["roles"])
+    if not roles["worker"] or roles["target"]!="remote":return h.send({"error":"Remote-Worker-Rolle ist nicht aktiv"},code=403)
+    with pair_lock:
+        if time.monotonic()>=pair_window.get("deadline",0) or (pair_window.get("allowed") and pair_window["allowed"]!=peer):
+            return h.send({"error":"Pairing-Fenster geschlossen oder Gegenstelle nicht freigegeben"},code=403)
+        paired=pairing.load_worker(); name=(paired or {}).get("name") or socket.gethostname()
+        if request.method=="GET":return h.send({"protocol":"tensornets-pair-v1","name":name,"device":worker_runtime.get("device", "auto"),"nonce":pair_window["nonce"]})
+        try:
+            if not 0<(request.content_length or 0)<=4096:raise ValueError("Länge")
+            d=json.loads(request.get_data(cache=False));nonce=d["nonce"];tok=d["token"];port=d["port"]
+            if not isinstance(nonce,str) or not secrets.compare_digest(nonce,pair_window["nonce"]):raise ValueError("Nonce")
+            if type(port) is not int or not 1<=port<=65535:raise ValueError("Port")
+            if not isinstance(tok,str) or not 12<=len(tok)<=256 or not tok.isascii() or not all(32<ord(c)<127 for c in tok):raise ValueError("Token")
+            config.write_atomic(pairing.PAIR_FILE,json.dumps({"server":f"http://{peer}:{port}","token":tok,"name":name})+"\n")
+            pair_window.clear()
+            return h.send({"name":name,"device":worker_runtime.get("device","auto"),"paired":True})
+        except (ValueError,TypeError,KeyError):return h.send({"error":"Ungültige Kopplungsanfrage"},code=400)
+
+
 @app.route("/", methods=["GET"])
 @app.route("/api/<path:unused>", methods=["GET", "POST"])
 def dispatch(unused=None):
@@ -236,26 +307,52 @@ def too_large(_):
 
 
 def run_local_worker(stop, host, port, name, device):
-    """Supervise one ordinary worker in a child process of the coordinator."""
-    address = '127.0.0.1' if host == '0.0.0.0' else host
-    command = [sys.executable, '-u', str(ROOT/'node.py'), f'http://{address}:{port}',
-               '--name', name, '--device', device, '--local-worker']
-    env = {**os.environ, 'TN_TOKEN': TOKEN}
-    while not stop.is_set():
-        proc=None
-        try:
-            proc=subprocess.Popen(command, cwd=ROOT, env=env)
-            while proc.poll() is None and not stop.wait(.5): pass
-        except OSError as ex:
-            print(f'Lokaler Worker konnte nicht gestartet werden: {ex}', flush=True)
-        finally:
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try: proc.wait(timeout=4)
-                except subprocess.TimeoutExpired: proc.kill();proc.wait()
-        if not stop.is_set():
-            print('Lokaler Worker beendet; erneuter Start in 3 Sekunden.',flush=True)
-            stop.wait(3)
+    """Reconcile runtime roles with one supervised child. Drain on role changes."""
+    address='127.0.0.1' if host=='0.0.0.0' else host
+    stopfile=config.STATE/f'worker-stop-{os.getpid()}'
+    proc=None;current=None;retry=0
+    def desired():
+        with lock: roles=dict(settings["roles"])
+        if not roles["worker"]:return None
+        if roles["target"]=="local" and roles["coordinator"]:
+            return (f'http://{address}:{port}',name,roles["device"],TOKEN,True)
+        if roles["target"]=="remote":
+            p=pairing.load_worker()
+            if p:return (p["server"],p.get("name") or socket.gethostname(),roles["device"],p["token"],False)
+        return None
+    try:
+        while not stop.is_set():
+            want=desired()
+            if proc is not None and proc.poll() is not None:
+                if current is not None and current[4]:
+                    with lock:
+                        if current[1] in nodes:nodes[current[1]]["seen"]=0
+                proc=None;current=None;retry=time.monotonic()+.5
+            if proc is not None and want!=current:
+                stopfile.touch();worker_runtime.update({"phase":"draining","target":current[0]})
+            elif proc is not None and stopfile.exists():
+                worker_runtime.update({"phase":"draining","target":current[0]})
+            elif proc is None and want is not None and time.monotonic()>=retry:
+                stopfile.unlink(missing_ok=True)
+                url,worker_name,dev,token,local=want
+                command=[sys.executable,'-u',str(ROOT/'node.py'),url,'--name',worker_name,'--device',dev,'--stop-file',str(stopfile)]
+                if local:command.append('--local-worker')
+                try:
+                    proc=subprocess.Popen(command,cwd=ROOT,env={**os.environ,'TN_TOKEN':token});current=want
+                    worker_runtime.update({"phase":"running","target":url,"device":dev,"name":worker_name})
+                except OSError as ex:
+                    print(f'Worker-Start fehlgeschlagen: {ex}',flush=True);retry=time.monotonic()+3
+                    worker_runtime.update({"phase":"error","target":url})
+            elif proc is None and want is None:
+                with lock: role=dict(settings["roles"])
+                worker_runtime.update({"phase":"waiting_pair" if role["worker"] else "disabled","target":None,"device":role["device"],"name":None})
+            stop.wait(.25)
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait()
+        stopfile.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -265,6 +362,9 @@ if __name__ == "__main__":
     ap.add_argument("--local-worker-name", default=f"{socket.gethostname()} (lokal)")
     ap.add_argument("--local-worker-device", choices=["auto","cpu"], default="auto")
     a = ap.parse_args()
+    local_worker_name=valid_name(a.local_worker_name)
+    if a.no_local_worker: settings["roles"]["worker"]=False
+    if a.local_worker_device=="cpu": settings["roles"]["device"]="cpu"
     cfg = config.load(); host = a.host if a.host is not None else cfg["bind_host"]; port = a.port if a.port is not None else cfg["port"]
     active_address.update({"bind_host":host,"port":port})
     print(f"Panel: http://{cfg['advertise_host']}:{port} (Bind: {host}:{port})", flush=True)
@@ -276,10 +376,7 @@ if __name__ == "__main__":
     def terminate(_signal, _frame): raise SystemExit(0)
     signal.signal(signal.SIGTERM,terminate)
     try:
-        if not a.no_local_worker:
-            name=valid_name(a.local_worker_name)
-            print(f'Lokaler Worker: {name} (wartet auf Panel-Freigabe)',flush=True)
-            thread=threading.Thread(target=run_local_worker,args=(stop,host,port,name,a.local_worker_device),daemon=True);thread.start()
+        thread=threading.Thread(target=run_local_worker,args=(stop,host,port,local_worker_name,a.local_worker_device),daemon=True);thread.start()
         server.run()
     finally:
         stop.set()

@@ -21,6 +21,19 @@ journalctl --user -u tensornets.service -f
 systemctl --user disable --now tensornets.service
 ```
 
+## Dynamische Instanzrollen
+
+Auf jedem beteiligten Rechner dasselbe `./setup.sh --systemd` starten. Dies stellt das Panel bereit; die Rolle wird dort dauerhaft unter **Instanzrollen** eingestellt. Standard ist Coordinator + lokaler Worker.
+
+- **Coordinator (Masterserver im lokalen Cluster):** verwaltet Jobs, Korpus und registrierte Worker.
+- **Worker mit eigenem Coordinator:** der Rechner trainiert bei Bedarf für sich selbst; keine zweite CLI nötig. Coordinator und Worker können beide aktiv sein.
+- **Worker mit anderem Coordinator:** Remote-Ziel auswählen und Worker aktivieren. Dann im eigenen Panel das Pairing-Fenster öffnen. Im Panel des anderen Rechners die IP:Port-Adresse dieser Instanz eintragen, koppeln und Slot zuweisen. Das Fenster schließt nach Erfolg, die Verbindung bleibt gespeichert.
+- **Nur Panel:** beide Rollen deaktivieren. Die WebUI bleibt erreichbar, die Coordinator-API nimmt keine Trainingsaufträge an.
+
+Rollenwechsel benötigen keinen Dienstneustart. Ein lokaler Worker mit Auftrag und ein Coordinator mit aktiven/wartenden Jobs lassen sich nicht mitten im Training abschalten. Beim Remote-Worker wartet der Supervisor auf das Ende des aktuellen Auftrags, bevor er den Prozess wechselt. Netzwerk-Bind-IP und Port erfordern dagegen weiterhin einen Neustart.
+
+Für Migration vom früheren separaten Worker-Prozess: diesen einmal bei freiem Worker beenden und die einheitliche Instanz starten; bei vorhandener Kopplungsdatei wird sie für Remote-Ziel wiederverwendet. Für Mintference mit bereits eingerichtetem GPU-PyTorch darauf achten, dass das Setup dieselbe Python-Umgebung benutzt (z. B. bestehende `.venv`).
+
 ## Panel
 
 Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und Trainingsdaten. Die direkte Worker-Gegenstelle bleibt prominent in der Seitenleiste erreichbar.
@@ -35,7 +48,7 @@ Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und T
 
 Der Coordinator startet standardmäßig auch einen lokalen Worker im separaten, vom Server überwachten Python-Prozess. Er erscheint als `<Hostname> (lokal)` im Panel, zunächst ohne Slot und ohne Trainingsfreigabe. Kein Pairing oder zweites Terminal auf HAL nötig. Die lokale Recheneinheit benutzt die Python-/PyTorch-Umgebung des Coordinators (bei Standard-Setup CPU); ein vorhandenes GPU-/ROCm-fähiges PyTorch wird automatisch erkannt, soweit `core.device()` es unterstützt. Für einen reinen Coordinator `python server.py --no-local-worker`; mit `--local-worker-device cpu` erzwingst du CPU.
 
-### Direktes Pairing (empfohlen)
+### Direktes Pairing per CLI (kompatibler Alternativweg)
 
 Auf Mintference (aktuelles Repository auch dort auschecken):
 
