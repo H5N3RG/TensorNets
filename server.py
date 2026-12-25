@@ -2205,7 +2205,7 @@ def _agent_tool_get_training_config(args):
         "training": t,
         "hardware": dict(settings.get("hardware") or {}),
         "arch_summary": config.arch_summary(t),
-        "params": config.param_breakdown(t),
+        "params": core.count_parameters(t),
     }
 
 
