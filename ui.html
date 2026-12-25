@@ -1,0 +1,46 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TensorNets Nursery</title>
+<style>
+:root{--bg:#eef2f0;--card:#fff;--ink:#14261f;--dim:#5b7068;--line:#cbd8d2;--leaf:#177a54;--sun:#b7791f}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c18;--card:#172823;--ink:#e4efe9;--dim:#94aaa1;--line:#2c443b;--leaf:#4fd19b;--sun:#f0b650}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:20px}h1{font-size:2rem;margin:0}h2{font-size:1.1rem;margin:28px 0 8px}
+p{color:var(--dim)}section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px;overflow-x:auto}
+button{font:inherit;background:none;color:var(--ink);border:1.5px solid var(--leaf);border-radius:99px;padding:5px 14px;margin:3px;cursor:pointer}
+button:hover,button:focus-visible{background:var(--leaf);color:var(--card)}
+svg{width:100%;max-height:200px}canvas{width:100%;height:240px}table{width:100%;border-collapse:collapse}td{padding:7px 4px;border-top:1px solid var(--line)}
+.br{stroke:var(--line);fill:none;stroke-linecap:round}.done{stroke:var(--leaf)}
+</style><main>
+<h1>TensorNets Nursery</h1><p id="status">Verbinde …</p>
+<svg viewBox="0 0 400 180" aria-label="Stamm und drei Experten">
+<path id="trunk" class="br" stroke-width="22" d="M200 175V105"/>
+<path id="expert0" class="br" stroke-width="5" d="M200 105Q170 60 80 35"/>
+<path id="expert1" class="br" stroke-width="10" d="M200 105V20"/>
+<path id="expert2" class="br" stroke-width="16" d="M200 105Q230 60 320 35"/></svg>
+<h2>Rechner</h2><section><table id="nodes"></table></section>
+<button onclick="start('merge')">Experten prüfen und zusammenstecken</button>
+<h2>Verlust beim Training</h2><section><canvas id="c" width="800" height="240"></canvas><div id="leg"></div></section>
+<h2>Ergebnis (kleiner ist besser)</h2><section id="res"></section>
+</main><script>
+let token=localStorage.tn||prompt("Token aus dem Server-Terminal")||"";localStorage.tn=token;
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+async function api(p,b){const r=await fetch(p,{method:b?"POST":"GET",headers:{"X-Token":token},body:b&&JSON.stringify(b)});
+const j=await r.json();if(!r.ok){if(r.status==403)delete localStorage.tn;throw Error(j.error)}return j}
+async function start(type,node){try{await api("/api/start",{type,node})}catch(e){alert(e.message)}tick()}
+$("nodes").onclick=e=>{const d=e.target.dataset;if(d.t)start(d.t,d.n)};
+function draw(cur){const x=$("c").getContext("2d"),names=Object.keys(cur),all=names.flatMap(n=>cur[n]);x.clearRect(0,0,800,240);
+if(!all.length){$("leg").textContent="Noch keine Messwerte. Starte zuerst den Stamm.";return}
+const X=Math.max(...all.map(p=>p[0])),lo=Math.min(...all.map(p=>p[1])),hi=Math.max(...all.map(p=>p[1]))+.01;
+const cols=["#177a54","#b7791f","#3b7dd8","#b4519a","#d45a4a","#7a8a84"];
+names.forEach((n,i)=>{x.strokeStyle=cols[i%6];x.lineWidth=2.5;x.beginPath();cur[n].forEach((p,k)=>x[k?"lineTo":"moveTo"](10+780*p[0]/X,225-210*(p[1]-lo)/(hi-lo)));x.stroke()});
+$("leg").innerHTML=names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join("")}
+async function tick(){try{const s=await api("/api/state");const list=Object.entries(s.nodes);
+$("status").textContent=`${list.filter(n=>n[1].online).length} Rechner online. ${s.result.status}`;
+$("nodes").innerHTML=list.map(([n,v])=>`<tr><td><b>${esc(n)}</b><br>${["kleiner","mittlerer","großer"][v.slot]} Experte, ${esc(v.device)}, ${v.online?"online":"still"}${s.queued[n]?", Auftrag wartet":""}<td>`+
+[["trunk","Stamm"],["expert","Experte"],["baseline","Vergleich"]].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}">${l} trainieren</button>`).join("")).join("")||"<tr><td>Noch kein Rechner. Starte node.py auf einem Gerät.";
+["trunk","expert0","expert1","expert2"].forEach(f=>$(f).classList.toggle("done",s.files.includes(f)));
+draw(s.curves);const r=s.result;
+$("res").innerHTML=(r.gate||[]).map(g=>`<div>Experte ${g.slot}: ${g.ohne.toFixed(3)} ohne, ${g.mit.toFixed(3)} mit, ${g.ok?"übernommen":"abgelehnt"}</div>`).join("")+
+["stamm","merged","baseline"].filter(k=>r[k]).map(k=>`<div><b>${{stamm:"Nur Stamm",merged:"Zusammengesteckt",baseline:"Zentral trainiert"}[k]}: ${r[k].toFixed(3)}</b></div>`).join("")||"Erscheint nach dem Zusammenstecken."
+}catch(e){$("status").textContent=e.message}}
+tick();setInterval(tick,3000);
+</script></html>
