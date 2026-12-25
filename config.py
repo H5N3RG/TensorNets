@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import re
 import os
 import secrets
 import socket
@@ -584,3 +585,365 @@ def roles_compat_view(cfg):
 def panel_url(cfg):
     net = cfg.get('network', cfg)
     return f"http://{net['advertise_host']}:{net['port']}"
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: declarative schema, presets API helpers, dotted-key editing, samples
+# ---------------------------------------------------------------------------
+
+SAMPLES_DIR = ROOT / 'samples'
+STARTER_SAMPLE = 'starter_corpus'
+
+_PRESET_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+
+
+def valid_preset_name(name):
+    return isinstance(name, str) and bool(_PRESET_NAME_RE.match(name)) and '..' not in name
+
+
+def _field(key, type_, label, help_, group, default, section, **extra):
+    f = {
+        'key': key,
+        'type': type_,
+        'label': label,
+        'help': help_,
+        'group': group,
+        'section': section,
+        'default': default,
+    }
+    f.update(extra)
+    return f
+
+
+def schema_fields():
+    """Declarative description of editable configuration fields (single source of truth)."""
+    d = _DEFAULT_TRAINING
+    m = d['model']
+    hp = d['hyperparameters']
+    c = d['corpus']
+    jobs = ('trunk', 'expert', 'baseline', 'router')
+    fields = [
+        _field('training.preset', 'preset', 'Preset', 'Named starting point for the training configuration.', 'beginner', d['preset'], 'preset'),
+        _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the trunk. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
+        _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the trunk.', 'advanced', m['n_layers'], 'model', min=1, max=128),
+        _field('training.model.n_heads', 'integer', 'Attention heads', 'Number of attention heads; must divide d_model.', 'advanced', m['n_heads'], 'model', min=1, max=256),
+        _field('training.model.ctx_len', 'integer', 'Context length', 'Bytes of context the model sees at once.', 'advanced', m['ctx_len'], 'model', min=8, max=32768),
+        _field('training.model.ffn_mult', 'integer', 'Feed-forward multiplier', 'Trunk feed-forward width = ffn_mult * d_model.', 'advanced', m['ffn_mult'], 'model', min=1, max=16),
+        _field('training.model.vocab_size', 'integer', 'Vocabulary size', 'Fixed to 256 for byte-level tokenization.', 'advanced', m['vocab_size'], 'model', min=256, max=256, readonly=True),
+        _field('training.experts', 'expert_list', 'Experts', 'Ordered list of experts; the list index is the worker slot. CLI accepts comma-separated widths (128,384,896) or a JSON list.', 'beginner', copy.deepcopy(d['experts']), 'experts', min_items=1, max_items=64, item={'name': {'type': 'string', 'max_length': 40}, 'width': {'type': 'integer', 'min': 4, 'max': 65536}}),
+    ]
+    step_help = {
+        'trunk': 'Training steps for the shared trunk.',
+        'expert': 'Training steps for each expert.',
+        'baseline': 'Training steps for the central baseline. Empty/null means trunk + N * expert steps.',
+        'router': 'Training steps for the router used during merging.',
+    }
+    for j in jobs:
+        fields.append(_field(f'training.hyperparameters.steps.{j}', 'integer', f'Steps ({j})', step_help[j], 'advanced', hp['steps'][j], 'hyperparameters', min=1, max=10_000_000 if j == 'baseline' else 1_000_000, nullable=(j == 'baseline')))
+    for j in jobs:
+        fields.append(_field(f'training.hyperparameters.lr.{j}', 'number', f'Learning rate ({j})', f'AdamW learning rate for {j} training.', 'advanced', hp['lr'][j], 'hyperparameters', min=0.0, max=1.0, exclusive_min=True))
+    for j in jobs:
+        fields.append(_field(f'training.hyperparameters.batch_size.{j}', 'integer', f'Batch size ({j})', f'Batch size for {j} training.', 'advanced', hp['batch_size'][j], 'hyperparameters', min=1, max=4096))
+    fields += [
+        _field('training.hyperparameters.grad_clip', 'number', 'Gradient clipping', 'Maximum gradient norm (0 disables clipping).', 'advanced', hp['grad_clip'], 'hyperparameters', min=0.0, max=1000.0),
+        _field('training.hyperparameters.weight_decay', 'number', 'Weight decay', 'AdamW weight decay.', 'advanced', hp['weight_decay'], 'hyperparameters', min=0.0, max=10.0),
+        _field('training.hyperparameters.train_val_split', 'number', 'Train/validation split', 'Fraction of each shard used for training; the rest is validation.', 'advanced', hp['train_val_split'], 'hyperparameters', min=0.05, max=0.99),
+        _field('training.hyperparameters.eval_rounds', 'integer', 'Evaluation rounds', 'Number of validation batches averaged per evaluation.', 'advanced', hp['eval_rounds'], 'hyperparameters', min=1, max=1000),
+        _field('training.hyperparameters.eval_batch_size', 'integer', 'Evaluation batch size', 'Batch size used during evaluation.', 'advanced', hp['eval_batch_size'], 'hyperparameters', min=1, max=1024),
+        _field('training.hyperparameters.seed', 'integer', 'Seed', 'Seeds model initialization, batch sampling and the router for reproducible runs.', 'beginner', hp['seed'], 'hyperparameters', min=0, max=2**31 - 1),
+        _field('training.corpus.source', 'choice', 'Corpus source', 'upload (panel upload), path (local UTF-8 file) or bundled (starter corpus shipped with TensorNets).', 'advanced', c['source'], 'corpus', choices=['upload', 'path', 'bundled']),
+        _field('training.corpus.path', 'string', 'Corpus path', 'Corpus file, relative to the TensorNets directory or absolute.', 'advanced', c['path'], 'corpus', max_length=512),
+        _field('training.corpus.min_bytes', 'integer', 'Minimum corpus size', 'Smallest accepted corpus in bytes.', 'advanced', c['min_bytes'], 'corpus', min=64, max=500_000_000),
+        _field('training.corpus.max_bytes', 'integer', 'Maximum corpus size', 'Largest accepted corpus in bytes.', 'advanced', c['max_bytes'], 'corpus', min=64, max=2_000_000_000),
+        _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu']),
+        _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
+        _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu']),
+        _field('broker.urls', 'string_list', 'Broker servers', 'Broker URLs for optional federation (formerly master servers). CLI accepts comma-separated URLs or a JSON list.', 'advanced', [], 'broker', max_items=32),
+        _field('broker.active_index', 'integer', 'Active broker', 'Zero-based index into broker.urls; null if none is selected.', 'advanced', None, 'broker', min=0, max=31, nullable=True),
+    ]
+    return fields
+
+
+def _get_path(obj, dotted):
+    cur = obj
+    for part in dotted.split('.'):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def _set_path(obj, dotted, value):
+    parts = dotted.split('.')
+    cur = obj
+    for part in parts[:-1]:
+        nxt = cur.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[part] = nxt
+        cur = nxt
+    cur[parts[-1]] = value
+
+
+def resolved_preset(name):
+    """Return {'training': ..., 'hardware': {...}} for a preset with defaults filled in."""
+    if not valid_preset_name(name):
+        raise ValueError(f'Invalid preset name: {name!r}.')
+    p = get_preset(name)
+    training = resolve_training(preset=name)
+    hw = p.get('hardware') if isinstance(p.get('hardware'), dict) else {}
+    return {'description': str(p.get('description', '') or ''), 'training': training, 'hardware': copy.deepcopy(hw)}
+
+
+def preset_summary(training):
+    m = training['model']
+    experts = training['experts']
+    steps = training['hyperparameters']['steps']
+    return {
+        'd_model': m['d_model'],
+        'n_layers': m['n_layers'],
+        'n_heads': m['n_heads'],
+        'ctx_len': m['ctx_len'],
+        'experts': len(experts),
+        'expert_widths': [e['width'] for e in experts],
+        'steps_trunk': steps['trunk'],
+        'steps_expert': steps['expert'],
+        'corpus_source': training['corpus']['source'],
+        'text': (
+            f"d_model {m['d_model']} · {m['n_layers']} layers · ctx {m['ctx_len']} · "
+            f"{len(experts)} expert{'s' if len(experts) != 1 else ''} "
+            f"[{', '.join(str(e['width']) for e in experts)}] · "
+            f"{steps['trunk']} trunk / {steps['expert']} expert steps"
+        ),
+    }
+
+
+def presets_info():
+    """List built-in and custom presets with descriptions and summaries."""
+    out = []
+    for name in list_presets():
+        builtin = name in PRESETS
+        try:
+            rp = resolved_preset(name)
+            out.append({
+                'name': name,
+                'builtin': builtin,
+                'description': rp['description'] or ('Custom preset.' if not builtin else ''),
+                'summary': preset_summary(rp['training']),
+                'training': rp['training'],
+                'hardware': rp['hardware'],
+                'arch_hash': arch_hash(rp['training']),
+                'valid': True,
+            })
+        except (ValueError, OSError, KeyError, TypeError) as e:
+            out.append({'name': name, 'builtin': builtin, 'description': '', 'valid': False, 'error': str(e)})
+    return out
+
+
+def schema_descriptor(cfg=None):
+    """Schema for GUI/CLI: fields with type, bounds, labels, grouping, defaults and preset values."""
+    fields = schema_fields()
+    presets = {}
+    for p in presets_info():
+        if not p.get('valid'):
+            continue
+        full = {'training': p['training'], 'hardware': {**defaults()['hardware'], **p['hardware']}}
+        presets[p['name']] = {f['key']: copy.deepcopy(_get_path(full, f['key'])) for f in fields}
+    current = None
+    if cfg is not None:
+        current = {f['key']: copy.deepcopy(_get_path(cfg, f['key'])) for f in fields}
+    return {
+        'schema_version': SCHEMA_VERSION,
+        'groups': [
+            {'id': 'beginner', 'label': 'Beginner', 'help': 'Presets and the few settings most first runs need.'},
+            {'id': 'advanced', 'label': 'Advanced', 'help': 'Full model, expert, hyperparameter, corpus and hardware control.'},
+        ],
+        'sections': [
+            {'id': 'preset', 'label': 'Preset'},
+            {'id': 'model', 'label': 'Model'},
+            {'id': 'experts', 'label': 'Experts'},
+            {'id': 'hyperparameters', 'label': 'Hyperparameters'},
+            {'id': 'corpus', 'label': 'Corpus'},
+            {'id': 'hardware', 'label': 'Hardware'},
+            {'id': 'broker', 'label': 'Broker'},
+        ],
+        'fields': fields,
+        'presets': presets,
+        'current': current,
+    }
+
+
+def apply_preset(cfg, name):
+    """Copy a preset's resolved training (and optional hardware) into cfg."""
+    rp = resolved_preset(name)
+    cfg['training'] = rp['training']
+    if rp['hardware']:
+        hw = dict(cfg.get('hardware') or defaults()['hardware'])
+        for k, v in rp['hardware'].items():
+            hw[k] = v
+        cfg['hardware'] = hw
+    n = len(cfg['training']['experts'])
+    workers = {}
+    for wn, pref in (cfg.get('workers') or {}).items():
+        wp = dict(pref)
+        if wp.get('slot') is not None and wp['slot'] >= n:
+            wp['slot'] = None
+            wp['enabled'] = False
+        workers[wn] = wp
+    cfg['workers'] = workers
+    return cfg
+
+
+KEY_ALIASES = {
+    'training.seed': 'training.hyperparameters.seed',
+    'training.steps': 'training.hyperparameters.steps.trunk',
+    'training.batch_size': 'training.hyperparameters.batch_size.trunk',
+    'training.lr': 'training.hyperparameters.lr.trunk',
+    'masterservers': 'broker.urls',
+    'broker.masterservers': 'broker.urls',
+}
+
+
+def canonical_key(key):
+    key = str(key).strip()
+    return KEY_ALIASES.get(key, key)
+
+
+def parse_cli_value(key, text):
+    """Parse a CLI string into a typed value according to the schema field for key."""
+    key = canonical_key(key)
+    spec = next((f for f in schema_fields() if f['key'] == key), None)
+    if spec is None:
+        raise ValueError(f'Unknown configuration key: {key}. Use "config show" to list keys.')
+    raw = text.strip()
+    t = spec['type']
+    if spec.get('nullable') and raw.lower() in ('null', 'none', ''):
+        return None
+    if t == 'expert_list':
+        if raw.startswith('['):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                raise ValueError('training.experts: invalid JSON list.')
+            if not isinstance(data, list):
+                raise ValueError('training.experts must be a list.')
+            out = []
+            for i, item in enumerate(data):
+                if isinstance(item, dict):
+                    out.append(item)
+                else:
+                    out.append({'name': f'expert{i}', 'width': item})
+            return out
+        widths = []
+        for part in raw.split(','):
+            part = part.strip()
+            if not re.fullmatch(r'[+-]?\d+', part):
+                raise ValueError('training.experts: use comma-separated widths such as 128,384,896 or a JSON list.')
+            widths.append(int(part))
+        return widths  # names assigned by set_value, preserving existing names where possible
+    if t == 'string_list':
+        if raw.startswith('['):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                raise ValueError(f'{key}: invalid JSON list.')
+            if not isinstance(data, list):
+                raise ValueError(f'{key} must be a list.')
+            return data
+        if raw == '':
+            return []
+        return [p.strip() for p in raw.split(',') if p.strip()]
+    if t == 'integer':
+        if not re.fullmatch(r'[+-]?\d+', raw):
+            raise ValueError(f'{key} must be an integer.')
+        return int(raw)
+    if t == 'number':
+        try:
+            val = float(raw)
+        except ValueError:
+            raise ValueError(f'{key} must be a number.')
+        if not math.isfinite(val):
+            raise ValueError(f'{key} must be a finite number.')
+        return val
+    if t in ('string', 'choice', 'preset'):
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+            raw = raw[1:-1]
+        return raw
+    return raw
+
+
+def set_value(cfg, key, text):
+    """Set a dotted configuration key from a CLI string, validating the whole config. Returns cfg."""
+    key = canonical_key(key)
+    value = parse_cli_value(key, text)
+    if key == 'training.preset':
+        return apply_preset(cfg, value)
+    if key == 'training.experts' and isinstance(value, list) and all(type(v) is int for v in value):
+        old = cfg.get('training', {}).get('experts') or []
+        named = []
+        for i, w in enumerate(value):
+            name = old[i]['name'] if i < len(old) and isinstance(old[i], dict) and old[i].get('name') else f'expert{i}'
+            named.append({'name': name, 'width': w})
+        value = named
+    new = copy.deepcopy(cfg)
+    _set_path(new, key, value)
+    section = key.split('.')[0]
+    if section == 'training':
+        new['training'] = validate_training(new['training'])
+        n = len(new['training']['experts'])
+        for wp in (new.get('workers') or {}).values():
+            if wp.get('slot') is not None and wp['slot'] >= n:
+                wp['slot'] = None
+                wp['enabled'] = False
+    elif section == 'hardware':
+        spec = next(f for f in schema_fields() if f['key'] == key)
+        if value not in spec['choices']:
+            raise ValueError(f"{key} must be one of: {', '.join(spec['choices'])}.")
+    elif section == 'broker':
+        net = new['network']
+        v = validate_network({
+            'network': net,
+            'masterservers': new['broker'].get('urls', []),
+            'masterserver_index': new['broker'].get('active_index'),
+        })
+        new['broker']['urls'] = v['masterservers']
+        new['broker']['active_index'] = v['masterserver_index']
+    return new
+
+
+def flatten_config(cfg):
+    """Return ordered (key, value) pairs for the schema fields of cfg."""
+    return [(f['key'], _get_path(cfg, f['key'])) for f in schema_fields()]
+
+
+def list_samples():
+    """Bundled starter corpora shipped in samples/."""
+    out = []
+    if SAMPLES_DIR.is_dir():
+        for p in sorted(SAMPLES_DIR.glob('*.txt')):
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            out.append({
+                'id': p.stem,
+                'file': f'samples/{p.name}',
+                'bytes': size,
+                'description': (
+                    'Public-domain English starter corpus: excerpts from Alice\'s Adventures in Wonderland, '
+                    'Pride and Prejudice and The Adventures of Sherlock Holmes (Project Gutenberg).'
+                    if p.stem == STARTER_SAMPLE else 'Bundled sample corpus.'
+                ),
+                'license': 'Public domain',
+            })
+    return out
+
+
+def sample_path(sample_id=STARTER_SAMPLE):
+    if not isinstance(sample_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', sample_id) or '..' in sample_id:
+        raise ValueError('Invalid sample id.')
+    p = SAMPLES_DIR / f'{sample_id}.txt'
+    if not p.is_file():
+        known = ', '.join(s['id'] for s in list_samples()) or 'none'
+        raise ValueError(f'Unknown sample corpus: {sample_id!r}. Available: {known}.')
+    return p

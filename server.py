@@ -407,8 +407,8 @@ class H:
                 event("Coordinator", f"{u.path}: {ex}", "ERROR")
                 return s.send({"error": str(ex)}, code=500)
 
-        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk"}
-        post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
+        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples"}
+        post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample"}
         put_paths = {"/api/training"}
         all_paths = get_paths | post_paths | put_paths
         if u.path not in all_paths:
@@ -510,8 +510,98 @@ class H:
                     pair_window.clear()
                 event("Instance", f"Remote coordinator {address}: {'Registration confirmed' if tok else 'Target saved'}")
                 return s.send(role_status())
-            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training"} and not settings["roles"]["coordinator"]:
+            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples"} and not settings["roles"]["coordinator"]:
                 return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
+            if u.path == "/api/schema":
+                with lock:
+                    desc = config.schema_descriptor(settings)
+                    desc["arch_hash"] = config.arch_hash(settings["training"])
+                    return s.send(desc)
+            if u.path == "/api/presets":
+                with lock:
+                    return s.send({
+                        "presets": config.presets_info(),
+                        "active": settings["training"].get("preset"),
+                    })
+            if u.path == "/api/presets/apply":
+                d = json.loads(raw) if raw.strip() else {}
+                if not isinstance(d, dict):
+                    raise ValueError("Preset request must be a JSON object")
+                name = d.get("name", d.get("preset"))
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("Preset name is required")
+                with lock:
+                    if active or jobs or merge_running:
+                        return s.send({"error": "Cannot change training configuration while jobs or merge are active"}, code=409)
+                    updated = {**settings, "hardware": dict(settings["hardware"]), "workers": dict(settings["workers"])}
+                    old_hash = config.arch_hash(settings["training"])
+                    config.apply_preset(updated, name.strip())
+                    config.save(updated)
+                    settings["training"] = updated["training"]
+                    settings["hardware"] = updated["hardware"]
+                    settings["workers"] = updated["workers"]
+                    new_hash = config.arch_hash(settings["training"])
+                    if new_hash != old_hash:
+                        active_run_id = None
+                        curves.clear()
+                        result.clear()
+                        result["status"] = "Not merged yet."
+                    event("Coordinator", f"Preset applied: {name.strip()} ({config.arch_summary(settings['training'])})")
+                    t = settings["training"]
+                    return s.send({
+                        "training": t,
+                        "arch_hash": new_hash,
+                        "hardware": settings["hardware"],
+                        "presets": config.list_presets(),
+                        "active_run_id": active_run_id,
+                        "summary": config.preset_summary(t),
+                    })
+            if u.path == "/api/samples":
+                with lock:
+                    samples = config.list_samples()
+                    min_b = settings["training"]["corpus"]["min_bytes"]
+                    for smp in samples:
+                        smp["usable"] = smp["bytes"] >= min_b
+                    return s.send({
+                        "samples": samples,
+                        "corpus_ready": corpus_ready(),
+                        "corpus_source": settings["training"]["corpus"]["source"],
+                    })
+            if u.path == "/api/corpus/sample":
+                d = json.loads(raw) if raw.strip() else {}
+                if not isinstance(d, dict):
+                    raise ValueError("Sample request must be a JSON object")
+                sample_id = d.get("id", d.get("sample", config.STARTER_SAMPLE))
+                src = config.sample_path(sample_id)
+                data = src.read_bytes()
+                min_b = settings["training"]["corpus"]["min_bytes"]
+                max_b = settings["training"]["corpus"]["max_bytes"]
+                if len(data) < min_b:
+                    raise ValueError(f"Sample corpus must be at least {min_b:,} bytes")
+                if len(data) > max_b:
+                    raise ValueError(f"Sample corpus exceeds maximum size of {max_b:,} bytes")
+                data.decode("utf-8")
+                replace = q.get("replace") == "yes" or d.get("replace") is True
+                with lock:
+                    if jobs or active or merge_running:
+                        return s.send({"error": "A job is running"}, code=409)
+                    if corpus_ready() and not replace:
+                        return s.send({"error": "Corpus already exists; confirm replacement"}, code=409)
+                    rdir = active_run_dir()
+                    if corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
+                        return s.send({"error": "Weights already exist: do not change the corpus during an experiment"}, code=409)
+                    dst = corpus_path()
+                    if dst.resolve() == src.resolve():
+                        pass
+                    else:
+                        temp = dst.parent / ".corpus-upload.tmp"
+                        temp.write_bytes(data)
+                        os.replace(temp, dst)
+                    training = {**settings["training"], "corpus": {**settings["training"]["corpus"], "source": "bundled"}}
+                    config.save({**settings, "training": training})
+                    settings["training"] = training
+                event("Coordinator", f"Starter corpus loaded: {sample_id} ({len(data):,} Bytes)")
+                return s.send({"bytes": len(data), "sample": sample_id, "corpus_ready": corpus_ready(), "sha256": corpus_sha256()})
             if u.path == "/api/training":
                 if request.method in ("POST", "PUT"):
                     d = json.loads(raw)

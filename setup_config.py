@@ -16,6 +16,8 @@ def main():
     ap.add_argument('--host', help='Bind address (IPv4); 0.0.0.0 binds all interfaces')
     ap.add_argument('--port', help='Panel and coordinator port')
     ap.add_argument('--corpus', help='Optional UTF-8 corpus file to copy to corpus.txt')
+    ap.add_argument('--preset', help='Training preset to apply: ' + ', '.join(config.list_presets()))
+    ap.add_argument('--sample-corpus', nargs='?', const=config.STARTER_SAMPLE, default=None, metavar='ID', help='Copy a bundled sample corpus from samples/ to corpus.txt (default: starter_corpus)')
     ap.add_argument('--systemd', action='store_true', help='Write a systemd user service unit')
     ap.add_argument('--python', default=sys.executable)
     a = ap.parse_args()
@@ -27,6 +29,26 @@ def main():
     if a.port:
         net['port'] = int(a.port)
     config.apply_network(cfg, {'network': net, 'broker': cfg['broker']})
+    if a.corpus and a.sample_corpus:
+        raise ValueError('Use either --corpus or --sample-corpus, not both.')
+    if a.preset:
+        config.apply_preset(cfg, a.preset)
+        print(f"Preset: {a.preset} ({config.arch_summary(cfg['training'])})")
+    sample = a.sample_corpus
+    if not sample and not a.corpus and cfg['training']['corpus']['source'] == 'bundled' and not (config.ROOT / 'corpus.txt').exists():
+        sample = config.STARTER_SAMPLE
+    if sample:
+        src = config.sample_path(sample).resolve()
+        dst = config.ROOT / 'corpus.txt'
+        min_bytes = cfg['training']['corpus']['min_bytes']
+        if src.stat().st_size < min_bytes:
+            raise ValueError(f'Sample corpus must be at least {min_bytes:,} bytes.')
+        if dst.exists():
+            print('corpus.txt already exists; keeping it (replace it through the panel).')
+        else:
+            shutil.copyfile(src, dst)
+            cfg['training']['corpus']['source'] = 'bundled'
+            print(f'Sample corpus: copied samples/{src.name} to corpus.txt ({dst.stat().st_size:,} bytes)')
     if a.corpus:
         src = Path(a.corpus).expanduser().resolve()
         dst = config.ROOT / 'corpus.txt'
