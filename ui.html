@@ -7,36 +7,61 @@ main{max-width:860px;margin:auto;padding:20px}h1{font-size:2rem;margin:0}h2{font
 p{color:var(--dim)}section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px;overflow-x:auto}
 button{font:inherit;background:none;color:var(--ink);border:1.5px solid var(--leaf);border-radius:99px;padding:5px 14px;margin:3px;cursor:pointer}
 button:hover,button:focus-visible{background:var(--leaf);color:var(--card)}
-svg{width:100%;max-height:200px}canvas{width:100%;height:240px}table{width:100%;border-collapse:collapse}td{padding:7px 4px;border-top:1px solid var(--line)}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:7px;box-sizing:border-box}input:not([type=checkbox]),textarea,select{max-width:100%}textarea{width:100%;min-height:75px}label{display:block;color:var(--dim);margin:7px 0}label input:not([type=checkbox]){width:100%;display:block}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:5px 16px}.small{font-size:.87rem;color:var(--dim)}.warn{color:var(--sun)}button:disabled{opacity:.42;cursor:not-allowed}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0}svg{width:100%;max-height:200px}canvas{width:100%;height:240px}table{width:100%;border-collapse:collapse}td{padding:7px 4px;border-top:1px solid var(--line)}
 .br{stroke:var(--line);fill:none;stroke-linecap:round}.done{stroke:var(--leaf)}
 </style><main>
 <h1>TensorNets Nursery</h1><p id="status">Verbinde …</p>
+<button id="login">Token wechseln</button>
+<h2>Server und Netzwerk</h2><section>
+<p id="network-info">Lade Konfiguration …</p>
+<form id="network-form"><div class="grid">
+<label>Bind-IP (nach Neustart)<input id="bind-host" required placeholder="192.168.1.10"></label>
+<label>Port (nach Neustart)<input id="port" type="number" min="1" max="65535" required></label>
+<label>Worker-Adresse / DNS-Name<input id="advertise-host" required></label>
+<label>WAN-IP (optional, für später)<input id="wan-ip" placeholder="Noch nicht konfiguriert"></label>
+</div><label>Masterserver-Index (URLs, eine pro Zeile)<textarea id="masters" placeholder="https://master.example.org"></textarea></label>
+<label>Aktiver Masterserver<select id="master-index"><option value="">Kein Masterserver</option></select></label>
+<p class="small">Vorgemerkt für die spätere WAN-/Masterserver-Anbindung. Noch keine Online-Registrierung oder Portfreigabe. Bind-/Port-Änderungen werden erst nach dem Serverneustart wirksam.</p>
+<button type="submit">Netzwerk speichern</button><span id="config-status" class="small"></span></form>
+<div class="small">Worker-Start (auf dem jeweiligen Rechner mit installiertem torch):</div>
+<pre id="join"></pre>
+</section>
+<h2>Trainingskorpus</h2><section><p id="corpus-info"></p><input id="corpus-file" type="file" accept=".txt,text/plain"><button id="upload-corpus">Korpus hochladen</button></section>
 <svg viewBox="0 0 400 180" aria-label="Stamm und drei Experten">
 <path id="trunk" class="br" stroke-width="22" d="M200 175V105"/>
 <path id="expert0" class="br" stroke-width="5" d="M200 105Q170 60 80 35"/>
 <path id="expert1" class="br" stroke-width="10" d="M200 105V20"/>
 <path id="expert2" class="br" stroke-width="16" d="M200 105Q230 60 320 35"/></svg>
-<h2>Rechner</h2><section><table id="nodes"></table></section>
+<h2>Worker auswählen</h2><section><p class="small">Neue Worker ohne Slot warten auf deine Freigabe. Wähle einen Experten-Slot und speichere die Auswahl; der Worker holt Aufträge selbst ab.</p><table id="nodes"></table></section>
 <button onclick="start('merge')">Experten prüfen und zusammenstecken</button>
 <h2>Verlust beim Training</h2><section><canvas id="c" width="800" height="240"></canvas><div id="leg"></div></section>
 <h2>Ergebnis (kleiner ist besser)</h2><section id="res"></section>
 </main><script>
 let token=localStorage.tn||prompt("Token aus dem Server-Terminal")||"";localStorage.tn=token;
+const drafts=new Map();let configLoaded=false,lastState=null;
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
-async function api(p,b){const r=await fetch(p,{method:b?"POST":"GET",headers:{"X-Token":token},body:b&&JSON.stringify(b)});
+async function api(p,b){const r=await fetch(p,{method:b!==undefined?"POST":"GET",headers:{"X-Token":token},body:b===undefined?undefined:JSON.stringify(b)});
 const j=await r.json();if(!r.ok){if(r.status==403)delete localStorage.tn;throw Error(j.error)}return j}
 async function start(type,node){try{await api("/api/start",{type,node})}catch(e){alert(e.message)}tick()}
-$("nodes").onclick=e=>{const d=e.target.dataset;if(d.t)start(d.t,d.n)};
+$("login").onclick=()=>{const t=prompt("Token aus dem Setup-Terminal",token);if(t!==null){token=t;localStorage.tn=t;configLoaded=false;tick()}};
+function masterOptions(selected){const values=$("masters").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);$("master-index").innerHTML='<option value="">Kein Masterserver</option>'+values.map((v,i)=>`<option value="${i}">${i}: ${esc(v)}</option>`).join("");$("master-index").value=selected!==null&&selected!==undefined&&Number(selected)<values.length?String(selected):"";}
+$("masters").addEventListener("input",()=>masterOptions($("master-index").value===""?null:Number($("master-index").value)));
+async function loadConfig(){const c=await api("/api/config"),n=c.network;if(!configLoaded){$("bind-host").value=n.bind_host;$("port").value=n.port;$("advertise-host").value=n.advertise_host;$("wan-ip").value=n.wan_ip;$("masters").value=n.masterservers.join("\n");masterOptions(n.masterserver_index);configLoaded=true;}
+$("network-info").textContent=`LAN: ${c.local_ip} · Tailscale: ${c.tailnet_ip||"nicht erkannt"} · Aktiver Bind: ${c.active.bind_host}:${c.active.port}${c.restart_required?" · Neustart erforderlich":""}`;
+$("join").textContent=`TN_TOKEN=<Token> python node.py http://${n.advertise_host}:${n.port}`;}
+$("network-form").onsubmit=async e=>{e.preventDefault();try{const i=$("master-index").value;await api("/api/config",{bind_host:$("bind-host").value.trim(),port:Number($("port").value),advertise_host:$("advertise-host").value.trim(),wan_ip:$("wan-ip").value.trim(),masterservers:$("masters").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),masterserver_index:i===""?null:Number(i)});$("config-status").textContent="Gespeichert";configLoaded=false;await loadConfig()}catch(e){$("config-status").textContent=e.message}};
+$("upload-corpus").onclick=async()=>{const f=$("corpus-file").files[0];if(!f)return alert("Datei wählen");if(lastState?.corpus_ready&&!confirm("Bestehenden Korpus ersetzen?"))return;try{const r=await fetch('/api/corpus-upload'+(lastState?.corpus_ready?'?replace=yes':''),{method:'POST',headers:{'X-Token':token},body:f});const j=await r.json();if(!r.ok)throw Error(j.error);$("corpus-file").value="";tick()}catch(e){alert(e.message)}};
+$("nodes").onchange=e=>{const row=e.target.closest('tr');if(!row)return;drafts.set(row.dataset.name,{slot:row.querySelector('select').value===""?null:Number(row.querySelector('select').value),enabled:row.querySelector('input').checked});};
+$("nodes").onclick=async e=>{const d=e.target.dataset;if(d.t)start(d.t,d.n);if(d.save!==undefined){const row=e.target.closest('tr'),name=row.dataset.name,p=drafts.get(name)||{slot:row.querySelector('select').value===""?null:Number(row.querySelector('select').value),enabled:row.querySelector('input').checked};try{await api('/api/worker',{name,...p});drafts.delete(name);tick()}catch(e){alert(e.message)}}};
 function draw(cur){const x=$("c").getContext("2d"),names=Object.keys(cur),all=names.flatMap(n=>cur[n]);x.clearRect(0,0,800,240);
 if(!all.length){$("leg").textContent="Noch keine Messwerte. Starte zuerst den Stamm.";return}
 const X=Math.max(...all.map(p=>p[0])),lo=Math.min(...all.map(p=>p[1])),hi=Math.max(...all.map(p=>p[1]))+.01;
 const cols=["#177a54","#b7791f","#3b7dd8","#b4519a","#d45a4a","#7a8a84"];
 names.forEach((n,i)=>{x.strokeStyle=cols[i%6];x.lineWidth=2.5;x.beginPath();cur[n].forEach((p,k)=>x[k?"lineTo":"moveTo"](10+780*p[0]/X,225-210*(p[1]-lo)/(hi-lo)));x.stroke()});
 $("leg").innerHTML=names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join("")}
-async function tick(){try{const s=await api("/api/state");const list=Object.entries(s.nodes);
+async function tick(){try{const s=await api("/api/state");lastState=s;if(!configLoaded)await loadConfig();const list=Object.entries(s.nodes);$("corpus-info").textContent=s.corpus_ready?"UTF-8-Korpus bereit":"Noch kein Trainingskorpus. Lade eine Textdatei mit mehr als 20 KB hoch.";
 $("status").textContent=`${list.filter(n=>n[1].online).length} Rechner online. ${s.result.status}`;
-$("nodes").innerHTML=list.map(([n,v])=>`<tr><td><b>${esc(n)}</b><br>${["kleiner","mittlerer","großer"][v.slot]} Experte, ${esc(v.device)}, ${v.online?"online":"still"}${s.queued[n]?", Auftrag wartet":""}<td>`+
-[["trunk","Stamm"],["expert","Experte"],["baseline","Vergleich"]].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}">${l} trainieren</button>`).join("")).join("")||"<tr><td>Noch kein Rechner. Starte node.py auf einem Gerät.";
+if(!$("nodes").contains(document.activeElement)||document.activeElement.tagName==="BUTTON")$("nodes").innerHTML=list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;return `<tr data-name="${esc(n)}"><td><b>${esc(n)}</b><br><span class="small">${esc(v.device||"unbekannt")}, ${v.online?"online":"offline"}${busy?", beschäftigt":""}${v.error?", "+esc(v.error):""}</span><td><select ${v.busy?"disabled":""}><option value="" ${pref.slot===null?"selected":""}>Kein Slot</option>${["Klein","Mittel","Groß"].map((l,i)=>`<option value="${i}" ${pref.slot===i?"selected":""}>${i} · ${l}</option>`).join("")}</select><label><input type="checkbox" ${pref.enabled?"checked":""} ${v.busy?"disabled":""}> Freigeben</label><button data-save="1" ${v.busy?"disabled":""}>Speichern</button><td>`+[["trunk","Stamm"],["expert","Experte"],["baseline","Vergleich"]].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=="expert"||s.files.includes("trunk"))?"":"disabled"}>${l} trainieren</button>`).join("")+"</td></tr>"}).join("")||"<tr><td>Noch kein Rechner. Starte node.py auf einem Gerät.</td></tr>";
 ["trunk","expert0","expert1","expert2"].forEach(f=>$(f).classList.toggle("done",s.files.includes(f)));
 draw(s.curves);const r=s.result;
 $("res").innerHTML=(r.gate||[]).map(g=>`<div>Experte ${g.slot}: ${g.ohne.toFixed(3)} ohne, ${g.mit.toFixed(3)} mit, ${g.ok?"übernommen":"abgelehnt"}</div>`).join("")+

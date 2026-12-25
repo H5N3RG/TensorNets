@@ -3,10 +3,15 @@ import argparse, json, os, random, secrets, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-import torch, torch.nn as nn, core
+import torch, torch.nn as nn, core, config
 
 ROOT = Path(__file__).parent; RUN = ROOT/"run"; RUN.mkdir(exist_ok=True)
-TOKEN = os.environ.get("TN_TOKEN") or secrets.token_urlsafe(12)
+TOKEN = os.environ.get("TN_TOKEN") or config.token()
+settings = config.load()
+active_address = {"bind_host": settings["bind_host"], "port": settings["port"]}
+active = {}
+worker_errors = {}
+merge_running = False
 STEPS = {"trunk": 2000, "expert": 600}
 lock = threading.Lock()
 nodes, jobs, curves, result = {}, {}, {}, {"status": "Noch nicht zusammengesteckt."}
@@ -51,61 +56,169 @@ def curve(name, step, loss):
         if c and step <= c[-1][0]: c.clear()
         c.append([step, round(loss, 4)])
 
+def corpus_ready():
+    p = ROOT / "corpus.txt"
+    return p.is_file() and p.stat().st_size > 20000
+
+
+def valid_name(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 80 or any(ord(c)<32 for c in value):
+        raise ValueError("Ungültiger Worker-Name")
+    return value.strip()
+
+
+def merge_job():
+    global merge_running
+    try: merge()
+    finally:
+        with lock: merge_running = False
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(s, *a): pass
     def send(s, body, kind="application/json", code=200):
         if kind == "application/json": body = json.dumps(body).encode()
-        s.send_response(code); s.send_header("Content-Type", kind)
+        s.send_response(code)
+        s.send_header("Content-Type", kind)
+        s.send_header("Cache-Control", "no-store")
+        s.send_header("X-Content-Type-Options", "nosniff")
         s.send_header("Content-Length", str(len(body))); s.end_headers(); s.wfile.write(body)
     def do_GET(s): s.handle_any()
     def do_POST(s): s.handle_any()
     def handle_any(s):
+        global merge_running
         u = urlparse(s.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        if u.path == "/": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
+        if u.path == "/" and s.command == "GET": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
         if not secrets.compare_digest(s.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Token falsch"}, code=403)
-        size = int(s.headers.get("Content-Length", 0))
-        if size > 50_000_000: return s.send({"error": "zu gross"}, code=413)
-        raw = s.rfile.read(size)
+        get_paths = {"/api/state", "/api/config", "/api/corpus", "/api/trunk"}
+        post_paths = {"/api/config", "/api/worker", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
+        if u.path not in get_paths | post_paths: return s.send({"error": "unbekannt"}, code=404)
+        if u.path not in (get_paths if s.command == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
         try:
+            size = int(s.headers.get("Content-Length", 0))
+            if size < 0: raise ValueError("Ungültige Länge")
+            if size > 50_000_000: return s.send({"error": "zu gross"}, code=413)
+            raw = s.rfile.read(size)
             if u.path == "/api/state":
                 with lock:
-                    return s.send({"nodes": {n: {**v, "online": time.time()-v["seen"] < 15} for n, v in nodes.items()},
-                        "curves": curves, "result": result, "queued": jobs,
-                        "files": [f.stem for f in RUN.glob("*.pt")]})
-            if u.path == "/api/poll":
-                d = json.loads(raw)
+                    roster = {}
+                    for n, pref in settings["workers"].items():
+                        v = nodes.get(n, {})
+                        roster[n] = {**v, **pref, "online": time.time()-v.get("seen",0) < 15,
+                                     "busy": active.get(n), "error": worker_errors.get(n, "")}
+                    return s.send({"nodes": roster, "curves": curves, "result": result, "queued": jobs,
+                        "files": [f.stem for f in RUN.glob("*.pt")], "corpus_ready": corpus_ready(), "merge_running": merge_running})
+            if u.path == "/api/config":
+                if s.command == "POST":
+                    net = config.validate_network(json.loads(raw))
+                    with lock:
+                        updated = {**settings, **net}; config.save(updated); settings.update(net)
                 with lock:
-                    nodes[d["name"]] = {"slot": d["slot"], "device": d["device"], "seen": time.time()}
-                    return s.send({"job": jobs.pop(d["name"], None)})
+                    return s.send({"network": {k: v for k,v in settings.items() if k != "workers"},
+                        "active": active_address, "local_ip": config.lan_ip(), "tailnet_ip": config.tailnet_ip(),
+                        "restart_required": any(settings[k]!=active_address[k] for k in active_address)})
+            if u.path == "/api/worker":
+                d = json.loads(raw); name = valid_name(d["name"]); slot = d.get("slot"); enabled = d["enabled"]
+                if type(enabled) is not bool or (slot is not None and (type(slot) is not int or slot not in range(3))):
+                    raise ValueError("Ungültige Worker-Auswahl")
+                if enabled and slot is None: raise ValueError("Aktive Worker brauchen einen Slot")
+                with lock:
+                    if name not in settings["workers"]: return s.send({"error": "Worker nicht registriert"}, code=404)
+                    if name in active: return s.send({"error":"Worker trainiert noch"}, code=409)
+                    workers = {**settings["workers"], name: {"slot":slot, "enabled":enabled}}
+                    config.save({**settings, "workers":workers}); settings["workers"] = workers
+                    jobs.pop(name, None)
+                return s.send({})
+            if u.path == "/api/poll":
+                d = json.loads(raw); name=valid_name(d["name"]); slot=d.get("slot")
+                if slot is not None and (type(slot) is not int or slot not in range(3)): raise ValueError("Ungültiger Slot")
+                with lock:
+                    if name not in settings["workers"]:
+                        # Legacy clients which deliberately set --slot are preselected;
+                        # new clients without a slot wait for the operator's panel assignment.
+                        workers={**settings["workers"], name: {"slot":slot, "enabled":slot is not None}}
+                        config.save({**settings,"workers":workers}); settings["workers"]=workers
+                    pref=settings["workers"][name]
+                    nodes[name]={"device":str(d.get("device", "?"))[:80], "seen":time.time(), "protocol":d.get("protocol",1)}
+                    job = jobs.pop(name, None) if pref["enabled"] and name not in active else None
+                    if job and d.get("protocol") == 2: active[name] = job
+                    return s.send({"job":job, "assignment":pref})
+            if u.path == "/api/heartbeat":
+                d=json.loads(raw); name=valid_name(d["name"])
+                with lock:
+                    if name in nodes: nodes[name]["seen"]=time.time()
+                return s.send({})
             if u.path == "/api/progress":
                 d = json.loads(raw); curve(d["job"], d["step"], d["loss"])
                 with lock:
                     if d["name"] in nodes: nodes[d["name"]]["seen"] = time.time()
                 return s.send({})
-            if u.path == "/api/start":
-                d = json.loads(raw)
-                if d["type"] == "merge":
-                    if not (RUN/"trunk.pt").exists(): return s.send({"error": "Erst den Stamm trainieren"}, code=409)
-                    threading.Thread(target=merge, daemon=True).start(); return s.send({})
-                if d["type"] == "expert" and not (RUN/"trunk.pt").exists():
-                    return s.send({"error": "Erst den Stamm trainieren"}, code=409)
+            if u.path == "/api/job-done":
+                d = json.loads(raw); name=valid_name(d["name"])
                 with lock:
-                    slot = nodes[d["node"]]["slot"]
-                    steps = {**STEPS, "baseline": STEPS["trunk"] + 3*STEPS["expert"]}[d["type"]]
-                    jobs[d["node"]] = {"type": d["type"], "slot": slot, "steps": int(d.get("steps") or steps)}
+                    active.pop(name, None)
+                    if d.get("error"): worker_errors[name]=str(d["error"])[:500]
+                    else: worker_errors.pop(name, None)
+                    if name in nodes: nodes[name]["seen"]=time.time()
                 return s.send({})
-            if u.path == "/api/corpus": return s.send((ROOT/"corpus.txt").read_bytes(), "application/octet-stream")
-            if u.path == "/api/trunk": return s.send((RUN/"trunk.pt").read_bytes(), "application/octet-stream")
+            if u.path == "/api/start":
+                d = json.loads(raw); typ=d["type"]
+                if typ not in {"trunk","expert","baseline","merge"}: raise ValueError("Unbekannter Auftrag")
+                if not corpus_ready(): return s.send({"error":"Erst einen Korpus im Panel hochladen"}, code=409)
+                if typ in {"merge","expert"} and not (RUN/"trunk.pt").exists():
+                    return s.send({"error": "Erst den Stamm trainieren"}, code=409)
+                if typ == "merge":
+                    with lock:
+                        if merge_running or active or jobs: return s.send({"error":"Warte auf laufende Aufträge"}, code=409)
+                        merge_running=True
+                    threading.Thread(target=merge_job, daemon=True).start(); return s.send({})
+                with lock:
+                    name=valid_name(d["node"]); pref=settings["workers"].get(name)
+                    if not pref or not pref["enabled"] or pref["slot"] is None: return s.send({"error":"Worker erst auswählen und Slot zuweisen"}, code=409)
+                    if name not in nodes or time.time()-nodes[name]["seen"] >= 15: return s.send({"error":"Worker offline"}, code=409)
+                    if name in active or name in jobs or merge_running: return s.send({"error":"Worker oder Merge beschäftigt"}, code=409)
+                    slot=pref["slot"]
+                    label=f"expert{slot}" if typ=="expert" else typ
+                    if any((f"expert{j['slot']}" if j['type']=='expert' else j['type']) == label for j in [*jobs.values(),*active.values()]):
+                        return s.send({"error":"Dieser Modellteil trainiert bereits"}, code=409)
+                    steps=int(d.get("steps") or {**STEPS,"baseline":STEPS["trunk"]+3*STEPS["expert"]}[typ])
+                    if not 1<=steps<=1_000_000: raise ValueError("Ungültige Schrittzahl")
+                    jobs[name]={"type":typ,"slot":slot,"steps":steps}; worker_errors.pop(name,None)
+                return s.send({})
+            if u.path == "/api/corpus-upload":
+                if len(raw)<=20000: raise ValueError("Korpus muss größer als 20.000 Bytes sein")
+                raw.decode("utf-8")
+                with lock:
+                    if jobs or active or merge_running: return s.send({"error":"Ein Auftrag läuft"}, code=409)
+                    if corpus_ready() and q.get("replace") != "yes": return s.send({"error":"Korpus existiert; Ersetzen bestätigen"}, code=409)
+                    if corpus_ready() and any(RUN.glob("*.pt")): return s.send({"error":"Gewichte vorhanden: Korpus nicht während eines Experiments wechseln"}, code=409)
+                    temp=ROOT/".corpus-upload.tmp"
+                    temp.write_bytes(raw); os.replace(temp,ROOT/"corpus.txt")
+                return s.send({"bytes":len(raw)})
+            if u.path == "/api/corpus":
+                if not corpus_ready(): return s.send({"error":"Korpus fehlt"},code=409)
+                return s.send((ROOT/"corpus.txt").read_bytes(), "application/octet-stream")
+            if u.path == "/api/trunk":
+                if not (RUN/"trunk.pt").exists(): return s.send({"error":"Stamm fehlt"},code=409)
+                return s.send((RUN/"trunk.pt").read_bytes(), "application/octet-stream")
             if u.path == "/api/upload" and q.get("name") in {"trunk", "expert0", "expert1", "expert2", "baseline"}:
-                (RUN/f"{q['name']}.pt").write_bytes(raw); return s.send({})
-            s.send({"error": "unbekannt"}, code=404)
-        except Exception as ex:
-            s.send({"error": str(ex)}, code=500)
+                with lock:
+                    path=RUN/f"{q['name']}.pt"; tmp=RUN/f".{q['name']}.tmp"; tmp.write_bytes(raw); os.replace(tmp,path)
+                return s.send({})
+            return s.send({"error": "unbekannt"}, code=404)
+        except (ValueError, KeyError, TypeError) as ex: s.send({"error":str(ex)}, code=400)
+        except Exception as ex: s.send({"error": str(ex)}, code=500)
+
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--host", default="127.0.0.1"); ap.add_argument("--port", type=int, default=8700)
+    ap = argparse.ArgumentParser(); ap.add_argument("--host", default=None); ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--print-token", action="store_true", help="Token im Terminal ausdrücklich anzeigen")
     a = ap.parse_args()
-    assert (ROOT/"corpus.txt").stat().st_size > 20_000, "corpus.txt fehlt oder ist zu klein"
-    print(f"Panel:  http://{a.host}:{a.port}\nToken:  {TOKEN}")
-    ThreadingHTTPServer((a.host, a.port), H).serve_forever()
+    cfg = config.load(); host = a.host if a.host is not None else cfg["bind_host"]; port = a.port if a.port is not None else cfg["port"]
+    active_address.update({"bind_host":host,"port":port})
+    server = ThreadingHTTPServer((host, port), H)
+    print(f"Panel: http://{cfg['advertise_host']}:{port} (Bind: {host}:{port})", flush=True)
+    if a.print_token: print(f"Token: {TOKEN}", flush=True)
+    if not corpus_ready(): print("Korpus fehlt; Upload im Panel möglich.",flush=True)
+    server.serve_forever()

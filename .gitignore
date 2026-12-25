@@ -1,2 +1,7 @@
 venv/
 .venv/
+.tensornets/
+run/
+corpus.txt
+__pycache__/
+*.pyc

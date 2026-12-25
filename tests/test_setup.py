@@ -1,0 +1,98 @@
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+PY=sys.executable
+
+class SetupTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory(); cls.root=Path(cls.tmp.name)/'checkout with space'; cls.root.mkdir()
+        for p in ROOT.iterdir():
+            if p.is_file(): shutil.copy2(p,cls.root/p.name)
+        cls.env={**os.environ,'PYTHON':PY,'XDG_CONFIG_HOME':str(Path(cls.tmp.name)/'xdg'),'OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2'}
+        cls.env.pop('TN_TOKEN',None)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0)); cls.port=sock.getsockname()[1]
+        cls.base=f'http://127.0.0.1:{cls.port}'
+        cls.setup_out=subprocess.check_output(['bash','setup.sh','--no-install','--init-only','--host','127.0.0.1','--port',str(cls.port)],cwd=cls.root,env=cls.env,text=True,stderr=subprocess.STDOUT)
+        cls.token=(cls.root/'.tensornets/token').read_text().strip()
+    @classmethod
+    def tearDownClass(cls): cls.tmp.cleanup()
+    def request(self,path,body=None,token=True):
+        raw=body if isinstance(body,bytes) else json.dumps(body).encode() if body is not None else None
+        req=urllib.request.Request(self.base+path,data=raw,headers={'X-Token':self.token} if token else {})
+        try:
+            with urllib.request.urlopen(req,timeout=10) as r: return r.status,json.loads(r.read())
+        except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
+    def start_server(self):
+        self.proc=subprocess.Popen([PY,'-u','server.py'],cwd=self.root,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        for _ in range(100):
+            if self.proc.poll() is not None: self.fail(self.proc.stdout.read())
+            try:
+                if self.request('/api/state')[0]==200: return
+            except (OSError,urllib.error.URLError): time.sleep(.1)
+        self.fail('server failed to start')
+    def stop_server(self):
+        if self.proc.poll() is None: self.proc.terminate()
+        self.proc.wait(timeout=10);self.proc.stdout.close()
+    def test_setup_idempotent_and_unit(self):
+        self.assertIn(self.token,self.setup_out)
+        self.assertEqual((self.root/'.tensornets/token').stat().st_mode & 0o777,0o600)
+        subprocess.check_output(['bash','setup.sh','--no-install','--init-only'],cwd=self.root,env=self.env,stderr=subprocess.STDOUT)
+        self.assertEqual((self.root/'.tensornets/token').read_text().strip(),self.token)
+        subprocess.check_output([PY,'setup_config.py','--python',PY,'--systemd'],cwd=self.root,env=self.env,stderr=subprocess.STDOUT)
+        unit=Path(self.env['XDG_CONFIG_HOME'])/'systemd/user/tensornets.service'
+        self.assertTrue(unit.exists());self.assertNotIn(self.token,unit.read_text());self.assertIn('checkout with space',unit.read_text())
+        # Verify the setup entry point invokes the expected user-service actions.
+        bin_dir=Path(self.tmp.name)/'bin'; bin_dir.mkdir(exist_ok=True)
+        log=Path(self.tmp.name)/'systemctl.log'
+        stub=bin_dir/'systemctl'; stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$TN_SYSTEMCTL_TEST_LOG"\nexit 0\n');stub.chmod(0o755)
+        subprocess.check_output(['bash','setup.sh','--no-install','--systemd'],cwd=self.root,env={**self.env,'PATH':str(bin_dir)+os.pathsep+self.env['PATH'],'TN_SYSTEMCTL_TEST_LOG':str(log)},stderr=subprocess.STDOUT)
+        self.assertEqual(log.read_text().splitlines(),['--user daemon-reload','--user enable --now tensornets.service','--user is-active tensornets.service'])
+    def test_systemd_verify(self):
+        if not shutil.which('systemd-analyze'): self.skipTest('systemd-analyze fehlt')
+        subprocess.check_output([PY,'setup_config.py','--python',PY,'--systemd'],cwd=self.root,env=self.env,stderr=subprocess.STDOUT)
+        unit=Path(self.env['XDG_CONFIG_HOME'])/'systemd/user/tensornets.service'
+        check=subprocess.run(['systemd-analyze','verify',str(unit)],capture_output=True,text=True)
+        if check.returncode and ('Read-only file system' in check.stderr or 'Permission denied' in check.stderr):
+            self.skipTest('Systemd-Verifier benötigt hier schreibbares /run')
+        self.assertEqual(check.returncode,0,check.stderr)
+    def test_panel_and_worker_roundtrip(self):
+        self.start_server()
+        try:
+            self.assertEqual(self.request('/api/state',token=False)[0],403)
+            self.assertFalse(self.request('/api/state')[1]['corpus_ready'])
+            self.assertEqual(self.request('/api/corpus-upload',b'x')[0],400)
+            self.assertEqual(self.request('/api/corpus-upload',b'learn language. '*2000)[0],200)
+            self.assertEqual(self.request('/api/config',{'bind_host':'127.0.0.1','port':self.port,'advertise_host':'hal.local','wan_ip':'','masterservers':['https://master.example.org'],'masterserver_index':0})[0],200)
+            self.assertFalse(self.request('/api/config')[1]['restart_required'])
+            # Worker CLI joins without specifying a slot.
+            subprocess.check_output([PY,'node.py',self.base,'--name','test-worker','--once','--device','cpu'],cwd=self.root,env={**self.env,'TN_TOKEN':self.token},stderr=subprocess.STDOUT,timeout=30)
+            worker=self.request('/api/state')[1]['nodes']['test-worker'];self.assertFalse(worker['enabled']);self.assertIsNone(worker['slot'])
+            self.assertEqual(self.request('/api/start',{'type':'trunk','node':'test-worker','steps':1})[0],409)
+            self.assertEqual(self.request('/api/worker',{'name':'test-worker','slot':2,'enabled':True})[0],200)
+            self.assertEqual(self.request('/api/start',{'type':'trunk','node':'test-worker','steps':1})[0],200)
+            # Run a genuine CPU training iteration and upload resulting weights.
+            subprocess.check_output([PY,'node.py',self.base,'--name','test-worker','--once','--device','cpu'],cwd=self.root,env={**self.env,'TN_TOKEN':self.token},stderr=subprocess.STDOUT,timeout=90)
+            state=self.request('/api/state')[1];self.assertIn('trunk',state['files']);self.assertIn('trunk',state['curves']);self.assertFalse(state['nodes']['test-worker']['busy'])
+            self.assertEqual(self.request('/api/corpus-upload?replace=yes',b'new text '*3000)[0],409)
+        finally:self.stop_server()
+        self.start_server()
+        try:
+            self.assertEqual(self.request('/api/config')[1]['network']['masterserver_index'],0)
+            w=self.request('/api/state')[1]['nodes']['test-worker'];self.assertEqual(w['slot'],2);self.assertTrue(w['enabled']);self.assertFalse(w['online'])
+            self.assertEqual(self.request('/api/poll',{'name':'test-worker','slot':0,'device':'cpu','protocol':2})[1]['assignment']['slot'],2)
+        finally:self.stop_server()
+
+if __name__=='__main__': unittest.main()
