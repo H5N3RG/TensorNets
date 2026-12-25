@@ -2201,12 +2201,17 @@ def _agent_tool_list_workers(args):
 def _agent_tool_get_training_config(args):
     tr = _internal_api("GET", "/api/training")
     t = tr.get("training") or settings["training"]
-    return {
+    res = {
         "training": t,
         "hardware": dict(settings.get("hardware") or {}),
         "arch_summary": config.arch_summary(t),
-        "params": core.count_parameters(t),
     }
+    try:
+        res["params"] = core.count_parameters(t)
+    except Exception as ex:
+        res["params"] = None
+        res["params_warning"] = str(ex)
+    return res
 
 
 def _agent_tool_list_presets(args):
