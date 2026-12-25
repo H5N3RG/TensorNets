@@ -84,8 +84,8 @@ elif a.server is None:
     a.server = paired["server"]
     os.environ["TN_TOKEN"] = paired["token"]
 a.server = a.server.rstrip("/")
-if not os.environ.get("TN_TOKEN"):
-    ap.error("Set TN_TOKEN using the token printed during setup")
+if not os.environ.get("TN_TOKEN") and not (os.environ.get("TN_PEER_ID") and os.environ.get("TN_PEER_SECRET")):
+    ap.error("Set TN_TOKEN or TN_PEER_ID + TN_PEER_SECRET (via Radar & Firewall)")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -96,10 +96,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
+def _auth_headers():
+    if os.environ.get("TN_PEER_ID") and os.environ.get("TN_PEER_SECRET"):
+        return {
+            "X-Peer-Id": os.environ["TN_PEER_ID"],
+            "X-Peer-Secret": os.environ["TN_PEER_SECRET"],
+        }
+    return {"X-Token": os.environ["TN_TOKEN"]}
+
+
 def call(path, body=None):
     if isinstance(body, dict):
         body = json.dumps(body).encode()
-    r = urllib.request.Request(a.server + path, data=body, headers={"X-Token": os.environ["TN_TOKEN"]})
+    r = urllib.request.Request(a.server + path, data=body, headers=_auth_headers())
     with opener.open(r, timeout=60) as res:
         return res.read()
 

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import itertools
+import copy
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import dataset
 import eventlog
 import inference
 import pairing
+import radar
 import tokenizer
 
 ROOT = Path(__file__).parent
@@ -454,10 +456,77 @@ broker_service = broker.BrokerService(
     offline_timeout_s=settings["broker"].get("offline_timeout_s", 60),
     on_event=lambda msg, lvl="INFO": event("Broker", msg, lvl),
 )
+def _on_radar_outbound_approved(link):
+    """Automatically wire an approved Broker or Coordinator outbound link without manual tokens."""
+    target_url = link.get("target_address", "")
+    resolved = link.get("resolved_role", "")
+    if not target_url:
+        return
+    if resolved == "broker":
+        with lock:
+            brk = dict(settings["broker"])
+            urls = list(brk.get("urls") or [])
+            if target_url not in urls:
+                urls.append(target_url)
+            brk["urls"] = urls
+            brk["active_index"] = urls.index(target_url)
+            brk["enabled"] = True
+            updated = {**settings, "broker": config.validate_broker(brk)}
+            config.save(updated)
+            settings["broker"] = updated["broker"]
+        event("Radar", f"Linked Broker {target_url} via peer credentials (no manual token required)")
+    elif resolved == "coordinator":
+        addr = target_url.removeprefix("http://").removeprefix("https://")
+        with lock:
+            updated = {**settings, "remote_address": addr}
+            config.save(updated)
+            settings["remote_address"] = addr
+        event("Radar", f"Linked remote Coordinator {addr} via peer credentials (no manual token required)")
+
+
+radar_manager = radar.RadarManager(
+    get_config=lambda: copy.deepcopy(settings),
+    save_config=config.save,
+    on_event=lambda msg, lvl="INFO": event("Radar", msg, lvl),
+    on_outbound_approved=_on_radar_outbound_approved,
+)
+
+
+def _lan_beacon_payload():
+    with lock:
+        inst = dict(settings.get("instance") or config.default_instance())
+        roles = dict(settings["roles"])
+        port = int(active_address.get("port") or settings["network"]["port"])
+    caps = own_capabilities()
+    return {
+        "instance_id": inst["id"],
+        "name": inst["name"],
+        "port": port,
+        "roles": {
+            "coordinator": bool(roles.get("coordinator")),
+            "worker": bool(roles.get("worker")),
+            "broker": bool(roles.get("broker")),
+        },
+        "capabilities": {
+            "backend": caps.get("backend", ""),
+            "device_name": caps.get("device_name", ""),
+            "vram_gb": caps.get("vram_gb", 0),
+            "ram_gb": caps.get("ram_gb", 0),
+        },
+    }
+
+
+lan_radar = radar.LanRadar(
+    _lan_beacon_payload,
+    port=settings.get("firewall", {}).get("lan_discovery_port", 8709),
+    on_event=lambda msg, lvl="INFO": event("Radar", msg, lvl),
+)
+
 broker.register_broker_routes(
     app,
     broker_service,
     enabled_fn=lambda: bool(settings["roles"].get("broker", False)),
+    peer_auth_fn=lambda pid, psec: radar_manager.verify_peer_request(pid, psec),
 )
 
 
@@ -546,17 +615,30 @@ class FederationClient:
             brk = settings["broker"]
             if not brk.get("enabled"):
                 return False
-            return bool(config.active_broker_url(settings) and brk.get("token"))
+            url = config.active_broker_url(settings)
+            tok = brk.get("token", "")
+        if not url:
+            return False
+        if tok:
+            return True
+        return radar_manager.get_outbound_auth(url) is not None
 
     def _call(self, method, path, payload=None):
         url, brk, _, _ = self._broker_endpoint()
         if not url:
             raise ValueError("No active Broker URL is configured.")
         tok = brk.get("token", "")
-        if not tok:
-            raise ValueError("Broker token is not configured.")
+        peer_auth = radar_manager.get_outbound_auth(url)
+        headers = {}
+        if peer_auth is not None:
+            headers["X-Peer-Id"] = peer_auth[0]
+            headers["X-Peer-Secret"] = peer_auth[1]
+        elif tok:
+            headers["X-Broker-Token"] = tok
+        else:
+            raise ValueError("Broker is not authenticated: connect via Radar & Firewall or configure a broker token.")
         full_url = f"{url}{path}"
-        code, data = self._http(method, full_url, payload=payload, headers={"X-Broker-Token": tok})
+        code, data = self._http(method, full_url, payload=payload, headers=headers)
         if code >= 400:
             msg = data.get("error", f"Broker HTTP {code}") if isinstance(data, dict) else f"Broker HTTP {code}"
             raise RuntimeError(msg)
@@ -789,8 +871,18 @@ class H:
         q = request.args
         if u.path == "/" and request.method == "GET":
             return s.send((ROOT / "ui.html").read_bytes(), "text/html; charset=utf-8")
-        if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
-            return s.send({"error": "Invalid token"}, code=403)
+        has_admin_token = secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode())
+        if not has_admin_token:
+            is_worker_path = (
+                u.path in ("/api/poll", "/api/heartbeat", "/api/progress", "/api/job-done", "/api/corpus", "/api/trunk", "/api/upload")
+                or bool(re.match(r"^/api/runs/[^/]+/(corpus|trunk|tokenizer|upload)$", u.path))
+            )
+            peer_ok = is_worker_path and radar_manager.verify_peer_request(
+                request.headers.get("X-Peer-Id", ""),
+                request.headers.get("X-Peer-Secret", ""),
+            )
+            if not peer_ok:
+                return s.send({"error": "Invalid token"}, code=403)
 
         # Match federation lease accept/decline endpoints: /api/federation/leases/<lease_id>/(accept|decline)
         lease_match = re.match(r"^/api/federation/leases/([^/]+)/(accept|decline)$", u.path)
@@ -1644,6 +1736,10 @@ def federation_artifact_transfer(run_id, name):
     authorized = (
         federation.authorize_lease_token(run_id, lease_tok)
         or secrets.compare_digest(local_tok.encode("utf-8"), TOKEN.encode("utf-8"))
+        or radar_manager.verify_peer_request(
+            request.headers.get("X-Peer-Id", ""),
+            request.headers.get("X-Peer-Secret", ""),
+        )
     )
     if not authorized:
         return h.send({"error": "Invalid or expired lease token"}, code=403)
@@ -2526,6 +2622,155 @@ def api_agent_session_stop(sid):
         return H().send({"error": str(ex)}, code=404)
 
 
+# ---------------------------------------------------------------------------
+# Phase 8: Direct IP Peer Networking, Instance Radar & Firewall Endpoints
+# ---------------------------------------------------------------------------
+
+def _parse_radar_json():
+    raw = request.get_data(cache=False)
+    if not raw.strip():
+        return {}, None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, H().send({"error": "Invalid JSON body"}, code=400)
+    if not isinstance(data, dict):
+        return None, H().send({"error": "JSON body must be an object"}, code=400)
+    return data, None
+
+
+@app.route("/api/radar/knock", methods=["POST"])
+def api_radar_knock():
+    """Public peer knock endpoint evaluated by this instance's Firewall policy."""
+    d, perr = _parse_radar_json()
+    if perr:
+        return perr
+    remote_ip = request.remote_addr or ""
+    with lock:
+        local_roles = dict(settings["roles"])
+    code, body = radar_manager.evaluate_knock(
+        d,
+        remote_ip=remote_ip,
+        local_roles=local_roles,
+        local_capabilities=own_capabilities(),
+    )
+    return H().send(body, code=code)
+
+
+@app.route("/api/radar/knock/<knock_id>", methods=["GET"])
+def api_radar_knock_poll(knock_id):
+    """Public one-time secret claim endpoint authenticated by X-Knock-Secret."""
+    poll_secret = request.headers.get("X-Knock-Secret", "")
+    with lock:
+        local_roles = dict(settings["roles"])
+    code, body = radar_manager.poll_knock(knock_id, poll_secret, local_roles=local_roles)
+    return H().send(body, code=code)
+
+
+@app.route("/api/radar/state", methods=["GET"])
+def api_radar_state():
+    err = _require_api_token()
+    if err:
+        return err
+    return H().send(radar_manager.public_state(discovered=lan_radar.discovered_peers()))
+
+
+@app.route("/api/radar/firewall", methods=["POST"])
+def api_radar_firewall():
+    err = _require_api_token()
+    if err:
+        return err
+    d, perr = _parse_radar_json()
+    if perr:
+        return perr
+    try:
+        with lock:
+            new_fw = config.validate_firewall(d, base=settings.get("firewall"))
+            updated = {**settings, "firewall": new_fw}
+            if isinstance(d.get("instance"), dict):
+                updated["instance"] = config.validate_instance(d["instance"], base=settings.get("instance"))
+            config.save(updated)
+            settings["firewall"] = updated["firewall"]
+            if "instance" in updated:
+                settings["instance"] = updated["instance"]
+        if os.environ.get("TN_NO_LAN_RADAR") != "1":
+            if new_fw["lan_discovery"] and not lan_radar.is_running() and active_address.get("port"):
+                lan_radar.start(port=new_fw["lan_discovery_port"])
+            elif not new_fw["lan_discovery"] and lan_radar.is_running():
+                lan_radar.stop()
+        event("Radar", f"Firewall updated: mode={new_fw['mode']}, max_peers={new_fw['max_peers']}")
+        return H().send(radar_manager.public_state(discovered=lan_radar.discovered_peers()))
+    except (ValueError, KeyError, TypeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/radar/connect", methods=["POST"])
+def api_radar_connect():
+    err = _require_api_token()
+    if err:
+        return err
+    d, perr = _parse_radar_json()
+    if perr:
+        return perr
+    target = str(d.get("address") or d.get("target") or "").strip()
+    target_role = str(d.get("role") or d.get("target_role") or "auto").strip().lower()
+    with lock:
+        local_roles = dict(settings["roles"])
+        adv_host = settings["network"]["advertise_host"]
+        port = int(active_address.get("port") or settings["network"]["port"])
+    local_addr = f"http://{adv_host}:{port}"
+    try:
+        link = radar_manager.connect_to_peer(
+            target,
+            target_role=target_role,
+            local_address=local_addr,
+            local_roles=local_roles,
+            local_capabilities=own_capabilities(),
+        )
+        return H().send({"link": link, "state": radar_manager.public_state(discovered=lan_radar.discovered_peers())})
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/radar/outbound/<path:key>/poll", methods=["POST"])
+def api_radar_outbound_poll(key):
+    err = _require_api_token()
+    if err:
+        return err
+    fixed_key = re.sub(r"^(https?):/([^/])", r"\1://\2", key)
+    try:
+        link = radar_manager.poll_outbound_link(fixed_key)
+        return H().send({"link": link, "state": radar_manager.public_state(discovered=lan_radar.discovered_peers())})
+    except KeyError as ex:
+        return H().send({"error": str(ex)}, code=404)
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/radar/peers/<instance_id>/<action>", methods=["POST"])
+def api_radar_peer_action(instance_id, action):
+    err = _require_api_token()
+    if err:
+        return err
+    actions = {
+        "approve": radar_manager.approve_peer,
+        "reject": radar_manager.reject_peer,
+        "revoke": radar_manager.revoke_peer,
+        "ban": radar_manager.ban_peer,
+        "unban": radar_manager.unban_peer,
+    }
+    fn = actions.get(action)
+    if fn is None:
+        return H().send({"error": f"Unknown radar peer action: {action}"}, code=404)
+    try:
+        peer = fn(instance_id)
+        return H().send({"peer": peer, "state": radar_manager.public_state(discovered=lan_radar.discovered_peers())})
+    except KeyError as ex:
+        return H().send({"error": str(ex)}, code=404)
+    except ValueError as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
 @app.route("/", methods=["GET"])
 @app.route("/api/<path:unused>", methods=["GET", "POST", "PUT"])
 def dispatch(unused=None):
@@ -2552,18 +2797,25 @@ def run_local_worker(stop, host, port, name, device):
         if not roles["worker"]:
             return None
         if roles["worker_target"] == "local" and roles["coordinator"]:
-            return (f"http://{address}:{port}", name, hw_dev, TOKEN, True)
+            return (f"http://{address}:{port}", name, hw_dev, TOKEN, None, True)
         if roles["worker_target"] == "remote":
-            p = pairing.load_worker()
-            if p and p["server"] == "http://" + configured_remote():
-                return (p["server"], p.get("name") or socket.gethostname(), hw_dev, p["token"], False)
+            rem = configured_remote()
+            if rem:
+                p = pairing.load_worker()
+                if p and p["server"] == "http://" + rem:
+                    return (p["server"], p.get("name") or socket.gethostname(), hw_dev, p["token"], None, False)
+                peer_auth = radar_manager.get_outbound_auth(rem)
+                if peer_auth is not None:
+                    norm_rem = radar.normalize_target_address(rem)
+                    inst_name = (settings.get("instance") or {}).get("name") or socket.gethostname()
+                    return (norm_rem, inst_name, hw_dev, None, peer_auth, False)
         return None
 
     try:
         while not stop.is_set():
             want = desired()
             if proc is not None and proc.poll() is not None:
-                if current is not None and current[4]:
+                if current is not None and current[5]:
                     with lock:
                         if current[1] in nodes:
                             nodes[current[1]]["seen"] = 0
@@ -2578,12 +2830,24 @@ def run_local_worker(stop, host, port, name, device):
                 worker_runtime.update({"phase": "draining", "target": current[0]})
             elif proc is None and want is not None and time.monotonic() >= retry:
                 stopfile.unlink(missing_ok=True)
-                url, worker_name, dev, tok, local = want
+                url, worker_name, dev, tok, peer_auth, local = want
                 command = [sys.executable, "-u", str(ROOT / "node.py"), url, "--name", worker_name, "--device", dev, "--stop-file", str(stopfile)]
                 if local:
                     command.append("--local-worker")
+                child_env = dict(os.environ)
+                child_env.pop("TN_TOKEN", None)
+                child_env.pop("TN_PEER_ID", None)
+                child_env.pop("TN_PEER_SECRET", None)
+                secret_to_redact = ""
+                if peer_auth is not None:
+                    child_env["TN_PEER_ID"] = peer_auth[0]
+                    child_env["TN_PEER_SECRET"] = peer_auth[1]
+                    secret_to_redact = peer_auth[1]
+                else:
+                    child_env["TN_TOKEN"] = tok
+                    secret_to_redact = tok
                 try:
-                    proc = subprocess.Popen(command, cwd=ROOT, env={**os.environ, "TN_TOKEN": tok}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                    proc = subprocess.Popen(command, cwd=ROOT, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
                     current = want
                     event(worker_name, f"Worker process started · Target {url}")
 
@@ -2595,7 +2859,7 @@ def run_local_worker(stop, host, port, name, device):
                             event(worker_name, line, "TRAIN" if line.startswith("TRAIN ") else "ERROR" if any(word in line for word in ("Error:", "Training failed:", "Fehler", "fehlgeschlagen")) else "INFO")
                         child.stdout.close()
 
-                    threading.Thread(target=collect, args=(proc, worker_name, local, tok), daemon=True).start()
+                    threading.Thread(target=collect, args=(proc, worker_name, local, secret_to_redact), daemon=True).start()
                     worker_runtime.update({"phase": "running", "target": url, "device": dev, "name": worker_name})
                 except OSError as ex:
                     event(worker_name, f"Worker failed to start: {ex}", "ERROR")
@@ -2637,6 +2901,9 @@ if __name__ == "__main__":
     if a.local_worker_device != "auto":
         settings["hardware"]["device"] = a.local_worker_device
     cfg = config.load()
+    config.ensure_instance_identity(cfg)
+    settings["instance"] = cfg["instance"]
+    settings["firewall"] = cfg["firewall"]
     host = a.host if a.host is not None else cfg["network"]["bind_host"]
     port = a.port if a.port is not None else cfg["network"]["port"]
     active_address.update({"bind_host": host, "port": port})
@@ -2661,9 +2928,13 @@ if __name__ == "__main__":
         thread.start()
         fed_thread = threading.Thread(target=run_federation_loop, args=(stop,), daemon=True)
         fed_thread.start()
+        if settings["firewall"].get("lan_discovery", True) and os.environ.get("TN_NO_LAN_RADAR") != "1":
+            lan_radar.start(port=settings["firewall"].get("lan_discovery_port", 8709))
         server.run()
     finally:
         stop.set()
+        lan_radar.stop()
+        radar_manager.stop_all_pollers()
         if thread is not None:
             thread.join(timeout=6)
         if fed_thread is not None:

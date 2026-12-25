@@ -855,15 +855,20 @@ def _read_json_body(req, max_bytes=_MAX_METADATA_BYTES):
     return data, None
 
 
-def register_broker_routes(app, service, enabled_fn=None):
+def register_broker_routes(app, service, enabled_fn=None, peer_auth_fn=None):
     """Mount /api/broker/v1/* endpoints onto a Flask app."""
 
     def _guard():
         if enabled_fn is not None and not enabled_fn():
             return _json_response({"error": "This instance's broker role is disabled."}, code=409)
-        if not service.authenticate(_extract_broker_token(request)):
-            return _json_response({"error": "Invalid broker token."}, code=403)
-        return None
+        if service.authenticate(_extract_broker_token(request)):
+            return None
+        if peer_auth_fn is not None:
+            pid = request.headers.get("X-Peer-Id", "")
+            psec = request.headers.get("X-Peer-Secret", "")
+            if pid and psec and peer_auth_fn(pid, psec):
+                return None
+        return _json_response({"error": "Invalid broker token or peer credentials."}, code=403)
 
     @app.route("/api/broker/v1/networks/register", methods=["POST"])
     def broker_register_network():

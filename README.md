@@ -131,13 +131,34 @@ TensorNets includes a built-in **Training Agent** directly in the Web UI and CLI
   - **Generic OpenAI-compatible endpoints** (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, other TensorNets `/v1` nodes, or any custom URL)
   - **Anthropic Messages API** (`/v1/messages`)
   - **Optional ChatGPT / Claude Sign-In** via OAuth 2.0 PKCE or pasted setup/access token (works on both localhost and headless/remote homelab servers)
-  - Raw keys and OAuth tokens are **never** written to `config.json`; sign-in tokens are stored locally in `.tensornets/agent_auth.json` (`0600`), and API keys can be referenced via environment variable names (`api_key_env`).
+  - Raw keys and OAuth tokens are **never** written to `config.json`; sign-in tokens are stored locally in `.tensornets/agent_auth.json`, `.tensornets/peers.json` (`0600`), and API keys can be referenced via environment variable names (`api_key_env`).
 - **Safety Modes:** **Ask** (default) runs read-only tools immediately and pauses for explicit inline approval before any mutating tool (`apply_preset`, `update_training_config`, `start_training`, `stop_training`); **Auto** executes enabled tools autonomously.
 
 ```sh
 python cli.py providers test local-tensornets
 python cli.py agent status
 python cli.py agent chat "Check worker status and recommend a preset" --provider local-ollama
+```
+
+## Direct IP Networking, Instance Radar & Firewall
+
+Connect TensorNets instances to a **Broker** — or directly to a **Coordinator** — using only an `IP:port`, without copying cluster or broker tokens by hand:
+
+- **Unified `Network` Tab (Web UI):** Consolidates **Radar & Firewall** (default view), **Federation / Broker**, and **Bind & Ports** in one sidebar entry with a live pending-approval badge.
+- **Zero-Token Pairing (Knock & Approve):** Enter a target `IP:port` (or click a peer discovered by the optional LAN UDP beacon on port `8709`) to send a knock. Once approved, both instances automatically negotiate a unique per-peer secret (`X-Peer-Id` + `X-Peer-Secret`), stored with `0600` permissions in `.tensornets/peers.json` and never written to `config.json`.
+- **Instance Firewall Policy:**
+  - **Modes:** `manual` (default, 1-click Approve/Reject/Ban), `auto_lan` (auto-approve LAN/RFC1918/Tailscale `100.64.0.0/10`, manual for public IPs), `auto_all` (auto-approve up to quotas), or `closed` (reject all new peers).
+  - **Quotas:** Total `max_peers` plus per-role limits (`max_workers`, `max_coordinators`, `max_brokers`).
+  - **Allowlist & Denylist:** Match by exact `instance_id`, IP address, or CIDR block (e.g. `192.168.1.0/24`).
+  - **Instant Revoke / Ban:** Revoking or banning a peer immediately invalidates its credentials on both Coordinator and Broker endpoints. Existing `X-Token` / `X-Broker-Token` authentication remains fully supported for backward compatibility.
+
+```sh
+python cli.py firewall show
+python cli.py firewall set --mode auto_lan --max-peers 16 --max-workers 8 --lan-discovery on
+python cli.py radar status
+python cli.py radar connect 192.168.1.50:8700 --role broker
+python cli.py radar approve <instance_id>
+python cli.py radar revoke <instance_id>
 ```
 
 ## Security note

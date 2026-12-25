@@ -54,6 +54,17 @@
 .tools-check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;margin:10px 0}
 .tool-check{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);font-size:13px}
 .code-box{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:12px;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;overflow:auto;white-space:pre}
+
+.nav-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--warn);color:#fff;font-size:11px;font-weight:700;margin-left:auto}
+.subtabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;border-bottom:1px solid var(--line);padding-bottom:10px}
+.subtabs button{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer;font-size:13px;font-weight:600}
+.subtabs button[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.radar-item{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);margin-bottom:8px}
+.radar-meta{display:flex;flex-direction:column;gap:2px;min-width:200px;flex:1}
+.radar-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pill-ok{background:var(--accent-soft);color:var(--accent)}
+.pill-warn{background:#f1bf6933;color:var(--warn)}
+.pill-err{background:#ab343422;color:var(--error)}
 </style></head>
 <body><div class="layout"><aside class="sidebar">
 <div class="brand"><div class="logo"><svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
@@ -83,7 +94,7 @@
     <use href="#monogram" fill="currentColor" stroke="none"/>
   </g>
 </svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
-<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network">◎ &nbsp; Network</button><button data-page="federation">☍ &nbsp; Federation</button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
+<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
 <div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><button data-page="instance" class="subtle">Edit roles</button></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
 </aside><main><header><div><span class="eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><p class="muted" id="status">Connecting …</p></div><div class="header-tools"><span id="server-pill" class="pill">Coordinator</span><button id="agent-toggle" class="log-toggle" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div></header>
 <section class="page" id="page-overview">
@@ -94,10 +105,100 @@
 </section>
 <section class="page" id="page-instance" hidden>
 <div class="card"><h2>Instance roles</h2><p class="muted">Coordinator and worker roles can be enabled independently. The web server remains available; changes do not require a service restart.</p><form id="roles-form"><div class="grid"><label class="field"><span><input id="role-coordinator" type="checkbox"> Coordinator / Master server</span><span class="small">Manages workers, corpus and training jobs.</span></label><label class="field"><span><input id="role-worker" type="checkbox"> Worker</span><span class="small">Provides local computing resources.</span></label><label class="field"><span><input id="role-broker" type="checkbox"> Broker</span><span class="small">Optional federation control plane for connecting Coordinator networks.</span></label><label class="field">Worker target<select id="role-target"><option value="local">Local coordinator</option><option value="remote">Remote coordinator</option></select></label><label class="field">Compute device<select id="role-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field">Training precision<select id="role-precision"><option value="auto">Automatic (fp32)</option><option value="fp32">fp32</option><option value="bf16">bf16</option><option value="fp16">fp16</option></select><span class="small">auto keeps fp32; bf16/fp16 use mixed precision where supported.</span></label><label class="field">Merge / evaluation device<select id="role-merge-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select><span class="small">Falls back to CPU if the chosen accelerator is unavailable.</span></label></div><p id="coordinator-hardware" class="small muted"></p><p class="small muted">Role changes do not interrupt running jobs. The coordinator can be disabled once jobs finish; a remote worker completes its current job before switching.</p><button class="primary" type="submit">Apply roles</button> <span id="role-message" class="status-text"></span></form><p id="runtime-state" class="muted"></p></div>
-<div class="card" id="remote-coordinator-card"><h2>Remote coordinator</h2><p class="muted">Enter the coordinator address and its cluster token when joining for the first time. The worker registers automatically and retains the connection settings.</p><form id="remote-form"><div class="grid"><label class="field">Coordinator IP:port<input id="remote-address" placeholder="192.168.8.100:8700" required autocomplete="off"></label><label class="field">Cluster token (first join only)<input id="remote-token" type="password" placeholder="Coordinator token" autocomplete="off"></label></div><p><button class="primary" type="submit">Connect to coordinator</button></p></form><p id="remote-status" class="status-text"></p><p id="remote-message" role="status" class="status-text"></p><p id="own-address" class="muted"></p></div>
+<div class="card" id="remote-coordinator-card"><h2>Remote coordinator</h2><p class="muted">Enter the coordinator address and its cluster token when joining for the first time. The worker registers automatically and retains the connection settings.</p><form id="remote-form"><div class="grid"><label class="field">Coordinator IP:port<input id="remote-address" placeholder="192.168.8.100:8700" required autocomplete="off"></label><label class="field">Cluster token (first join only)<input id="remote-token" type="password" placeholder="Coordinator token" autocomplete="off"></label></div><p><button class="primary" type="submit">Connect to coordinator</button></p></form><p id="remote-status" class="status-text"></p><p id="remote-message" role="status" class="status-text"></p><p id="own-address" class="muted"></p><p class="small muted">Prefer tokenless IP:port pairing? <button type="button" class="subtle" data-page="network" data-net-tab-jump="radar">Open Network · Radar &amp; Firewall</button></p></div>
 </section>
 <section class="page" id="page-workers" hidden><div class="card"><div class="cardhead"><h2>Registered workers</h2><span id="worker-count" class="pill">0 workers</span></div><p class="muted">The coordinator automatically appears as a local worker. Assign a slot and enable the worker before starting a training job.</p><label class="inline-field">Steps override<input id="steps-override-workers" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label><div id="nodes" class="worker-list"></div></div></section>
-<section class="page" id="page-network" hidden><div class="card"><h2>Server and addresses</h2><p id="network-info" class="muted">Loading configuration …</p><form id="network-form"><div class="grid"><label class="field">Bind IP (after restart)<input id="bind-host" required placeholder="192.168.1.10"></label><label class="field">Port (after restart)<input id="port" type="number" min="1" max="65535" required></label><label class="field">Advertised worker address / DNS<input id="advertise-host" required></label><label class="field">WAN IP (optional, for future use)<input id="wan-ip" placeholder="Not configured yet"></label></div><h2 style="margin-top:22px">Broker servers · optional federation</h2><div class="grid"><label class="field span2">Broker server list (one URL per line)<textarea id="masters" placeholder="https://master.example.org"></textarea></label><label class="field span2">Active broker server<select id="master-index"><option value="">No broker server</option></select></label></div><p class="small muted">Persistent settings only; no public registration or port forwarding. Bind address and port changes take effect after restart.</p><button class="primary" type="submit">Save network settings</button> <span id="config-status" class="status-text"></span></form></div><div class="card"><h2>Alternative: manual worker connection</h2><pre class="join" id="join"></pre></div></section>
+<section class="page" id="page-network" hidden>
+<div class="subtabs" role="tablist" aria-label="Network sections">
+  <button type="button" role="tab" id="net-tab-btn-radar" data-net-tab="radar" aria-selected="true">Radar &amp; Firewall <span id="radar-subtab-badge" class="nav-badge" hidden>0</span></button>
+  <button type="button" role="tab" id="net-tab-btn-federation" data-net-tab="federation" aria-selected="false">Federation / Broker</button>
+  <button type="button" role="tab" id="net-tab-btn-bind" data-net-tab="bind" aria-selected="false">Bind &amp; Ports</button>
+</div>
+
+<div id="net-panel-radar">
+  <div class="card">
+    <div class="cardhead"><h2>Direct IP Connect</h2><span id="radar-identity-pill" class="pill">Loading identity …</span></div>
+    <p class="muted">Connect this instance to a <b>Broker</b> or directly to a <b>Coordinator</b> using only its <code>IP:port</code> — no manual token copy-pasting. Per-peer credentials are negotiated automatically once approved by the remote Firewall.</p>
+    <form id="radar-connect-form">
+      <div class="grid">
+        <label class="field">Target IP:port or URL<input id="radar-target" type="text" placeholder="192.168.1.50:8700 or 100.x.y.z:8700" required autocomplete="off"></label>
+        <label class="field">Target role<select id="radar-target-role"><option value="auto">Auto-detect</option><option value="broker">Broker</option><option value="coordinator">Coordinator</option></select></label>
+      </div>
+      <div class="controls" style="margin-top:10px">
+        <button class="primary" type="submit">Connect</button>
+        <button id="radar-refresh-btn" type="button" class="subtle">Refresh Radar</button>
+        <span id="radar-connect-msg" class="status-text"></span>
+      </div>
+    </form>
+    <h3 style="margin-top:18px">Outbound connections</h3>
+    <div id="radar-outbound-list" class="muted small">No outbound peer connections yet.</div>
+    <h3 style="margin-top:18px">LAN Radar (discovered peers)</h3>
+    <div id="radar-discovered-list" class="muted small">No LAN peers discovered yet.</div>
+  </div>
+
+  <div class="card" id="radar-pending-card">
+    <div class="cardhead"><h2>Pending Approvals</h2><span id="radar-pending-count" class="pill">0 pending</span></div>
+    <p class="muted">Incoming connection requests waiting for your decision. Approving automatically exchanges a unique per-peer secret.</p>
+    <div id="radar-pending-list" class="muted small">No pending knocks.</div>
+  </div>
+
+  <div class="card">
+    <div class="cardhead"><h2>Approved Peers</h2><span id="radar-approved-count" class="pill">0 approved</span></div>
+    <p class="muted">Peers currently authorized to talk to this instance. Revoking or banning invalidates their credentials immediately.</p>
+    <div id="radar-approved-list" class="muted small">No approved peers yet.</div>
+    <details id="radar-banned-details" style="margin-top:14px">
+      <summary class="small muted" style="cursor:pointer">Rejected / Revoked / Banned (<span id="radar-banned-count">0</span>)</summary>
+      <div id="radar-banned-list" class="muted small" style="margin-top:10px">None.</div>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="cardhead"><h2>Firewall Policy</h2><span id="radar-fw-mode-pill" class="pill">manual</span></div>
+    <p class="muted">Control whether and how many other TensorNets instances may connect to this instance.</p>
+    <form id="radar-fw-form">
+      <div class="grid">
+        <label class="field span2">Admission mode
+          <select id="fw-mode">
+            <option value="manual">Manual approval (1-click Approve/Reject)</option>
+            <option value="auto_lan">Auto-accept LAN / Tailscale (manual for public IPs)</option>
+            <option value="auto_all">Auto-accept All (up to peer quotas)</option>
+            <option value="closed">Closed (reject all new peers)</option>
+          </select>
+        </label>
+        <label class="field">Max total peers<input id="fw-max-peers" type="number" min="0" max="10000" step="1" value="32"></label>
+        <label class="field">Max workers<input id="fw-max-workers" type="number" min="0" max="10000" step="1" value="16"></label>
+        <label class="field">Max coordinators<input id="fw-max-coordinators" type="number" min="0" max="10000" step="1" value="8"></label>
+        <label class="field">Max brokers<input id="fw-max-brokers" type="number" min="0" max="10000" step="1" value="4"></label>
+        <label class="field"><span><input id="fw-lan-discovery" type="checkbox" checked> Enable LAN UDP discovery</span><span class="small">Broadcasts non-sensitive presence beacon on the local network.</span></label>
+        <label class="field">LAN discovery UDP port<input id="fw-lan-port" type="number" min="1024" max="65535" step="1" value="8709"></label>
+        <label class="field">Allowlist (IP, CIDR, or instance ID — one per line)<textarea id="fw-allowlist" rows="3" placeholder="192.168.1.0/24&#10;tns-a1b2c3d4e5f6"></textarea></label>
+        <label class="field">Denylist (IP, CIDR, or instance ID — one per line)<textarea id="fw-denylist" rows="3" placeholder="203.0.113.42"></textarea></label>
+      </div>
+      <div class="controls" style="margin-top:10px">
+        <button class="primary" type="submit">Save firewall policy</button>
+        <span id="radar-fw-msg" class="status-text"></span>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="net-panel-federation" hidden>
+  <div class="card" style="padding:12px 16px;margin-bottom:14px">
+    <div class="controls" style="justify-content:space-between">
+      <span class="small muted">Tip: You can connect to a Broker using just its <code>IP:port</code> without copying a Broker token.</span>
+      <button type="button" class="subtle" data-net-tab-jump="radar">Open Radar &amp; Firewall</button>
+    </div>
+  </div>
+<div class="card"><div class="cardhead"><h2>Federation · Coordinator to Broker</h2><span id="fed-reg-pill" class="pill">Standalone</span></div><p class="muted">Optional federation lets autonomous Coordinators register aggregate capacity with a Broker and request multi-network runs. Artifacts always transfer directly between Coordinators, never through the Broker.</p><form id="fed-config-form"><div class="grid"><label class="field"><span><input id="fed-enabled" type="checkbox"> Enable federation client</span><span class="small">Register and send periodic heartbeats to the active Broker.</span></label><label class="field">Broker URL<input id="fed-url" type="url" placeholder="http://192.168.1.10:8710" autocomplete="off"></label><label class="field">Broker token<input id="fed-token" type="password" placeholder="Broker auth token" autocomplete="off"></label><label class="field">Network name<input id="fed-network-name" type="text" maxlength="64" placeholder="e.g. homelab-cluster"></label><label class="field"><span><input id="fed-share-capacity" type="checkbox"> Share capacity</span><span class="small">Allow the Broker to match federated leases to this network.</span></label><label class="field">Max concurrent leases<input id="fed-max-leases" type="number" min="0" max="1000" step="1" value="2"></label><label class="field"><span><input id="fed-auto-accept" type="checkbox"> Auto-accept leases</span><span class="small">Accept matched leases automatically on heartbeat.</span></label></div><div class="controls"><button class="primary" type="submit">Save federation settings</button><button id="fed-register-btn" type="button" class="subtle">Register now</button><span id="fed-config-msg" class="status-text"></span></div></form><p id="fed-client-status" class="small muted"></p></div>
+<div class="card" id="fed-broker-card" hidden><div class="cardhead"><h2>Broker Control Plane</h2><span id="fed-broker-summary" class="pill">0 networks</span></div><p class="small muted">This instance has the <b>Broker</b> role enabled. Coordinators authenticate with the Broker token below (separate from your local worker token).</p><div class="controls"><label class="field" style="flex:1">Broker token<input id="fed-broker-token" type="text" readonly></label><button id="fed-copy-broker-token" type="button" class="subtle">Copy token</button></div><h3>Connected networks</h3><div id="fed-networks-list" class="muted small">No networks registered yet.</div><h3>Broker runs</h3><div id="fed-broker-runs-list" class="muted small">No federated runs yet.</div></div>
+<div class="card"><div class="cardhead"><h2>Request federated run</h2><span class="small muted">Uses current training configuration</span></div><form id="fed-run-form"><div class="grid"><label class="field">Requested slots (blank = all experts)<input id="fed-req-slots" type="number" min="1" max="64" step="1" placeholder="All experts"></label><label class="field">Minimum VRAM (GB, optional)<input id="fed-req-vram" type="number" min="0" step="0.5" placeholder="Any"></label><label class="field">Preferred backend (optional)<select id="fed-req-backend"><option value="">Any backend</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field"><span><input id="fed-req-include-self" type="checkbox"> Allow matching own network</span><span class="small">Include this Coordinator if it shares capacity.</span></label></div><div class="controls"><button class="primary" type="submit">Request federated run</button><span id="fed-run-msg" class="status-text"></span></div></form><div id="fed-requested-runs" class="small muted" style="margin-top:10px"></div></div>
+<div class="card"><div class="cardhead"><h2>Leases</h2><span id="fed-lease-count" class="pill">0 leases</span></div><div id="fed-leases-list" class="muted small">No pending or active leases.</div></div>
+</div>
+
+<div id="net-panel-bind" hidden>
+<div class="card"><h2>Server and addresses</h2><p id="network-info" class="muted">Loading configuration …</p><form id="network-form"><div class="grid"><label class="field">Bind IP (after restart)<input id="bind-host" required placeholder="192.168.1.10"></label><label class="field">Port (after restart)<input id="port" type="number" min="1" max="65535" required></label><label class="field">Advertised worker address / DNS<input id="advertise-host" required></label><label class="field">WAN IP (optional, for future use)<input id="wan-ip" placeholder="Not configured yet"></label></div><h2 style="margin-top:22px">Broker servers · optional federation</h2><div class="grid"><label class="field span2">Broker server list (one URL per line)<textarea id="masters" placeholder="https://master.example.org"></textarea></label><label class="field span2">Active broker server<select id="master-index"><option value="">No broker server</option></select></label></div><p class="small muted">Persistent settings only; no public registration or port forwarding. Bind address and port changes take effect after restart.</p><button class="primary" type="submit">Save network settings</button> <span id="config-status" class="status-text"></span></form></div><div class="card"><h2>Alternative: manual worker connection</h2><pre class="join" id="join"></pre></div>
+</div>
+</section>
 <section class="page" id="page-data" hidden><div class="card"><h2>Training corpus</h2><p id="corpus-info" class="muted"></p><div class="controls"><input id="corpus-file" type="file" accept=".txt,text/plain"><button id="upload-corpus" class="primary">Upload corpus</button><button id="load-sample" type="button">Load starter corpus</button></div><p id="sample-info" class="small muted"></p><p id="sample-status" role="status" class="status-text"></p></div></section>
 <section class="page" id="page-training" hidden>
 <div class="card"><div class="cardhead"><h2>Training presets</h2><span class="pill" id="training-preset-pill">default</span></div>
@@ -116,12 +217,6 @@
 <p><button class="primary" type="submit" id="training-save">Save training configuration</button> <button type="button" id="training-reset">Discard changes</button> <span id="training-status" role="status" class="status-text"></span></p>
 <p class="small muted">Changes are rejected while jobs or a merge are running. Changing the architecture starts a new run under <span class="hash">run/&lt;run_id&gt;/</span>.</p>
 </form></div>
-</section>
-<section class="page" id="page-federation" hidden>
-<div class="card"><div class="cardhead"><h2>Federation · Coordinator to Broker</h2><span id="fed-reg-pill" class="pill">Standalone</span></div><p class="muted">Optional federation lets autonomous Coordinators register aggregate capacity with a Broker and request multi-network runs. Artifacts always transfer directly between Coordinators, never through the Broker.</p><form id="fed-config-form"><div class="grid"><label class="field"><span><input id="fed-enabled" type="checkbox"> Enable federation client</span><span class="small">Register and send periodic heartbeats to the active Broker.</span></label><label class="field">Broker URL<input id="fed-url" type="url" placeholder="http://192.168.1.10:8710" autocomplete="off"></label><label class="field">Broker token<input id="fed-token" type="password" placeholder="Broker auth token" autocomplete="off"></label><label class="field">Network name<input id="fed-network-name" type="text" maxlength="64" placeholder="e.g. homelab-cluster"></label><label class="field"><span><input id="fed-share-capacity" type="checkbox"> Share capacity</span><span class="small">Allow the Broker to match federated leases to this network.</span></label><label class="field">Max concurrent leases<input id="fed-max-leases" type="number" min="0" max="1000" step="1" value="2"></label><label class="field"><span><input id="fed-auto-accept" type="checkbox"> Auto-accept leases</span><span class="small">Accept matched leases automatically on heartbeat.</span></label></div><div class="controls"><button class="primary" type="submit">Save federation settings</button><button id="fed-register-btn" type="button" class="subtle">Register now</button><span id="fed-config-msg" class="status-text"></span></div></form><p id="fed-client-status" class="small muted"></p></div>
-<div class="card" id="fed-broker-card" hidden><div class="cardhead"><h2>Broker Control Plane</h2><span id="fed-broker-summary" class="pill">0 networks</span></div><p class="small muted">This instance has the <b>Broker</b> role enabled. Coordinators authenticate with the Broker token below (separate from your local worker token).</p><div class="controls"><label class="field" style="flex:1">Broker token<input id="fed-broker-token" type="text" readonly></label><button id="fed-copy-broker-token" type="button" class="subtle">Copy token</button></div><h3>Connected networks</h3><div id="fed-networks-list" class="muted small">No networks registered yet.</div><h3>Broker runs</h3><div id="fed-broker-runs-list" class="muted small">No federated runs yet.</div></div>
-<div class="card"><div class="cardhead"><h2>Request federated run</h2><span class="small muted">Uses current training configuration</span></div><form id="fed-run-form"><div class="grid"><label class="field">Requested slots (blank = all experts)<input id="fed-req-slots" type="number" min="1" max="64" step="1" placeholder="All experts"></label><label class="field">Minimum VRAM (GB, optional)<input id="fed-req-vram" type="number" min="0" step="0.5" placeholder="Any"></label><label class="field">Preferred backend (optional)<select id="fed-req-backend"><option value="">Any backend</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field"><span><input id="fed-req-include-self" type="checkbox"> Allow matching own network</span><span class="small">Include this Coordinator if it shares capacity.</span></label></div><div class="controls"><button class="primary" type="submit">Request federated run</button><span id="fed-run-msg" class="status-text"></span></div></form><div id="fed-requested-runs" class="small muted" style="margin-top:10px"></div></div>
-<div class="card"><div class="cardhead"><h2>Leases</h2><span id="fed-lease-count" class="pill">0 leases</span></div><div id="fed-leases-list" class="muted small">No pending or active leases.</div></div>
 </section>
 <section class="page" id="page-inference" hidden><div class="card"><div class="cardhead"><h2>Inference Playground</h2><button id="download-model" class="subtle">Download Safetensors</button></div><p class="muted">Autoregressive text generation using PyTorch on the coordinator. The Nursery model operates on bytes; it is not a chat or instruction model.</p><form id="infer-form"><div class="grid"><label class="field span2">Model variant<select id="infer-model"><option value="">No model trained yet</option></select></label><label class="field span2">Prompt<textarea id="infer-prompt" required placeholder="Once upon a time …"></textarea></label><label class="field">Temperature (0 = deterministic)<input id="infer-temp" type="number" min="0" max="2" step="0.1" value="0.8"></label><label class="field">Output length (bytes)<input id="infer-length" type="number" min="1" max="256" value="64"></label><label class="field">Top-k (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label><label class="field">Seed<input id="infer-seed" type="number" min="0" max="2147483647" value="42"></label></div><p><button id="infer-button" type="submit" class="primary">Generate continuation</button> <button id="compare-button" type="button">Compare trunk and merged model</button></p><p id="infer-status" role="status" class="status-text"></p></form></div><div id="infer-output" class="card" hidden><h2>Generated continuation</h2><div id="infer-results"></div></div></section>
 <section class="page" id="page-agent" hidden>
@@ -318,10 +413,12 @@
 let token=localStorage.tn||prompt('Token printed in the server terminal')||'';localStorage.tn=token;
 const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 let configLoaded=false,rolesLoaded=false,remoteLoaded=false,currentRemoteServer=null,lastState=null,ticking=false,inferRunning=false,modelKey="";const drafts=new Map();const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
-function page(p){if(!titles[p])return;document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});$('page-title').textContent=titles[p];if(p==='overview'&&lastState)draw(lastState.curves);if(p==='network')loadConfig().catch(e=>$('network-info').textContent=e.message);
+let currentNetTab='radar',radarFwLoaded=false;
+function setNetTab(tab){if(!['radar','federation','bind'].includes(tab))tab='radar';currentNetTab=tab;['radar','federation','bind'].forEach(t=>{const btn=$('net-tab-btn-'+t),pnl=$('net-panel-'+t);if(btn)btn.setAttribute('aria-selected',String(t===tab));if(pnl)pnl.hidden=(t!==tab)});if(tab==='radar')loadRadar(true).catch(()=>{});if(tab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);if(tab==='bind')loadConfig().catch(e=>$('network-info').textContent=e.message)}
+function page(p){if(p==='federation'){page('network');setNetTab('federation');return}if(!titles[p])return;document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});$('page-title').textContent=titles[p];if(p==='overview'&&lastState)draw(lastState.curves);if(p==='network'){loadRadar(true).catch(()=>{});loadConfig().catch(e=>$('network-info').textContent=e.message);if(currentNetTab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message)}
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
-if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
-document.addEventListener('click',e=>{const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
+if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
+document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
 async function api(path,body,method){const m=method||(body===undefined?'GET':'POST');const r=await fetch(path,{method:m,headers:{'X-Token':token},body:body===undefined?undefined:JSON.stringify(body)});const j=await r.json();if(!r.ok){if(r.status===403)delete localStorage.tn;throw Error(j.error||'HTTP '+r.status)}return j}
 $('login').onclick=()=>{const t=prompt('Token printed during setup',token);if(t!==null){token=t;localStorage.tn=t;configLoaded=false;rolesLoaded=false;remoteLoaded=false;tick()}};
 function updateRoleFields(){const active=$('role-worker').checked;$('role-target').disabled=!active;$('role-device').disabled=!active;if(!$('role-coordinator').checked&&active&&$('role-target').value==='local')$('role-target').value='remote'}
@@ -498,7 +595,7 @@ $('fed-leases-list').onclick=async e=>{const acc=e.target.dataset.leaseAccept,de
 if(acc){await api('/api/federation/leases/'+encodeURIComponent(acc)+'/accept',{});await loadFederation(false)}
 if(dec){await api('/api/federation/leases/'+encodeURIComponent(dec)+'/decline',{reason:'Declined in panel'});await loadFederation(false)}
 }catch(err){alert(err.message)}};
-async function tick(){if(ticking)return;ticking=true;try{const s=await api('/api/state');lastState=s;render(s);if(!configLoaded)await loadConfig();await loadRoles();if(!$('page-federation').hidden)await loadFederation(false)}catch(e){$('status').textContent=e.message;$('connection-status').textContent='Connection failed';$('connection-dot').classList.remove('online')}finally{ticking=false}}tick();setInterval(tick,2500);
+async function tick(){if(ticking)return;ticking=true;try{const s=await api('/api/state');lastState=s;render(s);if(!configLoaded)await loadConfig();await loadRoles();await loadRadar(false).catch(()=>{});if(!$('page-network').hidden&&currentNetTab==='federation')await loadFederation(false)}catch(e){$('status').textContent=e.message;$('connection-status').textContent='Connection failed';$('connection-dot').classList.remove('online')}finally{ticking=false}}tick();setInterval(tick,2500);
 
 // --- Phase 7: Built-in Agent Harness (Slide-in Chat Drawer + Left-Sidebar Config) ---
 let agentOpen=false,agentSessionId=null,agentPollTimer=null,agentProviders=[],agentConfig=null,agentTools=[],agentAuthTarget=null,agentDrawerMode='ask';
@@ -1031,4 +1128,131 @@ $('agent-stream').addEventListener('click',e=>{
   if(chip)sendAgentPrompt(chip.dataset.quickPrompt);
 });
 syncProviderFormForType();
+
+// --- Phase 8: Direct IP Peer Networking, Instance Radar & Firewall ---
+function _fmtRoles(r){if(!r)return 'peer';const out=[];if(r.broker)out.push('Broker');if(r.coordinator)out.push('Coordinator');if(r.worker)out.push('Worker');return out.length?out.join(' + '):'Peer'}
+function _fmtCaps(c){if(!c||!Object.keys(c).length)return '';const parts=[];if(c.backend)parts.push(c.backend.toUpperCase());if(c.device_name)parts.push(c.device_name);if(c.vram_gb)parts.push(c.vram_gb+' GB VRAM');return parts.join(' · ')}
+function _fmtAgo(ts){if(!ts)return '–';const s=Math.max(0,Math.round(Date.now()/1000-ts));if(s<60)return s+'s ago';if(s<3600)return Math.floor(s/60)+'m ago';return Math.floor(s/3600)+'h ago'}
+function _statusPill(st){const cls=st==='approved'?'pill-ok':(st==='pending'?'pill-warn':'pill-err');return '<span class="pill '+cls+'">'+esc(st)+'</span>'}
+
+function renderRadar(d){
+  if(!d)return;
+  const inst=d.instance||{},fw=d.firewall||{},cnt=d.counts||{};
+  const pCount=cnt.pending||0;
+  ['radar-pending-badge','radar-subtab-badge'].forEach(id=>{const b=$(id);if(b){b.textContent=String(pCount);b.hidden=(pCount===0)}});
+  if($('radar-identity-pill'))$('radar-identity-pill').textContent=(inst.name||'instance')+' · '+(inst.id||'');
+  if($('radar-fw-mode-pill'))$('radar-fw-mode-pill').textContent=fw.mode||'manual';
+  if($('radar-pending-count'))$('radar-pending-count').textContent=pCount+' pending';
+  if($('radar-approved-count'))$('radar-approved-count').textContent=(cnt.approved||0)+' approved';
+  if($('radar-banned-count'))$('radar-banned-count').textContent=String(cnt.rejected_or_banned||0);
+
+  if(!radarFwLoaded){
+    $('fw-mode').value=fw.mode||'manual';
+    $('fw-max-peers').value=fw.max_peers??32;
+    $('fw-max-workers').value=fw.max_workers??16;
+    $('fw-max-coordinators').value=fw.max_coordinators??8;
+    $('fw-max-brokers').value=fw.max_brokers??4;
+    $('fw-lan-discovery').checked=fw.lan_discovery!==false;
+    $('fw-lan-port').value=fw.lan_discovery_port??8709;
+    $('fw-allowlist').value=(fw.allowlist||[]).join('\n');
+    $('fw-denylist').value=(fw.denylist||[]).join('\n');
+    radarFwLoaded=true;
+  }
+
+  const pend=d.pending||[];
+  $('radar-pending-list').innerHTML=pend.length?pend.map(p=>{
+    const caps=_fmtCaps(p.capabilities);
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('pending')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' ('+esc(_fmtRoles(p.roles))+')'+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-act="approve" data-peer-id="'+esc(p.instance_id)+'">Approve</button><button type="button" class="subtle" data-radar-act="reject" data-peer-id="'+esc(p.instance_id)+'">Reject</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
+  }).join(''):'No pending knocks.';
+
+  const appr=d.approved||[];
+  $('radar-approved-list').innerHTML=appr.length?appr.map(p=>{
+    const caps=_fmtCaps(p.capabilities);
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('approved')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' · Last seen '+esc(_fmtAgo(p.last_seen))+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="subtle" data-radar-act="revoke" data-peer-id="'+esc(p.instance_id)+'">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
+  }).join(''):'No approved peers yet.';
+
+  const ban=d.rejected_or_banned||[];
+  $('radar-banned-list').innerHTML=ban.length?ban.map(p=>{
+    const unbanBtn=p.status==='banned'?'<button type="button" class="subtle" data-radar-act="unban" data-peer-id="'+esc(p.instance_id)+'">Unban</button>':'';
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill(p.status)+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions">'+unbanBtn+'</div></div>';
+  }).join(''):'None.';
+
+  const out=d.outbound||[];
+  $('radar-outbound-list').innerHTML=out.length?out.map(l=>{
+    const pollBtn=l.status==='pending'?'<button type="button" class="subtle" data-radar-poll="'+esc(l.key)+'">Poll</button>':'';
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(l.target_name||l.target_address)+'</b> <span class="small muted">'+esc(l.target_address)+'</span> '+_statusPill(l.status)+'</div><div class="small muted">Role: '+esc(l.resolved_role)+(l.last_error?' · '+esc(l.last_error):'')+'</div></div><div class="radar-actions">'+pollBtn+'</div></div>';
+  }).join(''):'No outbound peer connections yet.';
+
+  const disc=d.discovered||[];
+  $('radar-discovered-list').innerHTML=disc.length?disc.map(p=>{
+    const caps=_fmtCaps(p.capabilities);
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">'+esc(p.address)+'</span></div><div class="small muted">'+esc(_fmtRoles(p.roles))+(caps?' · '+esc(caps):'')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-quick-connect="'+esc(p.address)+'">Connect</button></div></div>';
+  }).join(''):'No LAN peers discovered yet.';
+}
+
+async function loadRadar(force){
+  if(force)radarFwLoaded=false;
+  const d=await api('/api/radar/state');
+  renderRadar(d);
+  return d;
+}
+
+$('radar-refresh-btn').onclick=()=>loadRadar(true).catch(err=>$('radar-connect-msg').textContent=err.message);
+
+$('radar-connect-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('radar-connect-msg').textContent='Connecting …';
+  try{
+    const res=await api('/api/radar/connect',{address:$('radar-target').value.trim(),role:$('radar-target-role').value});
+    const st=res.link?res.link.status:'done';
+    $('radar-connect-msg').textContent=st==='approved'?'Connected & approved!':(st==='pending'?'Knock sent — awaiting approval on remote instance':'Status: '+st);
+    if(res.state)renderRadar(res.state);
+  }catch(err){$('radar-connect-msg').textContent=err.message}
+};
+
+$('radar-fw-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('radar-fw-msg').textContent='Saving …';
+  try{
+    const linesOf=id=>$(id).value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const d=await api('/api/radar/firewall',{
+      mode:$('fw-mode').value,
+      max_peers:Number($('fw-max-peers').value),
+      max_workers:Number($('fw-max-workers').value),
+      max_coordinators:Number($('fw-max-coordinators').value),
+      max_brokers:Number($('fw-max-brokers').value),
+      lan_discovery:$('fw-lan-discovery').checked,
+      lan_discovery_port:Number($('fw-lan-port').value),
+      allowlist:linesOf('fw-allowlist'),
+      denylist:linesOf('fw-denylist'),
+    });
+    radarFwLoaded=false;
+    renderRadar(d);
+    $('radar-fw-msg').textContent='Firewall policy saved';
+  }catch(err){$('radar-fw-msg').textContent=err.message}
+};
+
+$('net-panel-radar').addEventListener('click',async e=>{
+  const actBtn=e.target.closest('[data-radar-act]');
+  if(actBtn){
+    try{
+      const res=await api('/api/radar/peers/'+encodeURIComponent(actBtn.dataset.peerId)+'/'+actBtn.dataset.radarAct,{});
+      if(res.state)renderRadar(res.state);
+    }catch(err){alert(err.message)}
+    return;
+  }
+  const pollBtn=e.target.closest('[data-radar-poll]');
+  if(pollBtn){
+    try{
+      const res=await api('/api/radar/outbound/'+encodeURIComponent(pollBtn.dataset.radarPoll)+'/poll',{});
+      if(res.state)renderRadar(res.state);
+    }catch(err){alert(err.message)}
+    return;
+  }
+  const qcBtn=e.target.closest('[data-radar-quick-connect]');
+  if(qcBtn){
+    $('radar-target').value=qcBtn.dataset.radarQuickConnect;
+    $('radar-connect-form').requestSubmit();
+  }
+});
 </script></body></html>

@@ -21,6 +21,36 @@ PRESETS_DIR = STATE / 'presets'
 TOKEN_FILE = STATE / 'token'
 BROKER_TOKEN_FILE = STATE / 'broker_token'
 AGENT_AUTH_FILE = STATE / 'agent_auth.json'
+PEERS_FILE = STATE / 'peers.json'
+
+FIREWALL_MODES = ('manual', 'auto_lan', 'auto_all', 'closed')
+_INSTANCE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$')
+
+
+def generate_instance_id():
+    return f'tns-{secrets.token_hex(6)}'
+
+
+def default_instance():
+    host = socket.gethostname() or 'tensornets'
+    return {
+        'id': generate_instance_id(),
+        'name': host[:64],
+    }
+
+
+def default_firewall():
+    return {
+        'mode': 'manual',
+        'max_peers': 32,
+        'max_workers': 16,
+        'max_coordinators': 8,
+        'max_brokers': 4,
+        'lan_discovery': True,
+        'lan_discovery_port': 8709,
+        'allowlist': [],
+        'denylist': [],
+    }
 
 PROVIDER_TYPES = ('openai_compatible', 'anthropic', 'chatgpt_oauth', 'claude_oauth')
 PROVIDER_AUTH_MODES = ('none', 'api_key_env', 'oauth', 'stored_token')
@@ -644,6 +674,8 @@ def defaults():
             'merge_device': 'auto',
         },
         'training': default_training(),
+        'instance': default_instance(),
+        'firewall': default_firewall(),
         'providers': [],
         'agent': default_agent(),
         'workers': {},
@@ -715,6 +747,8 @@ def load():
     cfg['schema_version'] = SCHEMA_VERSION
     cfg['training'] = validate_training(cfg.get('training', {}))
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
+    cfg['instance'] = validate_instance(raw.get('instance'), base=cfg.get('instance'))
+    cfg['firewall'] = validate_firewall(cfg.get('firewall', {}))
     cfg['providers'] = validate_providers(cfg.get('providers', []))
     cfg['agent'] = validate_agent(cfg.get('agent', {}))
     return cfg
@@ -733,6 +767,8 @@ def save(cfg):
     out['schema_version'] = SCHEMA_VERSION
     out['training'] = validate_training(out.get('training', {}))
     out['broker'] = validate_broker(out.get('broker', {}))
+    out['instance'] = validate_instance(cfg.get('instance'), base=out.get('instance'))
+    out['firewall'] = validate_firewall(out.get('firewall', {}))
     out['providers'] = validate_providers(out.get('providers', []))
     out['agent'] = validate_agent(out.get('agent', {}))
     write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
@@ -792,6 +828,144 @@ def _validate_broker_urls(urls, active_index):
     if active_index is not None and (type(active_index) is not int or not 0 <= active_index < len(clean)):
         raise ValueError('Invalid active broker index.')
     return clean, active_index
+
+
+def validate_instance(raw, base=None):
+    """Validate and normalize the persistent instance identity section."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError('instance configuration must be an object.')
+    merged = {}
+    if isinstance(base, dict):
+        merged.update(base)
+    merged.update(raw)
+
+    raw_id = merged.get('id', '')
+    if raw_id is None:
+        raw_id = ''
+    if not isinstance(raw_id, str):
+        raise ValueError('instance.id must be a string.')
+    inst_id = raw_id.strip()
+    if not inst_id:
+        inst_id = generate_instance_id()
+    elif not _INSTANCE_ID_RE.fullmatch(inst_id):
+        raise ValueError('instance.id must be 3..64 ASCII characters [A-Za-z0-9._-] starting with alphanumeric.')
+
+    raw_name = merged.get('name', '')
+    if raw_name is None:
+        raw_name = ''
+    if not isinstance(raw_name, str):
+        raise ValueError('instance.name must be a string.')
+    inst_name = raw_name.strip() or (socket.gethostname() or 'tensornets')[:64]
+    if len(inst_name) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in inst_name):
+        raise ValueError('instance.name must be 1..64 printable characters.')
+
+    return {
+        'id': inst_id,
+        'name': inst_name,
+    }
+
+
+def _validate_firewall_rules(entries, field_name):
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise ValueError(f'{field_name} must be a list of IP addresses, CIDRs, or instance IDs.')
+    if len(entries) > 256:
+        raise ValueError(f'{field_name} may contain at most 256 entries.')
+    clean = []
+    seen = set()
+    for item in entries:
+        if not isinstance(item, str):
+            raise ValueError(f'{field_name} entries must be strings.')
+        val = item.strip()
+        if not val:
+            continue
+        if len(val) > 64 or any(c.isspace() for c in val):
+            raise ValueError(f'Invalid {field_name} entry: {val!r}')
+        valid = False
+        try:
+            ipaddress.ip_network(val, strict=False)
+            valid = True
+        except ValueError:
+            if _INSTANCE_ID_RE.fullmatch(val):
+                valid = True
+        if not valid:
+            raise ValueError(
+                f'Invalid {field_name} entry {val!r}: expected an IP address, CIDR (e.g. 192.168.1.0/24), or instance ID.'
+            )
+        if val not in seen:
+            seen.add(val)
+            clean.append(val)
+    return clean
+
+
+def validate_firewall(raw, base=None):
+    """Validate and normalize the instance firewall and LAN radar configuration."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError('firewall configuration must be an object.')
+    merged = dict(default_firewall())
+    if isinstance(base, dict):
+        merged.update(base)
+    merged.update(raw)
+
+    mode = str(merged.get('mode', 'manual')).strip().lower()
+    if mode not in FIREWALL_MODES:
+        raise ValueError(f"firewall.mode must be one of: {', '.join(FIREWALL_MODES)}.")
+
+    def _quota(key, default_val):
+        val = merged.get(key, default_val)
+        if type(val) is not int or not 0 <= val <= 10000:
+            raise ValueError(f'firewall.{key} must be an integer between 0 and 10000.')
+        return val
+
+    max_peers = _quota('max_peers', 32)
+    max_workers = _quota('max_workers', 16)
+    max_coordinators = _quota('max_coordinators', 8)
+    max_brokers = _quota('max_brokers', 4)
+
+    lan_discovery = merged.get('lan_discovery', True)
+    if type(lan_discovery) is not bool:
+        raise ValueError('firewall.lan_discovery must be a boolean.')
+
+    lan_port = merged.get('lan_discovery_port', 8709)
+    if type(lan_port) is not int or not 1024 <= lan_port <= 65535:
+        raise ValueError('firewall.lan_discovery_port must be an integer between 1024 and 65535.')
+
+    allowlist = _validate_firewall_rules(merged.get('allowlist', []), 'firewall.allowlist')
+    denylist = _validate_firewall_rules(merged.get('denylist', []), 'firewall.denylist')
+
+    return {
+        'mode': mode,
+        'max_peers': max_peers,
+        'max_workers': max_workers,
+        'max_coordinators': max_coordinators,
+        'max_brokers': max_brokers,
+        'lan_discovery': lan_discovery,
+        'lan_discovery_port': lan_port,
+        'allowlist': allowlist,
+        'denylist': denylist,
+    }
+
+
+def ensure_instance_identity(cfg=None):
+    """Ensure config.json persists a stable instance.id and return the validated instance dict."""
+    if cfg is None:
+        cfg = load()
+    inst = validate_instance(cfg.get('instance'))
+    cfg['instance'] = inst
+    if CONFIG.exists():
+        try:
+            raw = json.loads(CONFIG.read_text(encoding='utf-8'))
+            if isinstance(raw, dict) and (raw.get('instance') or {}).get('id') == inst['id']:
+                return inst
+        except (OSError, ValueError):
+            pass
+    save(cfg)
+    return inst
 
 
 def validate_broker(raw, base=None):

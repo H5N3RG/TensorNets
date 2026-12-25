@@ -14,6 +14,7 @@ Uses the same config.py load/save/validate functions as the control panel and AP
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -321,6 +322,159 @@ def cmd_agent_chat(args):
         ) from ex
 
 
+def _radar_base_and_token(args):
+    cfg = config.load()
+    port = cfg.get("network", {}).get("port", 8700)
+    base_url = (getattr(args, "url", "") or f"http://127.0.0.1:{port}").rstrip("/")
+    tok = getattr(args, "token", "") or os.environ.get("TN_TOKEN") or config.token()
+    return cfg, base_url, tok
+
+
+def cmd_radar_status(args):
+    import radar
+    cfg, base_url, tok = _radar_base_and_token(args)
+    state = None
+    try:
+        state = _cli_coord_request(base_url, tok, "GET", "/api/radar/state")
+    except Exception:
+        mgr = radar.RadarManager(get_config=lambda: cfg)
+        state = mgr.public_state(discovered=[])
+    if args.json:
+        print(json.dumps(state, indent=2, ensure_ascii=False))
+        return 0
+    inst = state.get("instance") or {}
+    fw = state.get("firewall") or {}
+    cnt = state.get("counts") or {}
+    print(f"Instance : {inst.get('name', '?')} ({inst.get('id', '?')})")
+    print(
+        f"Firewall : mode={fw.get('mode')}  max_peers={fw.get('max_peers')}  "
+        f"workers={fw.get('max_workers')}  coordinators={fw.get('max_coordinators')}  "
+        f"brokers={fw.get('max_brokers')}  lan_discovery={'on' if fw.get('lan_discovery') else 'off'}"
+    )
+    print(
+        f"Peers    : {cnt.get('approved', 0)} approved, {cnt.get('pending', 0)} pending, "
+        f"{cnt.get('rejected_or_banned', 0)} rejected/banned, "
+        f"{cnt.get('outbound', 0)} outbound, {cnt.get('discovered', 0)} LAN discovered"
+    )
+    if state.get("pending"):
+        print("Pending knocks:")
+        for p in state["pending"]:
+            print(f"  - {p['instance_id']}  {p['name']}  ({p['remote_ip']})  role={p['requested_role']}")
+    if state.get("approved"):
+        print("Approved peers:")
+        for p in state["approved"]:
+            print(f"  - {p['instance_id']}  {p['name']}  ({p['remote_ip']})  role={p['requested_role']}")
+    if state.get("outbound"):
+        print("Outbound connections:")
+        for l in state["outbound"]:
+            print(f"  - {l['target_address']}  [{l['status']}]  role={l['resolved_role']}  name={l.get('target_name') or '-'}")
+    return 0
+
+
+def cmd_radar_connect(args):
+    import radar
+    cfg, base_url, tok = _radar_base_and_token(args)
+    payload = {"address": args.address, "role": args.role}
+    try:
+        res = _cli_coord_request(base_url, tok, "POST", "/api/radar/connect", payload)
+        link = res.get("link", res)
+    except Exception:
+        mgr = radar.RadarManager(get_config=lambda: cfg)
+        adv = cfg.get("network", {}).get("advertise_host") or config.lan_ip()
+        port = cfg.get("network", {}).get("port", 8700)
+        link = mgr.connect_to_peer(
+            args.address,
+            target_role=args.role,
+            local_address=f"http://{adv}:{port}",
+            local_roles=cfg.get("roles"),
+            start_background_poll=False,
+        )
+    if args.json:
+        print(json.dumps(link, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Connected to {link['target_address']}: status={link['status']} role={link.get('resolved_role', '-')}")
+    if link.get("status") == "pending":
+        print("Awaiting manual approval on the remote instance.")
+    return 0
+
+
+def cmd_radar_peer_action(args):
+    import radar
+    cfg, base_url, tok = _radar_base_and_token(args)
+    action = args.action
+    peer_id = args.instance_id
+    try:
+        res = _cli_coord_request(base_url, tok, "POST", f"/api/radar/peers/{peer_id}/{action}", {})
+        peer = res.get("peer", res)
+    except Exception:
+        mgr = radar.RadarManager(get_config=lambda: cfg)
+        peer = getattr(mgr, f"{action}_peer")(peer_id)
+    if args.json:
+        print(json.dumps(peer, indent=2, ensure_ascii=False))
+        return 0
+    print(f"{action.capitalize()}d peer {peer['instance_id']} ({peer['name']}): status={peer['status']}")
+    return 0
+
+
+def cmd_firewall_show(args):
+    cfg = config.load()
+    fw = cfg.get("firewall") or config.default_firewall()
+    inst = cfg.get("instance") or config.default_instance()
+    if args.json:
+        print(json.dumps({"instance": inst, "firewall": fw}, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Instance           : {inst['name']} ({inst['id']})")
+    print(f"Mode               : {fw['mode']}")
+    print(f"Max peers          : {fw['max_peers']}")
+    print(f"Max workers        : {fw['max_workers']}")
+    print(f"Max coordinators   : {fw['max_coordinators']}")
+    print(f"Max brokers        : {fw['max_brokers']}")
+    print(f"LAN discovery      : {'on' if fw['lan_discovery'] else 'off'} (UDP port {fw['lan_discovery_port']})")
+    print(f"Allowlist          : {', '.join(fw['allowlist']) or '(empty)'}")
+    print(f"Denylist           : {', '.join(fw['denylist']) or '(empty)'}")
+    return 0
+
+
+def cmd_firewall_set(args):
+    cfg = config.load()
+    fw = dict(cfg.get("firewall") or config.default_firewall())
+    if args.mode is not None:
+        fw["mode"] = args.mode
+    if args.max_peers is not None:
+        fw["max_peers"] = args.max_peers
+    if args.max_workers is not None:
+        fw["max_workers"] = args.max_workers
+    if args.max_coordinators is not None:
+        fw["max_coordinators"] = args.max_coordinators
+    if args.max_brokers is not None:
+        fw["max_brokers"] = args.max_brokers
+    if args.lan_discovery is not None:
+        fw["lan_discovery"] = (args.lan_discovery == "on")
+    if args.lan_discovery_port is not None:
+        fw["lan_discovery_port"] = args.lan_discovery_port
+    allow = list(fw.get("allowlist") or [])
+    deny = list(fw.get("denylist") or [])
+    for item in (args.allow_add or []):
+        if item not in allow:
+            allow.append(item)
+    for item in (args.allow_remove or []):
+        allow = [x for x in allow if x != item]
+    for item in (args.deny_add or []):
+        if item not in deny:
+            deny.append(item)
+    for item in (args.deny_remove or []):
+        deny = [x for x in deny if x != item]
+    fw["allowlist"] = allow
+    fw["denylist"] = deny
+    cfg["firewall"] = config.validate_firewall(fw)
+    config.save(cfg)
+    if args.json:
+        print(json.dumps(cfg["firewall"], indent=2, ensure_ascii=False))
+        return 0
+    print(f"Saved firewall: mode={cfg['firewall']['mode']}, max_peers={cfg['firewall']['max_peers']}, lan_discovery={'on' if cfg['firewall']['lan_discovery'] else 'off'}")
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="cli.py", description="Inspect and change TensorNets configuration.")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -395,6 +549,53 @@ def build_parser():
     ag_chat.add_argument("--token", default="", help="Coordinator X-Token (defaults to TN_TOKEN or .tensornets/token)")
     ag_chat.add_argument("--json", action="store_true", help="Print full session snapshot as JSON")
     ag_chat.set_defaults(func=cmd_agent_chat)
+    rd = sub.add_parser("radar", help="Instance Radar: direct-IP peer pairing and approvals")
+    rsub = rd.add_subparsers(dest="action", required=True)
+
+    rd_status = rsub.add_parser("status", help="Show instance identity, firewall summary, and peers")
+    rd_status.add_argument("--url", default="", help="Local server URL (optional)")
+    rd_status.add_argument("--token", default="", help="Local X-Token (optional)")
+    rd_status.add_argument("--json", action="store_true", help="Print status as JSON")
+    rd_status.set_defaults(func=cmd_radar_status)
+
+    rd_conn = rsub.add_parser("connect", help="Connect to a remote Broker or Coordinator by IP:port")
+    rd_conn.add_argument("address", help="Target IP:port or URL (e.g. 192.168.1.50:8700)")
+    rd_conn.add_argument("--role", choices=("auto", "broker", "coordinator"), default="auto", help="Target role (default: auto)")
+    rd_conn.add_argument("--url", default="", help="Local server URL (optional)")
+    rd_conn.add_argument("--token", default="", help="Local X-Token (optional)")
+    rd_conn.add_argument("--json", action="store_true", help="Print result as JSON")
+    rd_conn.set_defaults(func=cmd_radar_connect)
+
+    for act in ("approve", "reject", "revoke", "ban", "unban"):
+        p_act = rsub.add_parser(act, help=f"{act.capitalize()} a peer by instance_id")
+        p_act.add_argument("instance_id", help="Remote peer instance_id")
+        p_act.add_argument("--url", default="", help="Local server URL (optional)")
+        p_act.add_argument("--token", default="", help="Local X-Token (optional)")
+        p_act.add_argument("--json", action="store_true", help="Print result as JSON")
+        p_act.set_defaults(func=cmd_radar_peer_action)
+
+    fw = sub.add_parser("firewall", help="Show or configure the instance Firewall policy")
+    fsub = fw.add_subparsers(dest="action", required=True)
+
+    fw_show = fsub.add_parser("show", help="Show current firewall configuration")
+    fw_show.add_argument("--json", action="store_true", help="Print as JSON")
+    fw_show.set_defaults(func=cmd_firewall_show)
+
+    fw_set = fsub.add_parser("set", help="Update firewall policy settings")
+    fw_set.add_argument("--mode", choices=list(config.FIREWALL_MODES), default=None, help="Admission mode")
+    fw_set.add_argument("--max-peers", type=int, default=None, help="Maximum total approved peers (0..10000)")
+    fw_set.add_argument("--max-workers", type=int, default=None, help="Maximum approved worker peers")
+    fw_set.add_argument("--max-coordinators", type=int, default=None, help="Maximum approved coordinator peers")
+    fw_set.add_argument("--max-brokers", type=int, default=None, help="Maximum approved broker peers")
+    fw_set.add_argument("--lan-discovery", choices=("on", "off"), default=None, help="Enable or disable LAN UDP radar")
+    fw_set.add_argument("--lan-discovery-port", type=int, default=None, help="LAN UDP radar port (1024..65535)")
+    fw_set.add_argument("--allow-add", action="append", default=None, help="Add IP/CIDR/instance_id to allowlist")
+    fw_set.add_argument("--allow-remove", action="append", default=None, help="Remove entry from allowlist")
+    fw_set.add_argument("--deny-add", action="append", default=None, help="Add IP/CIDR/instance_id to denylist")
+    fw_set.add_argument("--deny-remove", action="append", default=None, help="Remove entry from denylist")
+    fw_set.add_argument("--json", action="store_true", help="Print saved firewall config as JSON")
+    fw_set.set_defaults(func=cmd_firewall_set)
+
     return ap
 
 
