@@ -192,8 +192,8 @@ class Phase7AgentTests(unittest.TestCase):
         self.assertEqual(p["headers"], {})
 
         # Enhanced providers: chatgpt_oauth & claude_oauth default base URLs
-        cfg = config.add_provider(cfg, {"name": "chatgpt", "type": "chatgpt_oauth", "model": "gpt-4o"})
-        cfg = config.add_provider(cfg, {"name": "claude", "type": "claude_oauth", "model": "claude-sonnet-4-20250514"})
+        cfg = config.add_provider(cfg, {"name": "chatgpt", "type": "chatgpt_oauth", "model": "gpt-6.2-sol"})
+        cfg = config.add_provider(cfg, {"name": "claude", "type": "claude_oauth", "model": "claude-sonnet-5-6"})
         config.save(cfg)
         reloaded = config.load()
         self.assertEqual(len(reloaded["providers"]), 3)
@@ -528,6 +528,316 @@ class Phase7AgentTests(unittest.TestCase):
         r_del = self.client.delete("/api/agent/providers/mock-node", headers=self.headers)
         self.assertEqual(r_del.status_code, 200)
         self.assertEqual(r_del.get_json()["providers"], [])
+
+
+
+def _b64url(data: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _fake_jwt(account_id: str, exp=None) -> str:
+    header = _b64url(json.dumps({"alg": "none", "typ": "JWT"}).encode())
+    payload = {"https://api.openai.com/auth": {"chatgpt_account_id": account_id}}
+    if exp is not None:
+        payload["exp"] = exp
+    body = _b64url(json.dumps(payload).encode())
+    return f"{header}.{body}.sig"
+
+
+class _CodexState:
+    def __init__(self):
+        self.responses = []
+        self.models_calls = []
+        self.refresh_calls = []
+        self.script = []
+
+
+def _start_codex_mock(state: _CodexState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code, payload, content_type="application/json"):
+            raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path.endswith("/models"):
+                state.models_calls.append({"path": self.path, "headers": dict(self.headers)})
+                self._send(200, {"models": [{"slug": "gpt-6.2-sol"}, {"slug": "gpt-6.3-astra"}, {"slug": "gpt-6.1-terra"}]})
+                return
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            if self.path == "/oauth/token":
+                state.refresh_calls.append(raw)
+                self._send(200, {
+                    "access_token": _fake_jwt("acct_refreshed_42", exp=time.time() + 3600),
+                    "refresh_token": "refresh_rotated",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                })
+                return
+            body = json.loads(raw) if raw.strip() else {}
+            if self.path.endswith("/responses"):
+                state.responses.append({"headers": dict(self.headers), "body": body})
+                if body.get("store") is not False:
+                    self._send(400, {"error": {"message": "Store must be set to false"}})
+                    return
+                if state.script:
+                    events = state.script.pop(0)
+                else:
+                    events = [
+                        {"type": "response.output_text.delta", "delta": "Codex OK"},
+                        {"type": "response.completed", "response": {"model": body.get("model"), "usage": {"input_tokens": 3, "output_tokens": 2}}},
+                    ]
+                chunks = []
+                for evt in events:
+                    chunks.append("event: " + evt["type"] + "\n")
+                    chunks.append("data: " + json.dumps(evt) + "\n\n")
+                self._send(200, "".join(chunks).encode("utf-8"), "text/event-stream")
+                return
+            self._send(404, {"error": "unknown"})
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+class Phase7ChatGPTCodexTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp.name) / ".tensornets"
+        self.state_dir.mkdir(mode=0o700, parents=True)
+        self._orig = {
+            "STATE": config.STATE,
+            "CONFIG": config.CONFIG,
+            "CONFIG_V1_BAK": config.CONFIG_V1_BAK,
+            "PRESETS_DIR": config.PRESETS_DIR,
+            "TOKEN_FILE": config.TOKEN_FILE,
+            "BROKER_TOKEN_FILE": config.BROKER_TOKEN_FILE,
+            "AGENT_AUTH_FILE": config.AGENT_AUTH_FILE,
+        }
+        config.STATE = self.state_dir
+        config.CONFIG = self.state_dir / "config.json"
+        config.CONFIG_V1_BAK = self.state_dir / "config.json.v1.bak"
+        config.PRESETS_DIR = self.state_dir / "presets"
+        config.TOKEN_FILE = self.state_dir / "token"
+        config.BROKER_TOKEN_FILE = self.state_dir / "broker_token"
+        config.AGENT_AUTH_FILE = self.state_dir / "agent_auth.json"
+        self._orig_settings = {k: v for k, v in server.settings.items()}
+        fresh = config.defaults()
+        config.save(fresh)
+        with server.lock:
+            server.settings.clear()
+            server.settings.update(fresh)
+        self.codex = _CodexState()
+        self.codex_srv, self.codex_url = _start_codex_mock(self.codex)
+        self.client = server.app.test_client()
+        self.headers = {"X-Token": server.TOKEN}
+
+    def tearDown(self):
+        agent_auth.stop_callback_listener()
+        self.codex_srv.shutdown()
+        self.codex_srv.server_close()
+        with server.lock:
+            server.settings.clear()
+            server.settings.update(self._orig_settings)
+        for k, v in self._orig.items():
+            setattr(config, k, v)
+        self.tmp.cleanup()
+
+    def _save_chatgpt(self, name="chatgpt", base_url=None, model="gpt-6.2-sol"):
+        payload = {"name": name, "type": "chatgpt_oauth", "model": model}
+        if base_url is not None:
+            payload["base_url"] = base_url
+        r = self.client.post("/api/agent/providers", headers=self.headers, json=payload)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        return r.get_json()["provider"]
+
+    def test_chatgpt_default_base_url_is_codex_backend(self):
+        prov = self._save_chatgpt()
+        self.assertEqual(prov["base_url"], "https://chatgpt.com/backend-api/codex")
+        legacy = config.validate_providers([{
+            "name": "legacy-chatgpt",
+            "type": "chatgpt_oauth",
+            "base_url": "https://api.openai.com/v1",
+            "model": "gpt-6.2-sol",
+        }])[0]
+        self.assertEqual(legacy["base_url"], "https://chatgpt.com/backend-api/codex")
+        custom = config.validate_providers([{
+            "name": "proxy-chatgpt",
+            "type": "chatgpt_oauth",
+            "base_url": "http://127.0.0.1:9999/codex",
+            "model": "gpt-6.2-sol",
+        }])[0]
+        self.assertEqual(custom["base_url"], "http://127.0.0.1:9999/codex")
+        root = Path(__file__).resolve().parents[1]
+        for fname in ("ui.html", "config.py"):
+            self.assertNotIn("gpt-4o", (root / fname).read_text(encoding="utf-8"))
+
+    def test_chatgpt_codex_responses_tool_loop(self):
+        self._save_chatgpt(base_url=self.codex_url + "/backend-api/codex")
+        token = _fake_jwt("acct_jwt_123")
+        agent_auth.set_token("chatgpt", token, auth_type="oauth", refresh_token="rt", provider_type="chatgpt_oauth")
+        stored = json.loads(config.AGENT_AUTH_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(stored["chatgpt"]["account_id"], "acct_jwt_123")
+
+        self.codex.script = [
+            [
+                {
+                    "type": "response.output_item.done",
+                    "item": {
+                        "type": "function_call",
+                        "call_id": "call_status_1",
+                        "name": "get_status",
+                        "arguments": "{}",
+                    },
+                },
+                {"type": "response.completed", "response": {"model": "gpt-6.2-sol", "output": []}},
+            ],
+            [
+                {"type": "response.output_text.delta", "delta": "All "},
+                {"type": "response.output_text.delta", "delta": "workers idle."},
+                {"type": "response.completed", "response": {"model": "gpt-6.2-sol", "usage": {"output_tokens": 4}}},
+            ],
+        ]
+        sid = self.client.post("/api/agent/sessions", headers=self.headers, json={
+            "provider": "chatgpt",
+            "autonomy_mode": "auto",
+        }).get_json()["session"]["id"]
+        r = self.client.post(f"/api/agent/sessions/{sid}/message", headers=self.headers, json={"content": "How is training?"})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        sess = _wait_session_not_running(self.client, self.headers, sid)
+        self.assertEqual(sess["status"], "idle", sess)
+        self.assertEqual(len(self.codex.responses), 2)
+        first = self.codex.responses[0]
+        hdrs = {k.lower(): v for k, v in first["headers"].items()}
+        self.assertEqual(hdrs.get("authorization"), f"Bearer {token}")
+        self.assertEqual(hdrs.get("chatgpt-account-id"), "acct_jwt_123")
+        self.assertEqual(hdrs.get("originator"), "codex_cli_rs")
+        self.assertIs(first["body"]["store"], False)
+        self.assertIs(first["body"]["stream"], True)
+        self.assertEqual(first["body"]["model"], "gpt-6.2-sol")
+        self.assertTrue(any(t.get("type") == "function" and t.get("name") == "get_status" for t in first["body"].get("tools", [])))
+        second_input = self.codex.responses[1]["body"]["input"]
+        self.assertTrue(any(i.get("type") == "function_call" and i.get("call_id") == "call_status_1" for i in second_input))
+        self.assertTrue(any(i.get("type") == "function_call_output" and i.get("call_id") == "call_status_1" for i in second_input))
+        self.assertIn("workers idle", sess["messages"][-1]["content"])
+
+    def test_codex_models_discovery(self):
+        self._save_chatgpt(base_url=self.codex_url + "/backend-api/codex")
+        agent_auth.set_token("chatgpt", _fake_jwt("acct_models"), auth_type="oauth", provider_type="chatgpt_oauth")
+        r = self.client.get("/api/agent/providers/chatgpt/models", headers=self.headers)
+        self.assertEqual(r.status_code, 200)
+        data = r.get_json()
+        self.assertTrue(data["ok"], data)
+        self.assertIn("gpt-6.2-sol", data["models"])
+        self.assertIn("gpt-6.3-astra", data["models"])
+        self.assertIn("client_version=0.101.0", self.codex.models_calls[0]["path"])
+        hdrs = {k.lower(): v for k, v in self.codex.models_calls[0]["headers"].items()}
+        self.assertEqual(hdrs.get("originator"), "codex_cli_rs")
+        self.assertEqual(hdrs.get("chatgpt-account-id"), "acct_models")
+
+    def test_oauth_refresh_when_expired(self):
+        self._save_chatgpt(base_url=self.codex_url + "/backend-api/codex")
+        agent_auth.set_token(
+            "chatgpt",
+            _fake_jwt("acct_old"),
+            auth_type="oauth",
+            refresh_token="refresh_original",
+            expires_at=time.time() - 5,
+            provider_type="chatgpt_oauth",
+        )
+        with mock.patch.dict(os.environ, {"TENSORNETS_OPENAI_OAUTH_TOKEN_URL": self.codex_url + "/oauth/token"}):
+            secret, auth_type = agent_auth.resolve_credentials({
+                "name": "chatgpt",
+                "type": "chatgpt_oauth",
+                "auth_mode": "oauth",
+            })
+        self.assertEqual(auth_type, "oauth")
+        self.assertEqual(agent_auth.extract_chatgpt_account_id(secret), "acct_refreshed_42")
+        self.assertTrue(self.codex.refresh_calls)
+        self.assertIn("grant_type=refresh_token", self.codex.refresh_calls[0])
+        stored = json.loads(config.AGENT_AUTH_FILE.read_text(encoding="utf-8"))["chatgpt"]
+        self.assertEqual(stored["refresh_token"], "refresh_rotated")
+        self.assertEqual(stored["account_id"], "acct_refreshed_42")
+        status = agent_auth.public_status("chatgpt")
+        self.assertTrue(status["authenticated"])
+        self.assertTrue(status["has_refresh_token"])
+        self.assertTrue(status["account_id_present"])
+        self.assertNotIn(secret, json.dumps(status))
+
+    def test_loopback_callback_completes_sign_in(self):
+        self._save_chatgpt()
+        # Pick an ephemeral port for the temporary callback listener.
+        import socket
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        env = {
+            "TENSORNETS_OPENAI_OAUTH_CALLBACK_PORT": str(port),
+            "TENSORNETS_OPENAI_OAUTH_REDIRECT_URI": f"http://localhost:{port}/auth/callback",
+            "TENSORNETS_OPENAI_OAUTH_TOKEN_URL": self.codex_url + "/oauth/token",
+        }
+        with mock.patch.dict(os.environ, env):
+            r = self.client.post("/api/agent/auth/chatgpt/start", headers=self.headers, json={})
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            start = r.get_json()
+            self.assertTrue(start["callback_listening"], start)
+            self.assertIn("id_token_add_organizations=true", start["auth_url"])
+            self.assertIn("codex_cli_simplified_flow=true", start["auth_url"])
+            self.assertIn("originator=codex_cli_rs", start["auth_url"])
+            self.assertIn(f"redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback", start["auth_url"])
+            import urllib.request
+            cb = f"http://127.0.0.1:{port}/auth/callback?code=loop_code&state={start['state']}"
+            with urllib.request.urlopen(cb, timeout=5) as resp:
+                page = resp.read().decode("utf-8")
+            self.assertIn("Signed in to TensorNets", page)
+            deadline = time.time() + 3
+            status = {}
+            while time.time() < deadline:
+                status = self.client.get("/api/agent/auth/chatgpt/status", headers=self.headers).get_json()["auth"]
+                if status.get("authenticated"):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(status.get("authenticated"), status)
+            self.assertTrue(status.get("callback_completed"), status)
+            self.assertFalse(status.get("callback_listening"))
+            blob = json.dumps(status)
+            self.assertNotIn("oauth_secret_access_tok", blob)
+
+    def test_import_codex_auth_endpoint(self):
+        self._save_chatgpt()
+        codex_file = Path(self.tmp.name) / "codex-auth.json"
+        token = _fake_jwt("acct_from_file")
+        codex_file.write_text(json.dumps({
+            "tokens": {
+                "access_token": token,
+                "refresh_token": "codex_refresh",
+                "account_id": "acct_from_file",
+            }
+        }), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"TENSORNETS_CODEX_AUTH_FILE": str(codex_file)}):
+            r = self.client.post("/api/agent/auth/chatgpt/import-codex", headers=self.headers, json={})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        auth = r.get_json()["auth"]
+        self.assertTrue(auth["authenticated"])
+        self.assertTrue(auth["account_id_present"])
+        self.assertTrue(auth["has_refresh_token"])
+        self.assertNotIn(token, json.dumps(auth))
+        stored = json.loads(config.AGENT_AUTH_FILE.read_text(encoding="utf-8"))["chatgpt"]
+        self.assertEqual(stored["account_id"], "acct_from_file")
+        self.assertEqual(stat.S_IMODE(config.AGENT_AUTH_FILE.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":

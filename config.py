@@ -1376,9 +1376,13 @@ _FORBIDDEN_HEADER_NAMES = frozenset({
 })
 _DEFAULT_PROVIDER_BASE_URLS = {
     'anthropic': 'https://api.anthropic.com',
-    'chatgpt_oauth': 'https://api.openai.com/v1',
+    'chatgpt_oauth': 'https://chatgpt.com/backend-api/codex',
     'claude_oauth': 'https://api.anthropic.com',
 }
+_LEGACY_CHATGPT_OAUTH_BASE_URLS = frozenset({
+    'https://api.openai.com/v1',
+    'https://api.openai.com',
+})
 
 
 def validate_providers(raw):
@@ -1423,6 +1427,10 @@ def validate_providers(raw):
         base_url = str(entry.get('base_url', '') or '').strip().rstrip('/')
         if not base_url and ptype in _DEFAULT_PROVIDER_BASE_URLS:
             base_url = _DEFAULT_PROVIDER_BASE_URLS[ptype]
+        # Migrate the legacy Phase 7 default: ChatGPT Sign-In tokens only work against the
+        # ChatGPT Codex Responses backend, never against the public OpenAI API endpoint.
+        if ptype == 'chatgpt_oauth' and base_url in _LEGACY_CHATGPT_OAUTH_BASE_URLS:
+            base_url = _DEFAULT_PROVIDER_BASE_URLS['chatgpt_oauth']
         if not base_url:
             raise ValueError(f"providers[{i}].base_url is required.")
         p = urlsplit(base_url)

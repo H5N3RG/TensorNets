@@ -99,6 +99,21 @@ def _build_auth_headers(provider: dict, secret: str, auth_type: str) -> dict:
     return headers
 
 
+def list_provider_models(provider: dict, timeout_s: float = 12.0) -> dict:
+    """List models exposed by a provider (Codex catalog, OpenAI /models, or Anthropic /v1/models)."""
+    res = test_provider(provider, timeout_s=timeout_s)
+    models = list(res.get("models") or res.get("available_models") or [])[:50]
+    return {
+        "ok": bool(res.get("ok")),
+        "provider": res.get("provider"),
+        "type": res.get("type"),
+        "models": models,
+        "configured_model": res.get("configured_model"),
+        "status_code": res.get("status_code"),
+        "error": res.get("error"),
+    }
+
+
 def test_provider(provider: dict, timeout_s: float = 12.0) -> dict:
     """Test connectivity, auth, and model listing for a configured provider."""
     ptype = provider.get("type", "openai_compatible")
@@ -140,11 +155,16 @@ def test_provider(provider: dict, timeout_s: float = 12.0) -> dict:
             "error": hint,
         }
 
-    headers = _build_auth_headers(provider, secret, auth_type)
-    if ptype in ("anthropic", "claude_oauth"):
-        url = _anthropic_endpoint(provider["base_url"], "/v1/models")
+    if ptype == "chatgpt_oauth":
+        headers = _codex_headers(provider, secret, accept="application/json")
+        url = _codex_endpoint(provider.get("base_url") or CHATGPT_CODEX_DEFAULT_BASE_URL, "/models")
+        url = f"{url}?client_version={CHATGPT_CODEX_CLIENT_VERSION}"
     else:
-        url = _openai_endpoint(provider["base_url"], "/models")
+        headers = _build_auth_headers(provider, secret, auth_type)
+        if ptype in ("anthropic", "claude_oauth"):
+            url = _anthropic_endpoint(provider["base_url"], "/v1/models")
+        else:
+            url = _openai_endpoint(provider["base_url"], "/models")
 
     try:
         code, body, elapsed_ms = _http_json("GET", url, headers, timeout_s=timeout_s)
@@ -162,13 +182,7 @@ def test_provider(provider: dict, timeout_s: float = 12.0) -> dict:
             "error": f"Connection failed: {ex}",
         }
 
-    models = []
-    if isinstance(body, dict) and isinstance(body.get("data"), list):
-        for item in body["data"]:
-            if isinstance(item, dict) and item.get("id"):
-                models.append(str(item["id"]))
-            elif isinstance(item, str):
-                models.append(item)
+    models = _extract_model_ids(body)
 
     ok = 200 <= code < 300
     err = None if ok else _extract_error_message(body, code)
@@ -185,7 +199,8 @@ def test_provider(provider: dict, timeout_s: float = 12.0) -> dict:
         "latency_ms": elapsed_ms,
         "configured_model": model,
         "model_found": (model in models) if models else None,
-        "available_models": models[:30],
+        "available_models": models[:50],
+        "models": models[:50],
         "auth": auth_info,
         "error": err,
     }
@@ -395,6 +410,8 @@ def _call_anthropic(provider: dict, messages: list, tools: list, *, temperature:
 
 def call_provider(provider: dict, messages: list, tools: list, *, temperature: float, max_tokens: int) -> dict:
     ptype = provider.get("type", "openai_compatible")
+    if ptype == "chatgpt_oauth":
+        return _call_chatgpt_codex(provider, messages, tools, temperature=temperature, max_tokens=max_tokens)
     if ptype in ("anthropic", "claude_oauth"):
         return _call_anthropic(provider, messages, tools, temperature=temperature, max_tokens=max_tokens)
     return _call_openai_compatible(provider, messages, tools, temperature=temperature, max_tokens=max_tokens)
@@ -998,3 +1015,266 @@ class AgentHarness:
                     "name": tc["name"],
                     "content": tool_out,
                 })
+
+CHATGPT_CODEX_DEFAULT_BASE_URL = "https://chatgpt.com/backend-api/codex"
+CHATGPT_CODEX_CLIENT_VERSION = "0.101.0"
+
+
+def _codex_endpoint(base_url: str, suffix: str) -> str:
+    b = str(base_url or "").strip().rstrip("/") or CHATGPT_CODEX_DEFAULT_BASE_URL
+    if b.endswith(suffix):
+        return b
+    return f"{b}{suffix}"
+
+
+def _codex_headers(provider: dict, secret: str, *, accept: str) -> dict:
+    headers = dict(provider.get("headers") or {})
+    headers["Authorization"] = f"Bearer {secret}"
+    account_id = agent_auth.resolve_account_id(provider)
+    if account_id:
+        headers["ChatGPT-Account-ID"] = account_id
+    headers["originator"] = "codex_cli_rs"
+    headers["Accept"] = accept
+    headers["Content-Type"] = "application/json"
+    return headers
+
+
+def _responses_input(messages: list):
+    """Convert chat-completions style messages into Responses API input items."""
+    instructions = []
+    items = []
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            if m.get("content"):
+                instructions.append(str(m["content"]))
+            continue
+        if role == "tool":
+            items.append({
+                "type": "function_call_output",
+                "call_id": str(m.get("tool_call_id") or ""),
+                "output": str(m.get("content") or ""),
+            })
+            continue
+        if role == "assistant":
+            if m.get("content"):
+                items.append({
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": str(m["content"])}],
+                })
+            for tc in (m.get("tool_calls") or []):
+                fn = tc.get("function") or {}
+                raw_args = fn.get("arguments", "{}")
+                if not isinstance(raw_args, str):
+                    raw_args = json.dumps(raw_args or {}, ensure_ascii=False)
+                items.append({
+                    "type": "function_call",
+                    "call_id": str(tc.get("id") or f"call_{secrets.token_hex(6)}"),
+                    "name": str(fn.get("name") or ""),
+                    "arguments": raw_args or "{}",
+                })
+            continue
+        items.append({
+            "role": "user",
+            "content": [{"type": "input_text", "text": str(m.get("content") or "")}],
+        })
+    return "\n\n".join(instructions), items
+
+
+def _parse_tool_arguments(raw_args):
+    if isinstance(raw_args, dict):
+        return raw_args
+    try:
+        args = json.loads(raw_args) if str(raw_args or "").strip() else {}
+    except Exception:
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
+def _collect_codex_output_item(item, text_parts, calls, seen_calls):
+    if not isinstance(item, dict):
+        return
+    itype = item.get("type")
+    if itype == "function_call":
+        call_id = str(item.get("call_id") or item.get("id") or f"call_{secrets.token_hex(6)}")
+        if call_id in seen_calls:
+            return
+        name = str(item.get("name") or "").strip()
+        if not name:
+            return
+        seen_calls.add(call_id)
+        calls.append({
+            "id": call_id,
+            "name": name,
+            "arguments": _parse_tool_arguments(item.get("arguments", "{}")),
+        })
+    elif itype == "message":
+        for part in item.get("content") or []:
+            if isinstance(part, dict) and part.get("type") in ("output_text", "text") and part.get("text"):
+                text_parts.append(str(part["text"]))
+
+
+def _parse_codex_sse(raw: str):
+    text_parts = []
+    delta_seen = False
+    calls = []
+    seen_calls = set()
+    usage = {}
+    model = ""
+    error = None
+    completed_items = []
+    for block in raw.replace("\r\n", "\n").split("\n\n"):
+        data_lines = []
+        for line in block.split("\n"):
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+        if not data_lines:
+            continue
+        data = "\n".join(data_lines).strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            evt = json.loads(data)
+        except Exception:
+            continue
+        if not isinstance(evt, dict):
+            continue
+        etype = str(evt.get("type") or "")
+        if etype == "response.output_text.delta":
+            delta_seen = True
+            text_parts.append(str(evt.get("delta") or ""))
+        elif etype == "response.output_item.done":
+            completed_items.append(evt.get("item"))
+        elif etype in ("response.completed", "response.done"):
+            resp = evt.get("response") if isinstance(evt.get("response"), dict) else evt
+            usage = resp.get("usage") or usage
+            model = str(resp.get("model") or model)
+            for item in resp.get("output") or []:
+                completed_items.append(item)
+        elif etype in ("error", "response.failed"):
+            err = evt.get("error") or (evt.get("response") or {}).get("error") or evt.get("message")
+            if isinstance(err, dict):
+                error = str(err.get("message") or err.get("code") or "Codex backend error")
+            else:
+                error = str(err or "Codex backend error")
+    final_text = []
+    for item in completed_items:
+        _collect_codex_output_item(item, final_text, calls, seen_calls)
+    if not delta_seen:
+        text_parts = final_text
+    return "".join(text_parts), calls, usage, model, error
+
+
+def _parse_codex_json(body: dict):
+    text_parts = []
+    calls = []
+    seen = set()
+    for item in body.get("output") or []:
+        _collect_codex_output_item(item, text_parts, calls, seen)
+    text = "".join(text_parts)
+    if not text and isinstance(body.get("output_text"), str):
+        text = body["output_text"]
+    return text, calls, body.get("usage") or {}, str(body.get("model") or ""), None
+
+
+def _call_chatgpt_codex(provider: dict, messages: list, tools: list, *, temperature: float, max_tokens: int, timeout_s: float = 120.0) -> dict:
+    """Call the ChatGPT Codex Responses backend used by ChatGPT Sign-In tokens."""
+    secret, _auth_type = agent_auth.resolve_credentials(provider)
+    if not secret:
+        raise RuntimeError(
+            f"Missing ChatGPT sign-in for provider '{provider['name']}'. Complete Sign-In or import ~/.codex/auth.json first."
+        )
+    headers = _codex_headers(provider, secret, accept="text/event-stream")
+    url = _codex_endpoint(provider.get("base_url") or CHATGPT_CODEX_DEFAULT_BASE_URL, "/responses")
+    instructions, input_items = _responses_input(messages)
+    payload = {
+        "model": provider["model"],
+        "store": False,
+        "stream": True,
+        "input": input_items,
+    }
+    if instructions:
+        payload["instructions"] = instructions
+    if tools:
+        payload["tools"] = [
+            {
+                "type": "function",
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["parameters"],
+            }
+            for t in tools
+        ]
+        payload["tool_choice"] = "auto"
+
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            ctype = str(resp.headers.get("Content-Type") or "")
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            body = {"error": raw[:500]}
+        raise RuntimeError(
+            f"Provider '{provider['name']}' error ({e.code}): {_extract_error_message(body, e.code)}"
+        ) from e
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+    stripped = raw.lstrip()
+    is_sse = "text/event-stream" in ctype or stripped.startswith("event:") or stripped.startswith("data:")
+    if is_sse:
+        text, calls, usage, model, error = _parse_codex_sse(raw)
+    else:
+        try:
+            body = json.loads(raw) if raw.strip() else {}
+        except Exception as ex:
+            raise RuntimeError(f"Provider '{provider['name']}' returned an unreadable response.") from ex
+        if not isinstance(body, dict):
+            raise RuntimeError(f"Provider '{provider['name']}' returned an unexpected response.")
+        if body.get("error"):
+            raise RuntimeError(f"Provider '{provider['name']}' error: {_extract_error_message(body, status)}")
+        text, calls, usage, model, error = _parse_codex_json(body)
+    if error:
+        raise RuntimeError(f"Provider '{provider['name']}' error: {error}")
+
+    return {
+        "content": text,
+        "text": text,
+        "tool_calls": calls,
+        "usage": usage or {},
+        "model": model or provider["model"],
+        "latency_ms": elapsed_ms,
+    }
+
+
+def _extract_model_ids(body) -> list:
+    models = []
+    if not isinstance(body, dict):
+        return models
+    if isinstance(body.get("models"), list):
+        for item in body["models"]:
+            if isinstance(item, dict):
+                mid = item.get("slug") or item.get("id") or item.get("name")
+                if mid:
+                    models.append(str(mid))
+            elif isinstance(item, str):
+                models.append(item)
+    if isinstance(body.get("data"), list):
+        for item in body["data"]:
+            if isinstance(item, dict) and item.get("id"):
+                models.append(str(item["id"]))
+            elif isinstance(item, str):
+                models.append(item)
+    # de-duplicate, preserve order
+    seen = set()
+    out = []
+    for m in models:
+        if m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out

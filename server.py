@@ -2332,6 +2332,47 @@ def api_agent_provider_test(pid):
     return H().send(res)
 
 
+@app.route("/api/agent/providers/<pid>/models", methods=["GET"])
+def api_agent_provider_models(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    res = agent.list_provider_models(prov)
+    return H().send(res)
+
+
+@app.route("/api/agent/auth/<pid>/status", methods=["GET"])
+def api_agent_auth_status(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    return H().send({"provider": prov["name"], "auth": agent_auth.auth_status(prov["name"], prov)})
+
+
+@app.route("/api/agent/auth/<pid>/import-codex", methods=["POST"])
+def api_agent_auth_import_codex(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    if prov.get("type") != "chatgpt_oauth":
+        return H().send({"error": "Importing ~/.codex/auth.json is only supported for ChatGPT Sign-In providers."}, code=400)
+    try:
+        status = agent_auth.import_codex_auth(prov["name"])
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+    event("Agent", f"Imported Codex CLI credentials for provider: {prov['name']}")
+    return H().send({"provider": prov["name"], "auth": status})
+
+
 @app.route("/api/agent/auth/<pid>/start", methods=["POST"])
 def api_agent_auth_start(pid):
     err = _require_api_token()
