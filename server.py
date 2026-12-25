@@ -13,11 +13,14 @@ import sys
 import threading
 import time
 from pathlib import Path
+import urllib.error
+import urllib.request
 from urllib.parse import urlparse
 from flask import Flask, Response, request, send_file
 from waitress import create_server
 import torch
 import torch.nn as nn
+import broker
 import config
 import core
 import eventlog
@@ -400,6 +403,308 @@ def merge_job(run_id):
 
 
 app = Flask(__name__, static_folder=None)
+
+BROKER_TOKEN = os.environ.get("TN_BROKER_TOKEN") or config.broker_token()
+broker_service = broker.BrokerService(
+    token=BROKER_TOKEN,
+    heartbeat_interval_s=settings["broker"].get("heartbeat_interval_s", 15),
+    lease_ttl_s=settings["broker"].get("lease_ttl_s", 300),
+    offline_timeout_s=settings["broker"].get("offline_timeout_s", 60),
+    on_event=lambda msg, lvl="INFO": event("Broker", msg, lvl),
+)
+broker.register_broker_routes(
+    app,
+    broker_service,
+    enabled_fn=lambda: bool(settings["roles"].get("broker", False)),
+)
+
+
+def aggregate_worker_capabilities():
+    """Summarize aggregate capabilities of online workers known to this Coordinator."""
+    now = time.time()
+    with lock:
+        total = len(settings["workers"])
+        online_cnt = 0
+        backends = set()
+        precisions = set()
+        total_vram = 0.0
+        total_ram = 0.0
+        for name in settings["workers"]:
+            v = nodes.get(name, {})
+            if now - v.get("seen", 0) < 15:
+                online_cnt += 1
+                caps = v.get("capabilities") or {}
+                b = caps.get("backend")
+                if b:
+                    backends.add(str(b).lower())
+                for p in caps.get("precision") or []:
+                    precisions.add(str(p).lower())
+                if caps.get("vram_gb"):
+                    total_vram += float(caps["vram_gb"])
+                if caps.get("ram_gb"):
+                    total_ram += float(caps["ram_gb"])
+    return {
+        "worker_count": total,
+        "online_workers": online_cnt,
+        "backends": sorted(backends),
+        "precisions": sorted(precisions),
+        "total_vram_gb": round(total_vram, 2),
+        "total_ram_gb": round(total_ram, 2),
+        "protocol": 3,
+    }
+
+
+def _default_http_json(method, url, payload=None, headers=None, timeout=10):
+    hdrs = dict(headers or {})
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as ex:
+        raw = ex.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw.strip() else {"error": str(ex)}
+        except ValueError:
+            body = {"error": raw or str(ex)}
+        return ex.code, body
+
+
+class FederationClient:
+    """Outbound Coordinator -> Broker client and lease-token registry."""
+
+    def __init__(self, http_fn=None):
+        self._lock = threading.RLock()
+        self._http = http_fn or _default_http_json
+        self.network_id = None
+        self.registered_broker_url = ""
+        self.last_heartbeat = None
+        self.last_error = ""
+        self.pending_leases = {}
+        self.active_leases = {}
+        self.requested_runs = {}
+        self.lease_tokens = {}  # token -> {run_id, lease_id, expires_at}
+
+    def _broker_endpoint(self):
+        with lock:
+            brk = dict(settings["broker"])
+            url = config.active_broker_url(settings)
+            net_name = brk.get("network_name") or socket.gethostname()
+            adv = f"http://{settings['network']['advertise_host']}:{active_address['port']}"
+        return url, brk, net_name, adv
+
+    def is_configured(self):
+        with lock:
+            if not settings["roles"].get("coordinator"):
+                return False
+            brk = settings["broker"]
+            if not brk.get("enabled"):
+                return False
+            return bool(config.active_broker_url(settings) and brk.get("token"))
+
+    def _call(self, method, path, payload=None):
+        url, brk, _, _ = self._broker_endpoint()
+        if not url:
+            raise ValueError("No active Broker URL is configured.")
+        tok = brk.get("token", "")
+        if not tok:
+            raise ValueError("Broker token is not configured.")
+        full_url = f"{url}{path}"
+        code, data = self._http(method, full_url, payload=payload, headers={"X-Broker-Token": tok})
+        if code >= 400:
+            msg = data.get("error", f"Broker HTTP {code}") if isinstance(data, dict) else f"Broker HTTP {code}"
+            raise RuntimeError(msg)
+        return data
+
+    def register_lease_token(self, run_id, lease_id, token, expires_at=None):
+        if not token or not run_id:
+            return
+        with self._lock:
+            self.lease_tokens[token] = {
+                "run_id": run_id,
+                "lease_id": lease_id,
+                "expires_at": expires_at or (time.time() + 3600),
+            }
+
+    def authorize_lease_token(self, run_id, provided_token):
+        if not isinstance(provided_token, str) or not provided_token:
+            return False
+        now = time.time()
+        with self._lock:
+            for tok, info in list(self.lease_tokens.items()):
+                if info.get("expires_at", 0) < now:
+                    del self.lease_tokens[tok]
+                    continue
+                if info["run_id"] == run_id and secrets.compare_digest(tok.encode("utf-8"), provided_token.encode("utf-8")):
+                    return True
+        return False
+
+    def register(self):
+        url, brk, net_name, adv = self._broker_endpoint()
+        payload = {
+            "name": net_name,
+            "advertise_url": adv,
+            "capabilities": aggregate_worker_capabilities(),
+            "share_capacity": bool(brk.get("share_capacity", True)),
+            "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
+        }
+        with self._lock:
+            if self.network_id and self.registered_broker_url == url:
+                payload["network_id"] = self.network_id
+        try:
+            res = self._call("POST", "/api/broker/v1/networks/register", payload)
+            with self._lock:
+                self.network_id = res["network_id"]
+                self.registered_broker_url = url
+                self.last_heartbeat = time.time()
+                self.last_error = ""
+            event("Federation", f"Registered network {net_name} ({self.network_id}) with {url}")
+            return res
+        except Exception as ex:
+            with self._lock:
+                self.last_error = str(ex)
+            raise
+
+    def heartbeat(self):
+        url, brk, _, adv = self._broker_endpoint()
+        with self._lock:
+            nid = self.network_id
+            reg_url = self.registered_broker_url
+        if not nid or reg_url != url:
+            self.register()
+            with self._lock:
+                nid = self.network_id
+        payload = {
+            "advertise_url": adv,
+            "capabilities": aggregate_worker_capabilities(),
+            "share_capacity": bool(brk.get("share_capacity", True)),
+            "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
+        }
+        try:
+            res = self._call("POST", f"/api/broker/v1/networks/{nid}/heartbeat", payload)
+        except Exception as ex:
+            with self._lock:
+                self.last_error = str(ex)
+            raise
+        pending = res.get("pending_leases") or []
+        active_list = res.get("active_leases") or []
+        with self._lock:
+            self.last_heartbeat = time.time()
+            self.last_error = ""
+            self.pending_leases = {l["lease_id"]: l for l in pending}
+            self.active_leases = {l["lease_id"]: l for l in active_list}
+            for l in pending + active_list:
+                self.register_lease_token(l.get("run_id"), l.get("lease_id"), l.get("lease_token"), l.get("expires_at"))
+        if brk.get("auto_accept_leases"):
+            for l in pending:
+                try:
+                    self.accept_lease(l["lease_id"])
+                except Exception as ex:
+                    event("Federation", f"Auto-accept failed for {l['lease_id']}: {ex}", "WARN")
+        return res
+
+    def request_run(self, *, training=None, requested_slots=None, resource_requirements=None, artifacts=None, include_requester=False):
+        with lock:
+            t_spec = training if training is not None else settings["training"]
+        t_spec = config.validate_training(t_spec)
+        with self._lock:
+            nid = self.network_id or ""
+        payload = {
+            "requester_network_id": nid,
+            "training": t_spec,
+            "arch_hash": config.arch_hash(t_spec),
+            "include_requester": bool(include_requester),
+        }
+        if requested_slots is not None:
+            payload["requested_slots"] = requested_slots
+        if resource_requirements is not None:
+            payload["resource_requirements"] = resource_requirements
+        if artifacts is not None:
+            payload["artifacts"] = artifacts
+        res = self._call("POST", "/api/broker/v1/runs/request", payload)
+        with self._lock:
+            self.requested_runs[res["run_id"]] = res
+            for l in res.get("leases") or []:
+                self.register_lease_token(res["run_id"], l.get("lease_id"), l.get("lease_token"), l.get("expires_at"))
+        event("Federation", f"Requested federated run {res['run_id']} ({res.get('status')})")
+        return res
+
+    def accept_lease(self, lease_id):
+        res = self._call("POST", f"/api/broker/v1/leases/{lease_id}/accept", {})
+        lease = res.get("lease")
+        if lease:
+            with self._lock:
+                self.pending_leases.pop(lease_id, None)
+                self.active_leases[lease_id] = lease
+                self.register_lease_token(lease.get("run_id"), lease_id, lease.get("lease_token"), lease.get("expires_at"))
+        event("Federation", f"Accepted lease {lease_id}")
+        return res
+
+    def decline_lease(self, lease_id, reason=""):
+        res = self._call("POST", f"/api/broker/v1/leases/{lease_id}/decline", {"reason": reason})
+        with self._lock:
+            self.pending_leases.pop(lease_id, None)
+            self.active_leases.pop(lease_id, None)
+        event("Federation", f"Declined lease {lease_id}")
+        return res
+
+    def report_lease_status(self, lease_id, status, metrics=None):
+        payload = {"status": status}
+        if metrics is not None:
+            payload["metrics"] = metrics
+        res = self._call("POST", f"/api/broker/v1/leases/{lease_id}/status", payload)
+        lease = res.get("lease")
+        if lease:
+            with self._lock:
+                if status in ("done", "failed"):
+                    self.active_leases.pop(lease_id, None)
+                else:
+                    self.active_leases[lease_id] = lease
+        return res
+
+    def register_artifact(self, run_id, descriptor):
+        return self._call("POST", f"/api/broker/v1/runs/{run_id}/artifacts", descriptor)
+
+    def fetch_broker_runs(self):
+        return self._call("GET", "/api/broker/v1/runs")
+
+    def status(self):
+        url, brk, net_name, _ = self._broker_endpoint()
+        with self._lock:
+            return {
+                "configured": self.is_configured(),
+                "broker_url": url,
+                "network_name": net_name,
+                "network_id": self.network_id,
+                "registered": bool(self.network_id and self.registered_broker_url == url),
+                "last_heartbeat": self.last_heartbeat,
+                "last_error": self.last_error,
+                "pending_leases": list(self.pending_leases.values()),
+                "active_leases": list(self.active_leases.values()),
+                "requested_runs": list(self.requested_runs.values()),
+            }
+
+
+federation = FederationClient()
+
+
+def run_federation_loop(stop):
+    """Periodic outbound heartbeat loop when Coordinator federation is enabled."""
+    while not stop.is_set():
+        if federation.is_configured():
+            try:
+                federation.heartbeat()
+            except Exception as ex:
+                event("Federation", f"Broker heartbeat error: {ex}", "WARN")
+            with lock:
+                interval = max(1, int(settings["broker"].get("heartbeat_interval_s", 15)))
+            stop.wait(interval)
+        else:
+            stop.wait(2.0)
 app.config["MAX_CONTENT_LENGTH"] = 50_000_000
 
 
@@ -438,6 +743,23 @@ class H:
         if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Invalid token"}, code=403)
 
+        # Match federation lease accept/decline endpoints: /api/federation/leases/<lease_id>/(accept|decline)
+        lease_match = re.match(r"^/api/federation/leases/([^/]+)/(accept|decline)$", u.path)
+        if lease_match:
+            lid, action = lease_match.group(1), lease_match.group(2)
+            if request.method != "POST":
+                return s.send({"error": "Method not allowed"}, code=405)
+            if not settings["roles"]["coordinator"]:
+                return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
+            try:
+                raw_body = request.get_data(cache=False)
+                d = json.loads(raw_body) if raw_body.strip() else {}
+                if action == "accept":
+                    return s.send(federation.accept_lease(lid))
+                return s.send(federation.decline_lease(lid, reason=d.get("reason", "")))
+            except Exception as ex:
+                return s.send({"error": str(ex)}, code=400)
+
         # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|upload)
         run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|upload)$", u.path)
         if run_match:
@@ -475,8 +797,8 @@ class H:
                 event("Coordinator", f"{u.path}: {ex}", "ERROR")
                 return s.send({"error": str(ex)}, code=500)
 
-        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware"}
-        post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/hardware", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample"}
+        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware", "/api/federation/status"}
+        post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/hardware", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample", "/api/federation/config", "/api/federation/register", "/api/federation/runs/request"}
         put_paths = {"/api/training"}
         all_paths = get_paths | post_paths | put_paths
         if u.path not in all_paths:
@@ -585,8 +907,57 @@ class H:
                     pair_window.clear()
                 event("Instance", f"Remote coordinator {address}: {'Registration confirmed' if tok else 'Target saved'}")
                 return s.send(role_status())
-            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples"} and not settings["roles"]["coordinator"]:
+            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/federation/status", "/api/federation/config"} and not settings["roles"]["coordinator"]:
                 return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
+            if u.path == "/api/federation/status":
+                with lock:
+                    brk_role = bool(settings["roles"].get("broker", False))
+                    brk_cfg = dict(settings["broker"])
+                out_status = {
+                    "broker_role_enabled": brk_role,
+                    "broker_config": brk_cfg,
+                    "broker_token": broker_service.token if brk_role else "",
+                    "client": federation.status(),
+                    "broker_networks": broker_service.list_networks() if brk_role else None,
+                    "broker_runs": broker_service.list_runs() if brk_role else None,
+                }
+                return s.send(out_status)
+            if u.path == "/api/federation/config":
+                d = json.loads(raw) if raw.strip() else {}
+                if not isinstance(d, dict):
+                    raise ValueError("Federation config must be a JSON object")
+                with lock:
+                    updated_brk = config.validate_broker(d, base=settings["broker"])
+                    config.save({**settings, "broker": updated_brk})
+                    settings["broker"] = updated_brk
+                    broker_service.configure(
+                        heartbeat_interval_s=updated_brk["heartbeat_interval_s"],
+                        lease_ttl_s=updated_brk["lease_ttl_s"],
+                        offline_timeout_s=updated_brk["offline_timeout_s"],
+                    )
+                event("Federation", f"Broker settings updated (enabled={updated_brk['enabled']}, share_capacity={updated_brk['share_capacity']})")
+                return s.send({"broker": updated_brk, "client": federation.status()})
+            if u.path == "/api/federation/register":
+                try:
+                    res = federation.register()
+                    return s.send({"registration": res, "client": federation.status()})
+                except Exception as ex:
+                    return s.send({"error": str(ex)}, code=400)
+            if u.path == "/api/federation/runs/request":
+                d = json.loads(raw) if raw.strip() else {}
+                if not isinstance(d, dict):
+                    raise ValueError("Run request must be a JSON object")
+                try:
+                    res = federation.request_run(
+                        training=d.get("training"),
+                        requested_slots=d.get("requested_slots"),
+                        resource_requirements=d.get("resource_requirements"),
+                        artifacts=d.get("artifacts"),
+                        include_requester=bool(d.get("include_requester", False)),
+                    )
+                    return s.send(res, code=201)
+                except Exception as ex:
+                    return s.send({"error": str(ex)}, code=400)
             if u.path == "/api/hardware":
                 if request.method == "POST":
                     d = json.loads(raw) if raw.strip() else {}
@@ -784,9 +1155,19 @@ class H:
                         updated = {**settings}
                         hw_in = payload.get("hardware")
                         flat_hw = {k: payload[k] for k in ("precision", "merge_device") if k in payload}
-                        network_keys = set(payload) - {"hardware", "precision", "merge_device"}
-                        if network_keys or not (hw_in is not None or flat_hw):
+                        brk_in = payload.get("broker")
+                        network_keys = set(payload) - {"hardware", "precision", "merge_device", "broker"}
+                        if network_keys or not (hw_in is not None or flat_hw or brk_in is not None):
                             config.apply_network(updated, payload)
+                        if brk_in is not None:
+                            if not isinstance(brk_in, dict):
+                                raise ValueError("broker must be a JSON object")
+                            updated["broker"] = config.validate_broker(brk_in, base=updated["broker"])
+                            broker_service.configure(
+                                heartbeat_interval_s=updated["broker"]["heartbeat_interval_s"],
+                                lease_ttl_s=updated["broker"]["lease_ttl_s"],
+                                offline_timeout_s=updated["broker"]["offline_timeout_s"],
+                            )
                         if hw_in is not None or flat_hw:
                             if hw_in is not None and not isinstance(hw_in, dict):
                                 raise ValueError("hardware must be a JSON object")
@@ -1172,6 +1553,58 @@ def panel_pairing():
             return h.send({"error": "Invalid pairing request"}, code=400)
 
 
+@app.route("/api/federation/runs/<run_id>/artifacts/<name>", methods=["GET", "PUT", "POST"])
+def federation_artifact_transfer(run_id, name):
+    """Direct Coordinator-to-Coordinator artifact transfer authenticated by lease token (or local X-Token)."""
+    h = H()
+    if not valid_run_id(run_id) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) or ".." in name:
+        return h.send({"error": "Invalid run_id or artifact name"}, code=400)
+    lease_tok = request.headers.get("X-Lease-Token", "")
+    local_tok = request.headers.get("X-Token", "")
+    authorized = (
+        federation.authorize_lease_token(run_id, lease_tok)
+        or secrets.compare_digest(local_tok.encode("utf-8"), TOKEN.encode("utf-8"))
+    )
+    if not authorized:
+        return h.send({"error": "Invalid or expired lease token"}, code=403)
+    fed_dir = RUN / run_id / "federation"
+    if request.method == "GET":
+        candidates = [fed_dir / name, RUN / run_id / name]
+        if name == "corpus.txt" and corpus_ready():
+            candidates.append(corpus_path())
+        target = next((p for p in candidates if p.is_file()), None)
+        if target is None:
+            return h.send({"error": f"Artifact not found: {name}"}, code=404)
+        data = target.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        return Response(
+            data,
+            status=200,
+            content_type="application/octet-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Artifact-Sha256": digest,
+            },
+        )
+    size = request.content_length or 0
+    if size < 0 or size > 50_000_000:
+        return h.send({"error": "Artifact too large (max 50 MB)"}, code=413)
+    raw = request.get_data(cache=False)
+    if len(raw) > 50_000_000:
+        return h.send({"error": "Artifact too large (max 50 MB)"}, code=413)
+    digest = hashlib.sha256(raw).hexdigest()
+    expected = (request.headers.get("X-Artifact-Sha256") or request.args.get("sha256") or "").strip().lower()
+    if expected and not secrets.compare_digest(digest, expected):
+        return h.send({"error": f"Artifact sha256 mismatch: expected {expected}, got {digest}"}, code=400)
+    fed_dir.mkdir(parents=True, exist_ok=True)
+    dst = fed_dir / name
+    tmp = fed_dir / f".{name}.{secrets.token_hex(4)}.tmp"
+    tmp.write_bytes(raw)
+    os.replace(tmp, dst)
+    return h.send({"run_id": run_id, "name": name, "sha256": digest, "size_bytes": len(raw)}, code=200)
+
+
 @app.route("/", methods=["GET"])
 @app.route("/api/<path:unused>", methods=["GET", "POST", "PUT"])
 def dispatch(unused=None):
@@ -1301,12 +1734,17 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, terminate)
+    fed_thread = None
     try:
         thread = threading.Thread(target=run_local_worker, args=(stop, host, port, local_worker_name, a.local_worker_device), daemon=True)
         thread.start()
+        fed_thread = threading.Thread(target=run_federation_loop, args=(stop,), daemon=True)
+        fed_thread.start()
         server.run()
     finally:
         stop.set()
         if thread is not None:
             thread.join(timeout=6)
+        if fed_thread is not None:
+            fed_thread.join(timeout=3)
         server.close()

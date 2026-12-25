@@ -19,6 +19,7 @@ CONFIG = STATE / 'config.json'
 CONFIG_V1_BAK = STATE / 'config.json.v1.bak'
 PRESETS_DIR = STATE / 'presets'
 TOKEN_FILE = STATE / 'token'
+BROKER_TOKEN_FILE = STATE / 'broker_token'
 
 SCHEMA_VERSION = 2
 
@@ -431,8 +432,14 @@ def defaults():
             'enabled': False,
             'urls': [],
             'active_index': None,
+            'token': '',
             'network_name': '',
             'share_capacity': True,
+            'max_concurrent_leases': 2,
+            'heartbeat_interval_s': 15,
+            'lease_ttl_s': 300,
+            'offline_timeout_s': 60,
+            'auto_accept_leases': False,
             'listen_port': 8710,
         },
         'hardware': {
@@ -509,6 +516,7 @@ def load():
     cfg = _deep_merge(defaults(), raw)
     cfg['schema_version'] = SCHEMA_VERSION
     cfg['training'] = validate_training(cfg.get('training', {}))
+    cfg['broker'] = validate_broker(cfg.get('broker', {}))
     return cfg
 
 
@@ -524,6 +532,7 @@ def save(cfg):
     out = _deep_merge(defaults(), cfg) if cfg.get('schema_version') == SCHEMA_VERSION else migrate_v1(cfg)
     out['schema_version'] = SCHEMA_VERSION
     out['training'] = validate_training(out.get('training', {}))
+    out['broker'] = validate_broker(out.get('broker', {}))
     write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
 
 
@@ -543,6 +552,127 @@ def token():
     if not value:
         raise ValueError('The token file is empty; check it rather than silently rotating the token.')
     return value
+
+
+def broker_token():
+    """Return the persisted Broker authentication token (.tensornets/broker_token), creating it on first use."""
+    ensure_state()
+    try:
+        fd = os.open(BROKER_TOKEN_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(secrets.token_urlsafe(32) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+    os.chmod(BROKER_TOKEN_FILE, 0o600)
+    value = BROKER_TOKEN_FILE.read_text(encoding='utf-8').strip()
+    if not value:
+        raise ValueError('The broker token file is empty; check it rather than silently rotating the token.')
+    return value
+
+
+def _validate_broker_urls(urls, active_index):
+    if not isinstance(urls, list) or len(urls) > 32:
+        raise ValueError('At most 32 broker server addresses are allowed.')
+    clean = []
+    for value in urls:
+        if not isinstance(value, str) or len(value) > 512 or any(c.isspace() for c in value):
+            raise ValueError('Invalid broker server URL.')
+        p = urlsplit(value)
+        if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password or p.query or p.fragment:
+            raise ValueError('Broker server: HTTP(S) URL without credentials, query or fragment.')
+        _ = p.port
+        if value in clean:
+            raise ValueError('The broker server list contains duplicate URLs.')
+        clean.append(value)
+    if active_index is not None and (type(active_index) is not int or not 0 <= active_index < len(clean)):
+        raise ValueError('Invalid active broker index.')
+    return clean, active_index
+
+
+def validate_broker(raw, base=None):
+    """Validate and normalize the broker configuration section."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError('broker configuration must be an object.')
+    merged = dict(defaults()['broker'])
+    if isinstance(base, dict):
+        merged.update(base)
+    merged.update(raw)
+
+    enabled = merged.get('enabled', False)
+    if type(enabled) is not bool:
+        raise ValueError('broker.enabled must be a boolean.')
+
+    urls, active_index = _validate_broker_urls(merged.get('urls', []), merged.get('active_index'))
+
+    tok = merged.get('token', '')
+    if tok is None:
+        tok = ''
+    if not isinstance(tok, str):
+        raise ValueError('broker.token must be a string.')
+    tok = tok.strip()
+    if len(tok) > 256 or (tok and (not tok.isascii() or any(ord(c) <= 32 or ord(c) >= 127 for c in tok))):
+        raise ValueError('broker.token must be printable ASCII without whitespace (max 256 chars).')
+
+    net_name = merged.get('network_name', '')
+    if net_name is None:
+        net_name = ''
+    if not isinstance(net_name, str):
+        raise ValueError('broker.network_name must be a string.')
+    net_name = net_name.strip()
+    if len(net_name) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in net_name):
+        raise ValueError('broker.network_name must be 0..64 printable characters.')
+
+    share_capacity = merged.get('share_capacity', True)
+    if type(share_capacity) is not bool:
+        raise ValueError('broker.share_capacity must be a boolean.')
+
+    max_leases = merged.get('max_concurrent_leases', 2)
+    if type(max_leases) is not int or not 0 <= max_leases <= 1000:
+        raise ValueError('broker.max_concurrent_leases must be an integer between 0 and 1000.')
+
+    hb_interval = _require_pos_int(merged.get('heartbeat_interval_s', 15), 'broker.heartbeat_interval_s', 1, 3600)
+    lease_ttl = _require_pos_int(merged.get('lease_ttl_s', 300), 'broker.lease_ttl_s', 10, 86400)
+    offline_timeout = _require_pos_int(merged.get('offline_timeout_s', 60), 'broker.offline_timeout_s', 5, 86400)
+
+    auto_accept = merged.get('auto_accept_leases', False)
+    if type(auto_accept) is not bool:
+        raise ValueError('broker.auto_accept_leases must be a boolean.')
+
+    listen_port = _require_pos_int(merged.get('listen_port', 8710), 'broker.listen_port', 1, 65535)
+
+    return {
+        'enabled': enabled,
+        'urls': urls,
+        'active_index': active_index,
+        'token': tok,
+        'network_name': net_name,
+        'share_capacity': share_capacity,
+        'max_concurrent_leases': max_leases,
+        'heartbeat_interval_s': hb_interval,
+        'lease_ttl_s': lease_ttl,
+        'offline_timeout_s': offline_timeout,
+        'auto_accept_leases': auto_accept,
+        'listen_port': listen_port,
+    }
+
+
+def active_broker_url(cfg):
+    """Return the active Broker URL for a Coordinator, or empty string if none is configured."""
+    brk = cfg.get('broker') if isinstance(cfg, dict) else None
+    if not isinstance(brk, dict):
+        return ''
+    urls = brk.get('urls') or []
+    if not urls:
+        return ''
+    idx = brk.get('active_index')
+    if isinstance(idx, int) and 0 <= idx < len(urls):
+        return urls[idx].rstrip('/')
+    return urls[0].rstrip('/')
 
 
 def validate_network(raw):
@@ -708,8 +838,19 @@ def schema_fields():
         _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
         _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
         _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
+        _field('roles.broker', 'boolean', 'Broker role', 'Enable the Federation Broker control plane on this instance.', 'advanced', False, 'broker'),
+        _field('broker.enabled', 'boolean', 'Connect to broker', 'Register this coordinator with the active broker for federation.', 'advanced', False, 'broker'),
         _field('broker.urls', 'string_list', 'Broker servers', 'Broker URLs for optional federation (formerly master servers). CLI accepts comma-separated URLs or a JSON list.', 'advanced', [], 'broker', max_items=32),
         _field('broker.active_index', 'integer', 'Active broker', 'Zero-based index into broker.urls; null if none is selected.', 'advanced', None, 'broker', min=0, max=31, nullable=True),
+        _field('broker.token', 'string', 'Broker token', 'Shared authentication token for registering this coordinator with a broker.', 'advanced', '', 'broker', max_length=256),
+        _field('broker.network_name', 'string', 'Network name', 'Display name for this coordinator network in a federation.', 'advanced', '', 'broker', max_length=64),
+        _field('broker.share_capacity', 'boolean', 'Share capacity', 'Allow the broker to match federated leases to this network.', 'advanced', True, 'broker'),
+        _field('broker.max_concurrent_leases', 'integer', 'Max concurrent leases', 'Maximum number of simultaneous federated leases accepted by this network.', 'advanced', 2, 'broker', min=0, max=1000),
+        _field('broker.heartbeat_interval_s', 'integer', 'Heartbeat interval (s)', 'Seconds between coordinator heartbeats to the broker.', 'advanced', 15, 'broker', min=1, max=3600),
+        _field('broker.lease_ttl_s', 'integer', 'Lease TTL (s)', 'Default lease time-to-live in seconds.', 'advanced', 300, 'broker', min=10, max=86400),
+        _field('broker.offline_timeout_s', 'integer', 'Offline timeout (s)', 'Seconds without a heartbeat before the broker marks a network offline.', 'advanced', 60, 'broker', min=5, max=86400),
+        _field('broker.auto_accept_leases', 'boolean', 'Auto-accept leases', 'Automatically accept incoming federated leases matched by the broker.', 'advanced', False, 'broker'),
+        _field('broker.listen_port', 'integer', 'Broker listen port', 'Default port when running broker.py standalone.', 'advanced', 8710, 'broker', min=1, max=65535),
     ]
     return fields
 
@@ -903,6 +1044,13 @@ def parse_cli_value(key, text):
         if raw == '':
             return []
         return [p.strip() for p in raw.split(',') if p.strip()]
+    if t == 'boolean':
+        low = raw.lower()
+        if low in ('true', '1', 'yes', 'on'):
+            return True
+        if low in ('false', '0', 'no', 'off'):
+            return False
+        raise ValueError(f'{key} must be a boolean (true/false).')
     if t == 'integer':
         if not re.fullmatch(r'[+-]?\d+', raw):
             raise ValueError(f'{key} must be an integer.')
@@ -950,15 +1098,12 @@ def set_value(cfg, key, text):
         if field not in ('device', 'precision', 'merge_device'):
             raise ValueError(f"Unknown hardware key: {key}.")
         new['hardware'] = validate_hardware({field: value}, base=cfg.get('hardware'))
+    elif section == 'roles':
+        if key != 'roles.broker':
+            raise ValueError(f"Unknown roles key: {key}.")
+        new['roles']['broker'] = bool(value)
     elif section == 'broker':
-        net = new['network']
-        v = validate_network({
-            'network': net,
-            'masterservers': new['broker'].get('urls', []),
-            'masterserver_index': new['broker'].get('active_index'),
-        })
-        new['broker']['urls'] = v['masterservers']
-        new['broker']['active_index'] = v['masterserver_index']
+        new['broker'] = validate_broker(new['broker'])
     return new
 
 
