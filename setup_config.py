@@ -1,46 +1,49 @@
-"""Initialisation for setup.sh (stdlib only)."""
+"""Initialize settings, cluster token, optional corpus, and optional systemd user unit."""
 import argparse
 import os
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 import config
 
 
-def systemd_quote(text):
-    if any(c in text for c in '\n\r\x00'):
-        raise ValueError('Invalid path for systemd.')
-    return '"' + text.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
+def systemd_quote(value):
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('$', '$$').replace('%', '%%') + '"'
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('--host', default=''); p.add_argument('--port', default='')
-    p.add_argument('--corpus', default=''); p.add_argument('--python', required=True)
-    p.add_argument('--systemd', action='store_true')
-    a = p.parse_args()
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--host', help='Bind address (IPv4); 0.0.0.0 binds all interfaces')
+    ap.add_argument('--port', help='Panel and coordinator port')
+    ap.add_argument('--corpus', help='Optional UTF-8 corpus file to copy to corpus.txt')
+    ap.add_argument('--systemd', action='store_true', help='Write a systemd user service unit')
+    ap.add_argument('--python', default=sys.executable)
+    a = ap.parse_args()
     cfg = config.load()
+    net = dict(cfg['network'])
     if a.host:
-        cfg['bind_host'] = a.host
-        cfg['advertise_host'] = a.host if a.host != '0.0.0.0' else config.lan_ip()
+        net['bind_host'] = a.host
+        net['advertise_host'] = a.host if a.host != '0.0.0.0' else config.lan_ip()
     if a.port:
-        cfg['port'] = int(a.port)
-    cfg.update(config.validate_network(cfg))
+        net['port'] = int(a.port)
+    config.apply_network(cfg, {'network': net, 'broker': cfg['broker']})
     if a.corpus:
         src = Path(a.corpus).expanduser().resolve()
         dst = config.ROOT / 'corpus.txt'
-        if src.stat().st_size <= 20000:
-            raise ValueError('Corpus must be larger than 20,000 bytes.')
+        min_bytes = cfg['training']['corpus']['min_bytes']
+        if src.stat().st_size < min_bytes:
+            raise ValueError(f'Corpus must be at least {min_bytes:,} bytes.')
         if dst.exists() and src != dst.resolve():
             raise ValueError('corpus.txt already exists; explicitly replace it through the panel.')
-        if not dst.exists(): shutil.copyfile(src, dst)
+        if not dst.exists():
+            shutil.copyfile(src, dst)
     config.save(cfg)
-    token = config.token()
-    print(f"Panel: {config.panel_url(cfg)}\nBind: {cfg['bind_host']}:{cfg['port']}\nLAN: {config.lan_ip()}\nTailscale: {config.tailnet_ip() or 'not detected'}\nToken: {token}")
-    if not (config.ROOT/'corpus.txt').exists():
+    tok = config.token()
+    print(f"Panel: {config.panel_url(cfg)}\nBind: {cfg['network']['bind_host']}:{cfg['network']['port']}\nLAN: {config.lan_ip()}\nTailscale: {config.tailnet_ip() or 'not detected'}\nToken: {tok}")
+    if not (config.ROOT / 'corpus.txt').exists():
         print('No corpus: upload a UTF-8 text file through the panel.')
     if a.systemd:
-        unit_dir = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'systemd' / 'user'
+        unit_dir = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'systemd' / 'user'
         unit_dir.mkdir(parents=True, exist_ok=True)
         unit = unit_dir / 'tensornets.service'
         content = f'''[Unit]
@@ -49,7 +52,7 @@ Description=TensorNets Coordinator and Control Panel
 [Service]
 Type=simple
 WorkingDirectory={systemd_quote(str(config.ROOT))}
-ExecStart={systemd_quote(str(Path(a.python).absolute()))} -u {systemd_quote(str(config.ROOT/'server.py'))}
+ExecStart={systemd_quote(str(Path(a.python).absolute()))} -u {systemd_quote(str(config.ROOT / 'server.py'))}
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -65,6 +68,8 @@ WantedBy=default.target
 
 
 if __name__ == '__main__':
-    try: main()
+    try:
+        main()
     except (OSError, ValueError, KeyError) as e:
-        print(f'Setup failed: {e}', file=sys.stderr); sys.exit(1)
+        print(f'Setup failed: {e}', file=sys.stderr)
+        sys.exit(1)

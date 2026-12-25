@@ -196,7 +196,7 @@ class SetupTest(unittest.TestCase):
                 if not state['merge_running']:break
                 time.sleep(.2)
             self.assertFalse(state['merge_running']);self.assertTrue(state['result']['status'].startswith('Done'),state['result'])
-            snapshot=self.root/'run/merged.safetensors';self.assertTrue(snapshot.is_file())
+            self.assertTrue(state.get('run_id'));snapshot=self.root/'run'/state['run_id']/'merged.safetensors';self.assertTrue(snapshot.is_file())
             code,generated=self.request('/api/infer',{'model':'merged','prompt':'learn','max_bytes':8,'temperature':0});self.assertEqual(code,200,generated);self.assertEqual(generated['generated_bytes'],8)
             req=urllib.request.Request(self.base+'/api/model',headers={'X-Token':self.token})
             with urllib.request.urlopen(req,timeout=10) as res:self.assertEqual(res.read(),snapshot.read_bytes())

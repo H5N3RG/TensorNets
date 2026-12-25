@@ -9,91 +9,242 @@ import torch
 import torch.nn as nn
 from safetensors import safe_open
 from safetensors.torch import save_file
+import config
 import core
 
-ARCH = {"d":core.D,"layers":core.LAYERS,"heads":core.HEADS,"context":core.CTX,"expert_widths":core.WIDTHS,"vocab":256}
-FORMAT = 'tensornets-nursery-v1'
+ARCH = {"d": core.D, "layers": core.LAYERS, "heads": core.HEADS, "context": core.CTX, "expert_widths": core.WIDTHS, "vocab": 256}
+LEGACY_FORMAT = "tensornets-nursery-v1"
+FORMAT = "tensornets-v2"
 
 
-def export_merged(path,trunk,slots,experts,router):
+def _run_training(run, training=None):
+    if training is not None:
+        return config.validate_training(training)
+    run_json = Path(run) / "run.json"
+    if run_json.is_file():
+        data = json.loads(run_json.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("training"), dict):
+            return config.validate_training(data["training"])
+    return config.default_training()
+
+
+def _check_expected_arch(actual_training, actual_hash, expected_training, label="merged.safetensors"):
+    if expected_training is None:
+        return
+    expected_hash = config.arch_hash(expected_training)
+    if actual_hash != expected_hash:
+        raise ValueError(
+            f"{label} was trained with {config.arch_summary(actual_training)} (arch_hash {actual_hash[:12]}); "
+            f"active run uses {config.arch_summary(expected_training)} (arch_hash {expected_hash[:12]})."
+        )
+
+
+def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=None, corpus_sha256=None):
     """Store the exact accepted experts and trained router, independently of run/*.pt."""
-    if len(slots)!=len(experts) or len(set(slots))!=len(slots) or any(s not in range(3) for s in slots):
-        raise ValueError('Invalid expert slots')
-    if bool(router is not None)!=(len(slots)>1):raise ValueError('Router does not match the number of experts')
-    tensors={}
-    for prefix,module in [('trunk',trunk),*((f'experts.{s}',e) for s,e in zip(slots,experts)),*([('router',router)] if router is not None else [])]:
-        tensors.update({f'{prefix}.{k}':v.detach().cpu().contiguous() for k,v in module.state_dict().items()})
-    meta={'format':FORMAT,'architecture':json.dumps(ARCH,sort_keys=True),'expert_slots':json.dumps(slots),'router':json.dumps(router is not None),'created_unix':str(time.time())}
-    path=Path(path);fd,temp=tempfile.mkstemp(prefix='.merged-',suffix='.safetensors',dir=path.parent);os.close(fd)
+    t = config.validate_training(training) if training is not None else config.default_training()
+    n_experts = len(t["experts"])
+    if len(slots) != len(experts) or len(set(slots)) != len(slots) or any(type(s) is not int or not 0 <= s < n_experts for s in slots):
+        raise ValueError("Invalid expert slots")
+    if bool(router is not None) != (len(slots) > 1):
+        raise ValueError("Router does not match the number of experts")
+    tensors = {}
+    for prefix, module in [("trunk", trunk), *((f"experts.{s}", e) for s, e in zip(slots, experts)), *([("router", router)] if router is not None else [])]:
+        tensors.update({f"{prefix}.{k}": v.detach().cpu().contiguous() for k, v in module.state_dict().items()})
+    ah = config.arch_hash(t)
+    meta = {
+        "format": FORMAT,
+        "run_id": run_id or "",
+        "arch_hash": ah,
+        "training": json.dumps(config.arch_spec(t), sort_keys=True),
+        "corpus_sha256": corpus_sha256 or "",
+        "expert_slots": json.dumps(slots),
+        "router": json.dumps(router is not None),
+        "created_unix": str(time.time()),
+    }
+    path = Path(path)
+    fd, temp = tempfile.mkstemp(prefix=".merged-", suffix=".safetensors", dir=path.parent)
+    os.close(fd)
     try:
-        save_file(tensors,temp,metadata=meta);os.replace(temp,path)
+        save_file(tensors, temp, metadata=meta)
+        os.replace(temp, path)
     finally:
-        if os.path.exists(temp):os.unlink(temp)
-    return {'expert_slots':slots,'parameters':sum(t.numel() for t in tensors.values()),'bytes':path.stat().st_size}
+        if os.path.exists(temp):
+            os.unlink(temp)
+    return {
+        "expert_slots": slots,
+        "parameters": sum(v.numel() for v in tensors.values()),
+        "bytes": path.stat().st_size,
+        "arch_hash": ah,
+        "run_id": run_id or "",
+    }
 
 
-def load_merged(path):
-    with safe_open(str(path),framework='pt',device='cpu') as f:
-        meta=f.metadata() or {}
-        if meta.get('format')!=FORMAT or json.loads(meta['architecture'])!=ARCH:raise ValueError('Unknown or incompatible model architecture')
-        slots=json.loads(meta['expert_slots']);has_router=json.loads(meta['router'])
-        if not isinstance(slots,list) or any(type(s) is not int or s not in range(3) for s in slots) or len(set(slots))!=len(slots) or type(has_router) is not bool or has_router!=(len(slots)>1):
-            raise ValueError('Invalid snapshot metadata')
-        expected=set()
-        def restore(prefix,module):
-            state={}
+def load_merged_with_meta(path, expected_training=None):
+    path = Path(path)
+    with safe_open(str(path), framework="pt", device="cpu") as f:
+        meta = f.metadata() or {}
+        fmt = meta.get("format")
+        if fmt == FORMAT:
+            if "training" not in meta or "arch_hash" not in meta:
+                raise ValueError("Snapshot missing training metadata or arch_hash")
+            snap_arch = json.loads(meta["training"])
+            snap_training = config.validate_training(snap_arch)
+            computed_hash = config.arch_hash(snap_training)
+            if meta["arch_hash"] != computed_hash:
+                raise ValueError(f"Snapshot arch_hash mismatch: metadata has {meta['arch_hash'][:12]}, computed {computed_hash[:12]}")
+            _check_expected_arch(snap_training, computed_hash, expected_training, label=path.name)
+        elif fmt == LEGACY_FORMAT:
+            if json.loads(meta.get("architecture", "null")) != ARCH:
+                raise ValueError("Unknown or incompatible model architecture")
+            snap_training = config.default_training()
+            _check_expected_arch(snap_training, config.arch_hash(snap_training), expected_training, label=path.name)
+        else:
+            raise ValueError("Unknown or incompatible model architecture")
+
+        n_experts = len(snap_training["experts"])
+        slots = json.loads(meta["expert_slots"])
+        has_router = json.loads(meta["router"])
+        if (
+            not isinstance(slots, list)
+            or any(type(s) is not int or not 0 <= s < n_experts for s in slots)
+            or len(set(slots)) != len(slots)
+            or type(has_router) is not bool
+            or has_router != (len(slots) > 1)
+        ):
+            raise ValueError("Invalid snapshot metadata")
+        expected = set()
+
+        def restore(prefix, module):
+            state = {}
             for k in module.state_dict():
-                full=f'{prefix}.{k}';expected.add(full);state[k]=f.get_tensor(full)
-            module.load_state_dict(state,strict=True);return module.eval().requires_grad_(False)
-        trunk=restore('trunk',core.Trunk());experts=[restore(f'experts.{s}',core.expert(s)) for s in slots]
-        router=restore('router',nn.Linear(core.D,len(slots))) if has_router else None
-        if set(f.keys())!=expected:raise ValueError('Snapshot contains unexpected weights')
-    return trunk,experts,router,slots
+                full = f"{prefix}.{k}"
+                expected.add(full)
+                state[k] = f.get_tensor(full)
+            module.load_state_dict(state, strict=True)
+            return module.eval().requires_grad_(False)
+
+        d_model = snap_training["model"]["d_model"]
+        trunk = restore("trunk", core.Trunk(snap_training))
+        experts = [restore(f"experts.{s}", core.expert(s, snap_training)) for s in slots]
+        router = restore("router", nn.Linear(d_model, len(slots))) if has_router else None
+        if set(f.keys()) != expected:
+            raise ValueError("Snapshot contains unexpected weights")
+    return trunk, experts, router, slots, snap_training, meta
 
 
-def available(run):
-    models=[]
-    if (run/'trunk.pt').is_file():
-        models.append({'id':'trunk','label':'Trunk only'})
-        for s in range(3):
-            if (run/f'expert{s}.pt').is_file():models.append({'id':f'expert{s}','label':f'Trunk + Expert {s}'})
-    if (run/'merged.safetensors').is_file():models.insert(0,{'id':'merged','label':'Merged model (Safetensors)'})
-    if (run/'baseline.pt').is_file():models.append({'id':'baseline','label':'Centrally trained baseline'})
+def load_merged(path, expected_training=None):
+    trunk, experts, router, slots, _, _ = load_merged_with_meta(path, expected_training=expected_training)
+    return trunk, experts, router, slots
+
+
+def available(run, training=None):
+    run = Path(run)
+    if not run.is_dir():
+        return []
+    t = _run_training(run, training)
+    n_experts = len(t["experts"])
+    models = []
+    if (run / "trunk.pt").is_file():
+        models.append({"id": "trunk", "label": "Trunk only"})
+        for s in range(n_experts):
+            if (run / f"expert{s}.pt").is_file():
+                models.append({"id": f"expert{s}", "label": f"Trunk + Expert {s}"})
+    if (run / "merged.safetensors").is_file():
+        models.insert(0, {"id": "merged", "label": "Merged model (Safetensors)"})
+    if (run / "baseline.pt").is_file():
+        models.append({"id": "baseline", "label": "Centrally trained baseline"})
     return models
 
 
-def load_variant(run,model):
-    if model=='merged':return load_merged(run/'merged.safetensors')
-    if model=='baseline':
-        m=core.unpack(nn.ModuleList([core.Trunk(),*map(core.expert,range(3)),nn.Linear(core.D,3)]),(run/'baseline.pt').read_bytes()).eval().requires_grad_(False)
-        return m[0],list(m[1:4]),m[4],[0,1,2]
-    if model not in ('trunk','expert0','expert1','expert2'):raise ValueError('Unknown model variant')
-    trunk=core.unpack(core.Trunk(),(run/'trunk.pt').read_bytes()).eval().requires_grad_(False)
-    slots=[int(model[-1])] if model.startswith('expert') else []
-    experts=[core.unpack(core.expert(i),(run/f'expert{i}.pt').read_bytes()).eval().requires_grad_(False) for i in slots]
-    return trunk,experts,None,slots
+def load_variant(run, model, training=None):
+    run = Path(run)
+    t = _run_training(run, training)
+    n_experts = len(t["experts"])
+    if model == "merged":
+        # If run.json exists or explicit training was passed, enforce arch match; otherwise load self-describing snapshot.
+        enforce = t if (training is not None or (run / "run.json").is_file()) else None
+        return load_merged(run / "merged.safetensors", expected_training=enforce)
+    if model == "baseline":
+        m = core.unpack(
+            core.baseline_model(t),
+            (run / "baseline.pt").read_bytes(),
+            expected_training=t,
+            label="baseline.pt",
+        ).eval().requires_grad_(False)
+        tr_m, exps, rtr = core.baseline_parts(m, n_experts)
+        return tr_m, exps, rtr, list(range(n_experts))
+    if model == "trunk":
+        trunk = core.unpack(
+            core.Trunk(t),
+            (run / "trunk.pt").read_bytes(),
+            expected_training=t,
+            label="trunk.pt",
+        ).eval().requires_grad_(False)
+        return trunk, [], None, []
+    if isinstance(model, str) and model.startswith("expert") and model[6:].isdigit():
+        slot = int(model[6:])
+        if not 0 <= slot < n_experts:
+            raise ValueError("Unknown model variant")
+        trunk = core.unpack(
+            core.Trunk(t),
+            (run / "trunk.pt").read_bytes(),
+            expected_training=t,
+            label="trunk.pt",
+        ).eval().requires_grad_(False)
+        exp = core.unpack(
+            core.expert(slot, t),
+            (run / f"expert{slot}.pt").read_bytes(),
+            expected_training=t,
+            label=f"expert{slot}.pt",
+        ).eval().requires_grad_(False)
+        return trunk, [exp], None, [slot]
+    raise ValueError("Unknown model variant")
 
 
-def generate(run,model,prompt,max_bytes=64,temperature=.8,top_k=40,seed=42):
-    if not isinstance(prompt,str) or not prompt.strip() or len(prompt.encode('utf-8'))>8192:raise ValueError('Prompt: 1–8192 UTF-8 bytes')
-    if type(max_bytes) is not int or not 1<=max_bytes<=256:raise ValueError('Output length: 1–256 Bytes')
-    if not isinstance(temperature,(int,float)) or not math.isfinite(temperature) or not 0<=temperature<=2:raise ValueError('Temperature: 0–2')
-    if type(top_k) is not int or not 0<=top_k<=256:raise ValueError('Top-k: 0–256')
-    if type(seed) is not int or not 0<=seed<=2**31-1:raise ValueError('Seed: 0–2147483647')
-    if model not in {m['id'] for m in available(run)}:raise ValueError('This model variant has not been trained or saved yet')
-    trunk,experts,router,slots=load_variant(run,model)
-    prompt_raw=prompt.encode('utf-8');history=list(prompt_raw[-core.CTX:]);out=[]
-    rng=torch.Generator(device='cpu').manual_seed(seed);start=time.monotonic()
+def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=42, training=None):
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 8192:
+        raise ValueError("Prompt: 1–8192 UTF-8 bytes")
+    if type(max_bytes) is not int or not 1 <= max_bytes <= 256:
+        raise ValueError("Output length: 1–256 Bytes")
+    if not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or not 0 <= temperature <= 2:
+        raise ValueError("Temperature: 0–2")
+    if type(top_k) is not int or not 0 <= top_k <= 256:
+        raise ValueError("Top-k: 0–256")
+    if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
+        raise ValueError("Seed: 0–2147483647")
+    if model not in {m["id"] for m in available(run, training=training)}:
+        raise ValueError("This model variant has not been trained or saved yet")
+    trunk, experts, router, slots = load_variant(run, model, training=training)
+    ctx_len = trunk.ctx_len
+    prompt_raw = prompt.encode("utf-8")
+    history = list(prompt_raw[-ctx_len:])
+    out = []
+    rng = torch.Generator(device="cpu").manual_seed(seed)
+    start = time.monotonic()
     with torch.inference_mode():
         for _ in range(max_bytes):
-            x=torch.tensor([history[-core.CTX:]],dtype=torch.long)
-            logits=core.logits(trunk,x,experts,router)[0,-1].float()
-            if not torch.isfinite(logits).all():raise ValueError('Model produced invalid logits')
-            if temperature==0:n=int(logits.argmax())
+            x = torch.tensor([history[-ctx_len:]], dtype=torch.long)
+            logits = core.logits(trunk, x, experts, router)[0, -1].float()
+            if not torch.isfinite(logits).all():
+                raise ValueError("Model produced invalid logits")
+            if temperature == 0:
+                n = int(logits.argmax())
             else:
-                logits=logits/temperature
+                logits = logits / temperature
                 if top_k:
-                    values,indices=torch.topk(logits,top_k);n=int(indices[torch.multinomial(values.softmax(-1),1,generator=rng)].item())
-                else:n=int(torch.multinomial(logits.softmax(-1),1,generator=rng).item())
-            out.append(n);history.append(n)
-    return {'model':model,'expert_slots':slots,'continuation':bytes(out).decode('utf-8',errors='replace'),'generated_bytes':len(out),'context_bytes':core.CTX,'prompt_truncated':len(prompt_raw)>core.CTX,'seconds':round(time.monotonic()-start,3),'seed':seed}
+                    values, indices = torch.topk(logits, top_k)
+                    n = int(indices[torch.multinomial(values.softmax(-1), 1, generator=rng)].item())
+                else:
+                    n = int(torch.multinomial(logits.softmax(-1), 1, generator=rng).item())
+            out.append(n)
+            history.append(n)
+    return {
+        "model": model,
+        "expert_slots": slots,
+        "continuation": bytes(out).decode("utf-8", errors="replace"),
+        "generated_bytes": len(out),
+        "context_bytes": ctx_len,
+        "prompt_truncated": len(prompt_raw) > ctx_len,
+        "seconds": round(time.monotonic() - start, 3),
+        "seed": seed,
+    }
