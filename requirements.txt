@@ -3,3 +3,4 @@ Flask>=3,<4
 waitress>=3,<4
 safetensors>=0.4,<1
 numpy>=1.26,<3
+tokenizers>=0.15,<1

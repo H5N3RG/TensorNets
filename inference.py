@@ -11,6 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 import config
 import core
+import tokenizer
 
 ARCH = {"d": core.D, "layers": core.LAYERS, "heads": core.HEADS, "context": core.CTX, "expert_widths": core.WIDTHS, "vocab": 256}
 LEGACY_FORMAT = "tensornets-nursery-v1"
@@ -39,7 +40,7 @@ def _check_expected_arch(actual_training, actual_hash, expected_training, label=
         )
 
 
-def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=None, corpus_sha256=None):
+def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=None, corpus_sha256=None, tokenizer_sha256=None):
     """Store the exact accepted experts and trained router, independently of run/*.pt."""
     t = config.validate_training(training) if training is not None else config.default_training()
     n_experts = len(t["experts"])
@@ -57,6 +58,8 @@ def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=
         "arch_hash": ah,
         "training": json.dumps(config.arch_spec(t), sort_keys=True),
         "corpus_sha256": corpus_sha256 or "",
+        "tokenizer": json.dumps(t["tokenizer"], sort_keys=True),
+        "tokenizer_sha256": tokenizer_sha256 or "",
         "expert_slots": json.dumps(slots),
         "router": json.dumps(router is not None),
         "created_unix": str(time.time()),
@@ -201,24 +204,39 @@ def load_variant(run, model, training=None):
     raise ValueError("Unknown model variant")
 
 
-def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=42, training=None):
+def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=42, training=None, tok=None):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 8192:
         raise ValueError("Prompt: 1–8192 UTF-8 bytes")
     if type(max_bytes) is not int or not 1 <= max_bytes <= 256:
         raise ValueError("Output length: 1–256 Bytes")
     if not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or not 0 <= temperature <= 2:
         raise ValueError("Temperature: 0–2")
-    if type(top_k) is not int or not 0 <= top_k <= 256:
-        raise ValueError("Top-k: 0–256")
     if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
         raise ValueError("Seed: 0–2147483647")
     if model not in {m["id"] for m in available(run, training=training)}:
         raise ValueError("This model variant has not been trained or saved yet")
-    trunk, experts, router, slots = load_variant(run, model, training=training)
+
+    run_path = Path(run)
+    if model == "merged":
+        enforce = _run_training(run_path, training) if (training is not None or (run_path / "run.json").is_file()) else None
+        trunk, experts, router, slots, eff_training, _ = load_merged_with_meta(run_path / "merged.safetensors", expected_training=enforce)
+    else:
+        eff_training = _run_training(run_path, training)
+        trunk, experts, router, slots = load_variant(run_path, model, training=eff_training)
+
+    if tok is None:
+        tok = tokenizer.load_tokenizer(eff_training, run_dir=run_path)
+    max_k = max(256, tok.vocab_size)
+    if type(top_k) is not int or not 0 <= top_k <= max_k:
+        raise ValueError(f"Top-k: 0–{max_k}")
+
     ctx_len = trunk.ctx_len
-    prompt_raw = prompt.encode("utf-8")
-    history = list(prompt_raw[-ctx_len:])
+    prompt_ids = tok.encode(prompt)
+    if not prompt_ids:
+        raise ValueError("Prompt encoded to 0 tokens")
+    history = list(prompt_ids[-ctx_len:])
     out = []
+    eos_id = tok.eos_id
     rng = torch.Generator(device="cpu").manual_seed(seed)
     start = time.monotonic()
     with torch.inference_mode():
@@ -232,19 +250,25 @@ def generate(run, model, prompt, max_bytes=64, temperature=0.8, top_k=40, seed=4
             else:
                 logits = logits / temperature
                 if top_k:
-                    values, indices = torch.topk(logits, top_k)
+                    k = min(top_k, logits.shape[-1])
+                    values, indices = torch.topk(logits, k)
                     n = int(indices[torch.multinomial(values.softmax(-1), 1, generator=rng)].item())
                 else:
                     n = int(torch.multinomial(logits.softmax(-1), 1, generator=rng).item())
+            if eos_id is not None and n == eos_id:
+                break
             out.append(n)
             history.append(n)
+    continuation = tok.decode(out)
     return {
         "model": model,
         "expert_slots": slots,
-        "continuation": bytes(out).decode("utf-8", errors="replace"),
-        "generated_bytes": len(out),
+        "continuation": continuation,
+        "generated_bytes": len(out) if tok.type == "byte" else len(continuation.encode("utf-8")),
+        "generated_tokens": len(out),
+        "tokenizer_type": tok.type,
         "context_bytes": ctx_len,
-        "prompt_truncated": len(prompt_raw) > ctx_len,
+        "prompt_truncated": len(prompt_ids) > ctx_len,
         "seconds": round(time.monotonic() - start, 3),
         "seed": seed,
     }

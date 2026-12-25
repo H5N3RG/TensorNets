@@ -7,9 +7,12 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+import numpy as np
 import config
 import core
+import dataset
 import pairing
+import tokenizer
 
 PROTOCOL = 3
 
@@ -114,6 +117,8 @@ def run(job):
     artifacts = job.get("artifacts") or {}
     corpus_path = artifacts.get("corpus") or "/api/corpus"
     trunk_path = artifacts.get("trunk") or "/api/trunk"
+    tokenizer_path = artifacts.get("tokenizer")
+    resume_path = artifacts.get("resume")
     upload_path = artifacts.get("upload") or f"/api/upload?name={label}"
 
     mcfg = training["model"]
@@ -127,23 +132,54 @@ def run(job):
     grad_clip = hp["grad_clip"]
     weight_decay = hp["weight_decay"]
     tv_split = hp["train_val_split"]
+    grad_accum = hp.get("grad_accum_steps", 1)
+    warmup = hp.get("warmup_steps", 0)
+    min_lr_ratio = hp.get("min_lr_ratio", 1.0)
 
     shard = job.get("shard")
     shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else n_experts
-    sh = core.split(call(corpus_path), n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
-    all_train = b"".join(x for x, _ in sh)
+    shards_dir = (training.get("corpus") or {}).get("shards_dir") or ""
+    sdir_path = Path(shards_dir) if shards_dir else None
+    if sdir_path is not None and not sdir_path.is_absolute():
+        sdir_path = config.ROOT / sdir_path
+
+    if sdir_path is not None and (sdir_path / dataset.MANIFEST_NAME).is_file():
+        corpus_data = dataset.ShardDataset(sdir_path)
+    else:
+        raw_corpus = call(corpus_path)
+        if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+            if tokenizer_path:
+                tok = tokenizer.BPETokenizer.from_json(call(tokenizer_path))
+            else:
+                tok = tokenizer.load_tokenizer(training)
+            corpus_data = np.asarray(tok.encode(raw_corpus), dtype=np.int64)
+        else:
+            corpus_data = raw_corpus
+
+    sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
+    all_train = core.join_shards(x for x, _ in sh)
 
     def report(s, n, l):
         print(f"TRAIN {label} · Step {s}/{n} · Loss {l:.5f}", flush=True)
         return call("/api/progress", {"name": a.name, "job": label, "step": s, "total": n, "loss": l})
 
+    resume_meta = None
+    train_state = {}
+
     if t == "trunk":
         core.seed_all(seed)
         m = core.Trunk(training).to(dev)
+        if job.get("resume") and resume_path:
+            raw_ckpt = call(resume_path)
+            resume_meta, state = core.inspect_checkpoint(raw_ckpt)
+            core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
+            m.load_state_dict(state)
         core.train(
             m.parameters(), lambda x: core.logits(m, x), all_train, job["steps"], dev, report,
             lr=hp["lr"]["trunk"], size=hp["batch_size"]["trunk"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed, precision=resolved,
+            grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
+            resume_meta=resume_meta, state_out=train_state,
         )
     elif t == "expert":
         trunk_raw = call(trunk_path)
@@ -151,21 +187,43 @@ def run(job):
         shard_index = shard["index"] if isinstance(shard, dict) and shard.get("index") is not None else slot
         core.seed_all(seed + slot + 1)
         m = core.expert(slot, training).to(dev)
+        if job.get("resume") and resume_path:
+            raw_ckpt = call(resume_path)
+            resume_meta, state = core.inspect_checkpoint(raw_ckpt)
+            core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
+            m.load_state_dict(state)
         core.train(
             m.parameters(), lambda x: core.logits(trunk, x, [m]), sh[shard_index][0], job["steps"], dev, report,
             lr=hp["lr"]["expert"], size=hp["batch_size"]["expert"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed + slot + 1, precision=resolved,
+            grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
+            resume_meta=resume_meta, state_out=train_state,
         )
     else:
         core.seed_all(seed)
         m = core.baseline_model(training).to(dev)
+        if job.get("resume") and resume_path:
+            raw_ckpt = call(resume_path)
+            resume_meta, state = core.inspect_checkpoint(raw_ckpt)
+            core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
+            m.load_state_dict(state)
         tr_m, exps, rtr = core.baseline_parts(m, n_experts)
         core.train(
             m.parameters(), lambda x: core.logits(tr_m, x, exps, rtr), all_train, job["steps"], dev, report,
             lr=hp["lr"]["baseline"], size=hp["batch_size"]["baseline"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed, precision=resolved,
+            grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
+            resume_meta=resume_meta, state_out=train_state,
         )
-    payload = core.pack(m, kind=t, slot=slot if t == "expert" else None, run_id=run_id, training=training)
+    payload = core.pack(
+        m,
+        kind=t,
+        slot=slot if t == "expert" else None,
+        run_id=run_id,
+        training=training,
+        optimizer_state_dict=train_state.get("optimizer_state_dict"),
+        step=train_state.get("step"),
+    )
     call(upload_path, payload)
 
 

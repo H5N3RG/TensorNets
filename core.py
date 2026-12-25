@@ -1,13 +1,16 @@
 """Model, data, checkpoint envelopes, and training loop (CPU or GPU)."""
 import contextlib
 import io
+import math
 import os
 import platform
 import random
 import re
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint as _ckpt
 import config
 
 # Legacy module-level defaults retained for backward compatibility.
@@ -40,6 +43,50 @@ def seed_all(seed):
         torch.cuda.manual_seed_all(seed)
 
 
+class RMSNorm(nn.Module):
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x):
+        norm = x.float().pow(2).mean(-1, keepdim=True).add(self.eps).rsqrt()
+        return (x.float() * norm).type_as(x) * self.weight
+
+
+def _swiglu_hidden(d_model, ffn_mult):
+    raw = int(ffn_mult * d_model * 2 / 3)
+    align = 64 if d_model >= 256 else 8
+    return max(align, ((raw + align - 1) // align) * align)
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, d_model, hidden_dim):
+        super().__init__()
+        self.w_gate = nn.Linear(d_model, hidden_dim, bias=False)
+        self.w_up = nn.Linear(d_model, hidden_dim, bias=False)
+        self.w_down = nn.Linear(hidden_dim, d_model, bias=False)
+
+    def forward(self, x):
+        return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))
+
+
+def _build_rope_cache(ctx_len, head_dim, theta=10000.0):
+    inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
+    pos = torch.arange(ctx_len, dtype=torch.float32)
+    freqs = torch.outer(pos, inv_freq)
+    return freqs.cos(), freqs.sin()
+
+
+def _apply_rope(x, cos, sin):
+    # x: (B, H, T, head_dim)
+    T = x.shape[2]
+    c = cos[:T].to(dtype=x.dtype).unsqueeze(0).unsqueeze(0)
+    s = sin[:T].to(dtype=x.dtype).unsqueeze(0).unsqueeze(0)
+    x1, x2 = x[..., ::2], x[..., 1::2]
+    return torch.stack((x1 * c - x2 * s, x1 * s + x2 * c), dim=-1).flatten(-2)
+
+
 class Block(nn.Module):
     def __init__(self, d_model=D, n_heads=HEADS, ffn_mult=4):
         super().__init__()
@@ -58,42 +105,183 @@ class Block(nn.Module):
         return x + self.ff(self.n2(x))
 
 
+class ModernBlock(nn.Module):
+    """Pre-RMSNorm Transformer block with RoPE, GQA, and SwiGLU."""
+
+    def __init__(self, d_model, n_heads, n_kv_heads=None, ffn_mult=4):
+        super().__init__()
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.n_kv_heads = n_kv_heads or n_heads
+        self.head_dim = d_model // n_heads
+        self.n_rep = n_heads // self.n_kv_heads
+
+        self.n1 = RMSNorm(d_model)
+        self.q_proj = nn.Linear(d_model, n_heads * self.head_dim, bias=False)
+        self.k_proj = nn.Linear(d_model, self.n_kv_heads * self.head_dim, bias=False)
+        self.v_proj = nn.Linear(d_model, self.n_kv_heads * self.head_dim, bias=False)
+        self.o_proj = nn.Linear(d_model, d_model, bias=False)
+
+        self.n2 = RMSNorm(d_model)
+        self.ff = SwiGLU(d_model, _swiglu_hidden(d_model, ffn_mult))
+
+    def forward(self, x, cos, sin):
+        B, T, _ = x.shape
+        h = self.n1(x)
+        q = self.q_proj(h).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k = self.k_proj(h).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(h).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        q = _apply_rope(q, cos, sin)
+        k = _apply_rope(k, cos, sin)
+        if self.n_rep > 1:
+            k = k.repeat_interleave(self.n_rep, dim=1)
+            v = v.repeat_interleave(self.n_rep, dim=1)
+        a = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        x = x + self.o_proj(a.transpose(1, 2).reshape(B, T, self.d_model))
+        return x + self.ff(self.n2(x))
+
+
+class ModernExpert(nn.Module):
+    """RMSNorm + SwiGLU residual expert with zero-initialized output projection."""
+
+    def __init__(self, d_model, width):
+        super().__init__()
+        self.norm = RMSNorm(d_model)
+        self.ff = SwiGLU(d_model, width)
+        nn.init.zeros_(self.ff.w_down.weight)
+
+    def forward(self, x):
+        return self.ff(self.norm(x))
+
+
 class Trunk(nn.Module):
     def __init__(self, cfg=None):
         super().__init__()
         m = _model_cfg(cfg)
+        self.arch_type = m.get("arch_type", "classic")
         self.d_model = m["d_model"]
         self.n_layers = m["n_layers"]
         self.n_heads = m["n_heads"]
+        self.n_kv_heads = m.get("n_kv_heads") or self.n_heads
         self.ctx_len = m["ctx_len"]
         self.ffn_mult = m.get("ffn_mult", 4)
         self.vocab_size = m.get("vocab_size", 256)
+        self.grad_checkpointing = bool(m.get("grad_checkpointing", False))
+
         self.tok = nn.Embedding(self.vocab_size, self.d_model)
-        self.pos = nn.Embedding(self.ctx_len, self.d_model)
-        self.blocks = nn.ModuleList(Block(self.d_model, self.n_heads, self.ffn_mult) for _ in range(self.n_layers))
-        self.norm = nn.LayerNorm(self.d_model)
-        for e in (self.tok, self.pos):
-            nn.init.normal_(e.weight, std=0.02)
+        nn.init.normal_(self.tok.weight, std=0.02)
+
+        if self.arch_type == "modern":
+            head_dim = self.d_model // self.n_heads
+            cos, sin = _build_rope_cache(self.ctx_len, head_dim)
+            self.register_buffer("rope_cos", cos, persistent=False)
+            self.register_buffer("rope_sin", sin, persistent=False)
+            self.blocks = nn.ModuleList(
+                ModernBlock(self.d_model, self.n_heads, self.n_kv_heads, self.ffn_mult)
+                for _ in range(self.n_layers)
+            )
+            self.norm = RMSNorm(self.d_model)
+        else:
+            self.pos = nn.Embedding(self.ctx_len, self.d_model)
+            nn.init.normal_(self.pos.weight, std=0.02)
+            self.blocks = nn.ModuleList(Block(self.d_model, self.n_heads, self.ffn_mult) for _ in range(self.n_layers))
+            self.norm = nn.LayerNorm(self.d_model)
 
     def forward(self, x):
+        if self.arch_type == "modern":
+            h = self.tok(x)
+            for b in self.blocks:
+                if self.grad_checkpointing and self.training and h.requires_grad:
+                    h = _ckpt.checkpoint(b, h, self.rope_cos, self.rope_sin, use_reentrant=False)
+                else:
+                    h = b(h, self.rope_cos, self.rope_sin)
+            return self.norm(h)
         h = self.tok(x) + self.pos.weight[:x.shape[1]]
         for b in self.blocks:
-            h = b(h)
+            if self.grad_checkpointing and self.training and h.requires_grad:
+                h = _ckpt.checkpoint(b, h, use_reentrant=False)
+            else:
+                h = b(h)
         return self.norm(h)
 
 
 def expert(slot, cfg=None, *, width=None, d_model=None):
     m = _model_cfg(cfg)
     d = d_model if d_model is not None else m["d_model"]
+    arch_type = m.get("arch_type", "classic")
     if width is None:
         widths = _expert_widths(cfg)
         if not 0 <= slot < len(widths):
             raise ValueError(f"Expert slot {slot} out of range (0..{len(widths) - 1}).")
         width = widths[slot]
+    if arch_type == "modern":
+        return ModernExpert(d, width)
     mod = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, width), nn.GELU(), nn.Linear(width, d))
     nn.init.zeros_(mod[-1].weight)
     nn.init.zeros_(mod[-1].bias)
     return mod
+
+
+def count_parameters(training_cfg):
+    """Exact analytical parameter count without instantiating tensors or needing a GPU."""
+    t = config.validate_training(training_cfg)
+    m = t["model"]
+    d = m["d_model"]
+    L = m["n_layers"]
+    H = m["n_heads"]
+    H_kv = m.get("n_kv_heads") or H
+    head_dim = d // H
+    V = m["vocab_size"]
+    C = m["ctx_len"]
+    ffn_mult = m["ffn_mult"]
+    arch_type = m.get("arch_type", "classic")
+
+    if arch_type == "modern":
+        ff_hidden = _swiglu_hidden(d, ffn_mult)
+        per_block = (
+            d  # n1 RMSNorm
+            + d * (H * head_dim)  # q_proj
+            + d * (H_kv * head_dim)  # k_proj
+            + d * (H_kv * head_dim)  # v_proj
+            + (H * head_dim) * d  # o_proj
+            + d  # n2 RMSNorm
+            + 3 * d * ff_hidden  # SwiGLU w_gate, w_up, w_down
+        )
+        trunk_params = V * d + L * per_block + d
+        expert_params = [d + 3 * d * e["width"] for e in t["experts"]]
+    else:
+        ff_dim = ffn_mult * d
+        per_block = (
+            2 * d + 2 * d  # n1, n2 LayerNorm (weight + bias)
+            + (3 * d * d + 3 * d)  # qkv Linear
+            + (d * d + d)  # out Linear
+            + (ff_dim * d + ff_dim) + (d * ff_dim + d)  # ff MLP
+        )
+        trunk_params = V * d + C * d + L * per_block + 2 * d
+        expert_params = [
+            2 * d + (e["width"] * d + e["width"]) + (d * e["width"] + d)
+            for e in t["experts"]
+        ]
+
+    n_exp = len(expert_params)
+    router_params = (d * n_exp + n_exp) if n_exp > 1 else 0
+    total = trunk_params + sum(expert_params) + router_params
+    active = total
+    # Rough VRAM estimates in GB (AdamW fp32 master weights+grads+moments = 16 B/param + activation headroom)
+    gb = 1024 ** 3
+    return {
+        "trunk": trunk_params,
+        "experts": expert_params,
+        "router": router_params,
+        "total": total,
+        "active_per_token": active,
+        "vram_estimate_gb": {
+            "trunk_fp16_train": round((trunk_params * 16) / gb + 0.8, 2),
+            "trunk_fp32_train": round((trunk_params * 16) / gb + 1.4, 2),
+            "total_fp16_train": round((total * 16) / gb + 1.0, 2),
+            "total_fp16_infer": round((total * 2) / gb + 0.25, 2),
+        },
+    }
 
 
 def baseline_model(cfg=None):
@@ -123,7 +311,9 @@ def logits(trunk, x, experts=(), router=None):
 
 
 def split(data, n=3, train_val_split=0.95, ctx_len=None):
-    """Split data into n contiguous shards, each with train_val_split training data."""
+    """Split bytes, token array, or ShardDataset into n (train, val) shards."""
+    if hasattr(data, "split") and callable(data.split) and not isinstance(data, (bytes, bytearray, str)):
+        return data.split(n=n, train_val_split=train_val_split, ctx_len=ctx_len)
     if type(n) is not int or n < 1:
         raise ValueError(f"Number of shards must be >= 1, got {n!r}.")
     if not 0.0 < train_val_split < 1.0:
@@ -134,20 +324,50 @@ def split(data, n=3, train_val_split=0.95, ctx_len=None):
     if ctx_len is not None:
         need = ctx_len + 2
         if cut < need or val_len < need:
+            unit = "bytes" if isinstance(data, (bytes, bytearray)) else "tokens"
             min_total = n * int(need / min(train_val_split, 1.0 - train_val_split)) + n
             raise ValueError(
-                f"Corpus ({len(data):,} bytes) is too small for {n} shard(s) with ctx_len={ctx_len} "
-                f"and train_val_split={train_val_split}: need at least {need} bytes per train/val split "
-                f"(~{min_total:,} bytes total)."
+                f"Corpus ({len(data):,} {unit}) is too small for {n} shard(s) with ctx_len={ctx_len} "
+                f"and train_val_split={train_val_split}: need at least {need} {unit} per train/val split "
+                f"(~{min_total:,} {unit} total)."
             )
     parts = [data[i * shard_len:(i + 1) * shard_len] for i in range(n)]
     return [(p[:cut], p[cut:]) for p in parts]
 
 
+def join_shards(slices):
+    """Combine multiple train or val slices without copying when using ShardSlice."""
+    slices = list(slices)
+    if not slices:
+        return b""
+    first = slices[0]
+    if isinstance(first, (bytes, bytearray)):
+        return b"".join(slices)
+    if isinstance(first, np.ndarray):
+        return np.concatenate(slices)
+    if hasattr(first, "sample_batch"):
+        import dataset
+        return dataset.MultiSlice(slices)
+    out = []
+    for s in slices:
+        out.extend(s)
+    return np.asarray(out, dtype=np.int64)
+
+
 def batch(data, size, rng, dev, ctx_len=CTX):
+    if hasattr(data, "sample_batch"):
+        return data.sample_batch(size, rng, dev, ctx_len)
     max_start = len(data) - ctx_len - 1
     if max_start <= 0:
-        raise ValueError(f"Data slice ({len(data)} bytes) is too small for ctx_len={ctx_len}.")
+        unit = "bytes" if isinstance(data, (bytes, bytearray)) else "tokens"
+        raise ValueError(f"Data slice ({len(data)} {unit}) is too small for ctx_len={ctx_len}.")
+    if isinstance(data, np.ndarray):
+        arr = np.empty((size, ctx_len + 1), dtype=np.int64)
+        for idx in range(size):
+            off = rng.randrange(max_start)
+            arr[idx] = data[off:off + ctx_len + 1]
+        t = torch.from_numpy(arr).to(device=dev)
+        return t[:, :-1], t[:, 1:]
     xs = [data[i:i + ctx_len + 1] for i in (rng.randrange(max_start) for _ in range(size))]
     t = torch.tensor([list(x) for x in xs], device=dev)
     return t[:, :-1], t[:, 1:]
@@ -169,40 +389,101 @@ def evaluate(fwd, data, dev, n=20, batch_size=8, ctx_len=CTX, seed=0, precision=
     return sum(loss_of(fwd, data, batch_size, rng, dev, ctx_len=ctx_len, precision=precision).item() for _ in range(n)) / n
 
 
-def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
-          ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None, precision="fp32"):
-    """Train params. precision fp16/bf16 enables autocast; fp16 on CUDA also uses a GradScaler.
+def lr_at_step(step, total_steps, base_lr, warmup_steps=0, min_lr_ratio=1.0):
+    """Linear warmup + cosine LR decay; constant base_lr when warmup_steps=0 and min_lr_ratio=1.0."""
+    if warmup_steps <= 0 and min_lr_ratio >= 1.0:
+        return float(base_lr)
+    if warmup_steps > 0 and step <= warmup_steps:
+        return float(base_lr) * (step / warmup_steps)
+    decay_steps = max(1, total_steps - warmup_steps)
+    progress = min(1.0, max(0.0, (step - warmup_steps) / decay_steps))
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return float(base_lr) * (min_lr_ratio + (1.0 - min_lr_ratio) * cosine)
 
-    fp32 (the default) runs exactly the previous code path.
-    """
+
+def _cpu_opt_state(opt_state):
+    """Move optimizer state tensors to CPU for portable checkpoint serialization."""
+    out = {"param_groups": opt_state["param_groups"], "state": {}}
+    for pid, st in opt_state["state"].items():
+        out["state"][pid] = {
+            k: (v.detach().cpu() if isinstance(v, torch.Tensor) else v)
+            for k, v in st.items()
+        }
+    return out
+
+
+def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
+          ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None, precision="fp32",
+          grad_accum_steps=1, warmup_steps=0, min_lr_ratio=1.0,
+          resume_meta=None, state_out=None):
+    """Train params with optional AMP, Cosine+Warmup LR, Gradient Accumulation, and Resume."""
     params = list(params)
+    grad_accum_steps = max(1, int(grad_accum_steps))
+    warmup_steps = max(0, int(warmup_steps))
+    min_lr_ratio = float(min_lr_ratio)
     precision, note = resolve_precision(precision, dev)
     if note:
         print(note, flush=True)
     scaler = make_grad_scaler(dev, precision)
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
-    rng = random.Random(seed) if seed is not None else random.Random()
-    for step in range(1, steps + 1):
-        loss = loss_of(fwd, data, size, rng, dev, ctx_len=ctx_len, precision=precision)
+
+    start_step = 0
+    best_val_loss = None
+    if isinstance(resume_meta, dict):
+        if isinstance(resume_meta.get("step"), int) and resume_meta["step"] >= 0:
+            start_step = resume_meta["step"]
+        best_val_loss = resume_meta.get("best_val_loss")
+        if resume_meta.get("optimizer_state_dict") is not None:
+            opt.load_state_dict(resume_meta["optimizer_state_dict"])
+            for st in opt.state.values():
+                for k, v in st.items():
+                    if isinstance(v, torch.Tensor):
+                        st[k] = v.to(dev)
+
+    total_steps = start_step + steps
+    rng = random.Random(seed + start_step if seed is not None else None) if seed is not None else random.Random()
+    use_schedule = warmup_steps > 0 or min_lr_ratio < 1.0
+    last_loss = None
+
+    for step in range(start_step + 1, total_steps + 1):
+        if use_schedule:
+            cur_lr = lr_at_step(step, total_steps, lr, warmup_steps=warmup_steps, min_lr_ratio=min_lr_ratio)
+            for pg in opt.param_groups:
+                pg["lr"] = cur_lr
         opt.zero_grad()
+        accum_loss = 0.0
+        for _ in range(grad_accum_steps):
+            loss = loss_of(fwd, data, size, rng, dev, ctx_len=ctx_len, precision=precision)
+            accum_loss += loss.item() / grad_accum_steps
+            scaled_loss = loss / grad_accum_steps if grad_accum_steps > 1 else loss
+            if scaler is not None:
+                scaler.scale(scaled_loss).backward()
+            else:
+                scaled_loss.backward()
         if scaler is not None:
-            scaler.scale(loss).backward()
             if grad_clip and grad_clip > 0:
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(params, grad_clip)
             scaler.step(opt)
             scaler.update()
         else:
-            loss.backward()
             if grad_clip and grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(params, grad_clip)
             opt.step()
-        if step % 10 == 0 or step == steps:
-            report(step, steps, loss.item())
+        last_loss = accum_loss
+        if step % 10 == 0 or step == total_steps:
+            report(step, total_steps, accum_loss)
+
+    if isinstance(state_out, dict):
+        state_out["step"] = total_steps
+        state_out["optimizer_state_dict"] = _cpu_opt_state(opt.state_dict())
+        state_out["best_val_loss"] = best_val_loss
+        state_out["last_loss"] = last_loss
     return precision
 
 
-def pack(m, *, kind=None, slot=None, run_id=None, training=None):
+def pack(m, *, kind=None, slot=None, run_id=None, training=None,
+         optimizer_state_dict=None, step=None, best_val_loss=None):
     state = {k: v.cpu() for k, v in m.state_dict().items()}
     b = io.BytesIO()
     if training is not None:
@@ -215,6 +496,12 @@ def pack(m, *, kind=None, slot=None, run_id=None, training=None):
             "training": config.arch_spec(training),
             "state_dict": state,
         }
+        if step is not None:
+            envelope["step"] = int(step)
+        if best_val_loss is not None:
+            envelope["best_val_loss"] = float(best_val_loss)
+        if optimizer_state_dict is not None:
+            envelope["optimizer_state_dict"] = _cpu_opt_state(optimizer_state_dict)
         torch.save(envelope, b)
     else:
         torch.save(state, b)

@@ -20,12 +20,15 @@ from flask import Flask, Response, request, send_file
 from waitress import create_server
 import torch
 import torch.nn as nn
+import numpy as np
 import broker
 import config
 import core
+import dataset
 import eventlog
 import inference
 import pairing
+import tokenizer
 
 ROOT = Path(__file__).parent
 RUN = ROOT / "run"
@@ -111,22 +114,39 @@ def own_capabilities():
     return coordinator_capabilities
 
 
-def corpus_path():
-    rel = settings["training"]["corpus"]["path"]
+def corpus_path(training=None):
+    t = training or settings["training"]
+    rel = t["corpus"]["path"]
     p = Path(rel)
     return p if p.is_absolute() else ROOT / p
 
 
-def corpus_sha256():
-    p = corpus_path()
+def shards_dir_path(training=None):
+    t = training or settings["training"]
+    rel = (t.get("corpus") or {}).get("shards_dir") or ""
+    if not rel:
+        return None
+    p = Path(rel)
+    return p if p.is_absolute() else ROOT / p
+
+
+def corpus_sha256(training=None):
+    sdir = shards_dir_path(training)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        return hashlib.sha256((sdir / dataset.MANIFEST_NAME).read_bytes()).hexdigest()
+    p = corpus_path(training)
     if not p.is_file():
         return ""
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def corpus_ready():
-    p = corpus_path()
-    min_b = settings["training"]["corpus"]["min_bytes"]
+def corpus_ready(training=None):
+    t = training or settings["training"]
+    sdir = shards_dir_path(t)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        return True
+    p = corpus_path(t)
+    min_b = t["corpus"]["min_bytes"]
     return p.is_file() and p.stat().st_size >= min_b
 
 
@@ -257,12 +277,27 @@ def num_experts():
 detect_initial_run()
 
 
-def shards(training=None):
+def shards(training=None, *, run_dir=None):
     t = training or settings["training"]
     n = len(t["experts"])
     hp = t["hyperparameters"]
+    sdir = shards_dir_path(t)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        ds = dataset.ShardDataset(sdir)
+        return ds.split(n=n, train_val_split=hp["train_val_split"], ctx_len=t["model"]["ctx_len"])
+    raw = corpus_path(t).read_bytes()
+    if (t.get("tokenizer") or {}).get("type", "byte") == "bpe":
+        rdir = run_dir or active_run_dir()
+        if rdir is not None:
+            tok = tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=corpus_path(t))
+        else:
+            found = tokenizer.resolve_tokenizer_path(t)
+            tok = tokenizer.BPETokenizer.from_file(found) if found else tokenizer.BPETokenizer.train([corpus_path(t)], vocab_size=t["tokenizer"]["vocab_size"])
+        data = np.asarray(tok.encode(raw), dtype=np.int64)
+    else:
+        data = raw
     return core.split(
-        corpus_path().read_bytes(),
+        data,
         n=n,
         train_val_split=hp["train_val_split"],
         ctx_len=t["model"]["ctx_len"],
@@ -298,7 +333,8 @@ def merge(run_id):
         eval_bs = hp["eval_batch_size"]
         seed = hp["seed"]
 
-        sh = shards(training)
+        sh = shards(training, run_dir=rdir)
+        run_tok = tokenizer.ensure_run_tokenizer(training, rdir, corpus_path=corpus_path(training) if corpus_path(training).is_file() else None)
         trunk = core.unpack(
             core.Trunk(training),
             (rdir / "trunk.pt").read_bytes(),
@@ -327,8 +363,8 @@ def merge(run_id):
                 good.append(e)
                 good_slots.append(i)
         result["gate"] = gate
-        val = b"".join(v for _, v in sh)
-        tr = b"".join(t for t, _ in sh)
+        val = core.join_shards(v for _, v in sh)
+        tr = core.join_shards(t for t, _ in sh)
         router = None
         if len(good) > 1:
             result["status"] = "Training router …"
@@ -349,6 +385,9 @@ def merge(run_id):
                 weight_decay=hp["weight_decay"],
                 seed=seed,
                 precision=mprec_resolved,
+                grad_accum_steps=hp.get("grad_accum_steps", 1),
+                warmup_steps=hp.get("warmup_steps", 0),
+                min_lr_ratio=hp.get("min_lr_ratio", 1.0),
             )
         result["stamm"] = core.evaluate(lambda x: core.logits(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         result["merged"] = core.evaluate(lambda x: core.logits(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
@@ -370,7 +409,8 @@ def merge(run_id):
             router,
             training=training,
             run_id=run_id,
-            corpus_sha256=meta.get("corpus_sha256") or corpus_sha256(),
+            corpus_sha256=meta.get("corpus_sha256") or corpus_sha256(training),
+            tokenizer_sha256=run_tok.sha256(),
         )
         result["status"] = f"Done: {len(good)} experts accepted; Safetensors saved."
         event("Merge", result["status"])
@@ -760,33 +800,38 @@ class H:
             except Exception as ex:
                 return s.send({"error": str(ex)}, code=400)
 
-        # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|upload)
-        run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|upload)$", u.path)
+        # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|upload)
+        run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|tokenizer|upload)$", u.path)
         if run_match:
             rid, action = run_match.group(1), run_match.group(2)
             try:
                 if not settings["roles"]["coordinator"]:
                     return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
-                if action in ("corpus", "trunk") and request.method != "GET":
+                if action in ("corpus", "trunk", "tokenizer") and request.method != "GET":
                     return s.send({"error": "Method not allowed"}, code=405)
                 if action == "upload" and request.method != "POST":
                     return s.send({"error": "Method not allowed"}, code=405)
                 meta = load_run_meta(rid)
                 rdir = run_dir_for(rid)
                 if action == "corpus":
-                    if not corpus_ready():
+                    if not corpus_ready(meta["training"]):
                         return s.send({"error": "Corpus missing"}, code=409)
-                    return s.send(corpus_path().read_bytes(), "application/octet-stream")
+                    return s.send(corpus_path(meta["training"]).read_bytes(), "application/octet-stream")
                 if action == "trunk":
                     tpath = rdir / "trunk.pt"
                     if not tpath.exists():
                         return s.send({"error": "Trunk missing"}, code=409)
                     return s.send(tpath.read_bytes(), "application/octet-stream")
+                if action == "tokenizer":
+                    tkpath = rdir / "tokenizer.json"
+                    if not tkpath.is_file():
+                        return s.send({"error": "Tokenizer missing"}, code=409)
+                    return s.send(tkpath.read_bytes(), "application/json")
                 if action == "upload":
                     size = request.content_length or 0
                     if size < 0:
                         raise ValueError("Invalid length")
-                    if size > 50_000_000:
+                    if size > 2_500_000_000:
                         return s.send({"error": "Request too large"}, code=413)
                     raw = request.get_data(cache=False)
                     body, code = _handle_upload(rdir, rid, meta["training"], q.get("name", ""), raw)
@@ -1407,24 +1452,34 @@ class H:
                     steps = int(d.get("steps") or default_steps)
                     if not 1 <= steps <= 1_000_000:
                         raise ValueError("Invalid step count")
-                    rid, _, run_training = ensure_active_run()
+                    rid, rdir_active, run_training = ensure_active_run()
+                    if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+                        tokenizer.ensure_run_tokenizer(
+                            run_training,
+                            rdir_active,
+                            corpus_path=corpus_path(run_training) if corpus_path(run_training).is_file() else None,
+                        )
                     run_ah = config.arch_hash(run_training)
                     job_id = f"j-{next(_job_seq):06d}"
+                    job_artifacts = {
+                        "corpus": f"/api/runs/{rid}/corpus",
+                        "trunk": f"/api/runs/{rid}/trunk",
+                        "upload": f"/api/runs/{rid}/upload?name={label}",
+                    }
+                    if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+                        job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
                     jobs[name] = {
                         "job_id": job_id,
                         "run_id": rid,
                         "type": typ,
                         "slot": slot,
                         "steps": steps,
+                        "resume": bool(d.get("resume", False)),
                         "arch_hash": run_ah,
                         "training": run_training,
                         "precision": settings["hardware"].get("precision", "auto"),
                         "shard": {"index": slot, "count": len(run_training["experts"])} if typ == "expert" else None,
-                        "artifacts": {
-                            "corpus": f"/api/runs/{rid}/corpus",
-                            "trunk": f"/api/runs/{rid}/trunk",
-                            "upload": f"/api/runs/{rid}/upload?name={label}",
-                        },
+                        "artifacts": job_artifacts,
                     }
                     worker_errors.pop(name, None)
                     event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")

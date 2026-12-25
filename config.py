@@ -23,15 +23,26 @@ BROKER_TOKEN_FILE = STATE / 'broker_token'
 
 SCHEMA_VERSION = 2
 
+ARCH_TYPES = ('classic', 'modern')
+TOKENIZER_TYPES = ('byte', 'bpe')
+
 _DEFAULT_TRAINING = {
     'preset': 'default',
     'model': {
+        'arch_type': 'classic',
         'd_model': 256,
         'n_layers': 4,
         'n_heads': 4,
+        'n_kv_heads': None,
         'ctx_len': 256,
         'ffn_mult': 4,
         'vocab_size': 256,
+        'grad_checkpointing': False,
+    },
+    'tokenizer': {
+        'type': 'byte',
+        'vocab_size': 256,
+        'path': '',
     },
     'experts': [
         {'name': 'small', 'width': 128},
@@ -42,6 +53,9 @@ _DEFAULT_TRAINING = {
         'steps': {'trunk': 2000, 'expert': 600, 'baseline': None, 'router': 200},
         'lr': {'trunk': 0.0003, 'expert': 0.001, 'baseline': 0.0003, 'router': 0.003},
         'batch_size': {'trunk': 16, 'expert': 16, 'baseline': 16, 'router': 8},
+        'grad_accum_steps': 1,
+        'warmup_steps': 0,
+        'min_lr_ratio': 1.0,
         'grad_clip': 1.0,
         'weight_decay': 0.01,
         'train_val_split': 0.95,
@@ -52,6 +66,7 @@ _DEFAULT_TRAINING = {
     'corpus': {
         'source': 'upload',
         'path': 'corpus.txt',
+        'shards_dir': '',
         'min_bytes': 20001,
         'max_bytes': 50_000_000,
     },
@@ -115,6 +130,77 @@ PRESETS = {
             },
         },
         'hardware': {'device': 'cuda', 'precision': 'bf16'},
+    },
+    'modern-tiny': {
+        'description': 'Fast modern LLM test preset (RMSNorm, RoPE, SwiGLU, GQA, BPE 2k) for CPU/laptop.',
+        'training': {
+            'preset': 'modern-tiny',
+            'model': {
+                'arch_type': 'modern',
+                'd_model': 128,
+                'n_layers': 4,
+                'n_heads': 4,
+                'n_kv_heads': 2,
+                'ctx_len': 128,
+                'ffn_mult': 4,
+                'vocab_size': 2048,
+                'grad_checkpointing': False,
+            },
+            'tokenizer': {'type': 'bpe', 'vocab_size': 2048, 'path': ''},
+            'experts': [
+                {'name': 'small', 'width': 128},
+                {'name': 'medium', 'width': 256},
+            ],
+            'hyperparameters': {
+                'steps': {'trunk': 200, 'expert': 100, 'baseline': None, 'router': 50},
+                'lr': {'trunk': 0.001, 'expert': 0.001, 'baseline': 0.001, 'router': 0.003},
+                'batch_size': {'trunk': 8, 'expert': 8, 'baseline': 8, 'router': 8},
+                'grad_accum_steps': 2,
+                'warmup_steps': 20,
+                'min_lr_ratio': 0.1,
+                'eval_rounds': 8,
+                'eval_batch_size': 4,
+            },
+            'corpus': {'source': 'bundled'},
+        },
+        'hardware': {'device': 'auto', 'precision': 'fp32'},
+    },
+    'modern-200m': {
+        'description': 'Modern ~200M-parameter LLM (RMSNorm, RoPE, SwiGLU, GQA, BPE 32k) tuned for 8 GB VRAM / FP16.',
+        'training': {
+            'preset': 'modern-200m',
+            'model': {
+                'arch_type': 'modern',
+                'd_model': 768,
+                'n_layers': 20,
+                'n_heads': 12,
+                'n_kv_heads': 4,
+                'ctx_len': 512,
+                'ffn_mult': 4,
+                'vocab_size': 32000,
+                'grad_checkpointing': True,
+            },
+            'tokenizer': {'type': 'bpe', 'vocab_size': 32000, 'path': ''},
+            'experts': [
+                {'name': 'small', 'width': 4096},
+                {'name': 'medium', 'width': 6144},
+                {'name': 'large', 'width': 11264},
+            ],
+            'hyperparameters': {
+                'steps': {'trunk': 20000, 'expert': 5000, 'baseline': None, 'router': 500},
+                'lr': {'trunk': 0.0003, 'expert': 0.0005, 'baseline': 0.0003, 'router': 0.002},
+                'batch_size': {'trunk': 2, 'expert': 2, 'baseline': 2, 'router': 2},
+                'grad_accum_steps': 8,
+                'warmup_steps': 500,
+                'min_lr_ratio': 0.1,
+                'grad_clip': 1.0,
+                'weight_decay': 0.05,
+                'eval_rounds': 20,
+                'eval_batch_size': 2,
+            },
+            'corpus': {'source': 'path', 'path': 'corpus.txt', 'shards_dir': ''},
+        },
+        'hardware': {'device': 'cuda', 'precision': 'fp16'},
     },
 }
 
@@ -187,23 +273,73 @@ def validate_training(raw):
     model = merged.get('model')
     if not isinstance(model, dict):
         raise ValueError('training.model must be an object.')
+    arch_type = model.get('arch_type', 'classic')
+    if arch_type not in ARCH_TYPES:
+        raise ValueError(f"model.arch_type must be one of {', '.join(ARCH_TYPES)}, got {arch_type!r}.")
     d_model = _require_pos_int(model.get('d_model'), 'model.d_model', 8, 16384)
     n_layers = _require_pos_int(model.get('n_layers'), 'model.n_layers', 1, 128)
     n_heads = _require_pos_int(model.get('n_heads'), 'model.n_heads', 1, 256)
     if d_model % n_heads != 0:
         raise ValueError(f'model.d_model ({d_model}) must be divisible by model.n_heads ({n_heads}).')
+    head_dim = d_model // n_heads
+    if arch_type == 'modern' and head_dim % 2 != 0:
+        raise ValueError(f'model head_dim (d_model/n_heads = {head_dim}) must be even for modern RoPE architecture.')
+    n_kv_heads = model.get('n_kv_heads')
+    if n_kv_heads is not None:
+        n_kv_heads = _require_pos_int(n_kv_heads, 'model.n_kv_heads', 1, n_heads)
+        if n_heads % n_kv_heads != 0:
+            raise ValueError(f'model.n_heads ({n_heads}) must be divisible by model.n_kv_heads ({n_kv_heads}).')
     ctx_len = _require_pos_int(model.get('ctx_len'), 'model.ctx_len', 8, 32768)
     ffn_mult = _require_pos_int(model.get('ffn_mult'), 'model.ffn_mult', 1, 16)
-    vocab_size = _require_pos_int(model.get('vocab_size'), 'model.vocab_size', 1, 1_000_000)
-    if vocab_size != 256:
-        raise ValueError('model.vocab_size must be 256 for byte-level tokenization.')
+    grad_checkpointing = model.get('grad_checkpointing', False)
+    if type(grad_checkpointing) is not bool:
+        raise ValueError('model.grad_checkpointing must be a boolean.')
+
+    tok = merged.get('tokenizer')
+    if not isinstance(tok, dict):
+        raise ValueError('training.tokenizer must be an object.')
+    tok_type = tok.get('type', 'byte')
+    if tok_type not in TOKENIZER_TYPES:
+        raise ValueError(f"tokenizer.type must be one of {', '.join(TOKENIZER_TYPES)}, got {tok_type!r}.")
+    tok_path = tok.get('path', '')
+    if not isinstance(tok_path, str) or len(tok_path) > 512:
+        raise ValueError('tokenizer.path must be a string (max 512 chars).')
+
+    raw_model = raw.get('model') if isinstance(raw.get('model'), dict) else {}
+    raw_tok = raw.get('tokenizer') if isinstance(raw.get('tokenizer'), dict) else {}
+    raw_mv = raw_model.get('vocab_size')
+    raw_tv = raw_tok.get('vocab_size')
+    if tok_type == 'byte':
+        vocab_size = _require_pos_int(model.get('vocab_size'), 'model.vocab_size', 1, 1_000_000)
+        tok_vocab = _require_pos_int(tok.get('vocab_size'), 'tokenizer.vocab_size', 1, 1_000_000)
+        if vocab_size != 256 or tok_vocab != 256:
+            raise ValueError('model.vocab_size must be 256 for byte-level tokenization.')
+    else:
+        if raw_mv is not None and raw_tv is not None and raw_mv != raw_tv:
+            raise ValueError(f'model.vocab_size ({raw_mv}) and tokenizer.vocab_size ({raw_tv}) must match.')
+        if raw_tv is not None:
+            vocab_size = _require_pos_int(raw_tv, 'tokenizer.vocab_size', 258, 1_000_000)
+        elif raw_mv is not None:
+            vocab_size = _require_pos_int(raw_mv, 'model.vocab_size', 258, 1_000_000)
+        else:
+            cand = tok.get('vocab_size', 32000)
+            vocab_size = _require_pos_int(32000 if cand == 256 else cand, 'tokenizer.vocab_size', 258, 1_000_000)
+
     clean_model = {
+        'arch_type': arch_type,
         'd_model': d_model,
         'n_layers': n_layers,
         'n_heads': n_heads,
+        'n_kv_heads': n_kv_heads,
         'ctx_len': ctx_len,
         'ffn_mult': ffn_mult,
         'vocab_size': vocab_size,
+        'grad_checkpointing': grad_checkpointing,
+    }
+    clean_tokenizer = {
+        'type': tok_type,
+        'vocab_size': vocab_size,
+        'path': tok_path.strip(),
     }
 
     experts = merged.get('experts')
@@ -242,6 +378,9 @@ def validate_training(raw):
         k: _require_pos_int(batch_size.get(k), f'batch_size.{k}', 1, 4096)
         for k in ('trunk', 'expert', 'baseline', 'router')
     }
+    grad_accum_steps = _require_pos_int(hp.get('grad_accum_steps', 1), 'hyperparameters.grad_accum_steps', 1, 1024)
+    warmup_steps = _require_pos_int(hp.get('warmup_steps', 0), 'hyperparameters.warmup_steps', 0, 1_000_000)
+    min_lr_ratio = _require_float(hp.get('min_lr_ratio', 1.0), 'hyperparameters.min_lr_ratio', 0.0, 1.0)
     grad_clip = _require_float(hp.get('grad_clip'), 'hyperparameters.grad_clip', 0.0, 1000.0)
     weight_decay = _require_float(hp.get('weight_decay'), 'hyperparameters.weight_decay', 0.0, 10.0)
     train_val_split = _require_float(hp.get('train_val_split'), 'hyperparameters.train_val_split', 0.05, 0.99)
@@ -252,6 +391,9 @@ def validate_training(raw):
         'steps': clean_steps,
         'lr': clean_lr,
         'batch_size': clean_bs,
+        'grad_accum_steps': grad_accum_steps,
+        'warmup_steps': warmup_steps,
+        'min_lr_ratio': min_lr_ratio,
         'grad_clip': grad_clip,
         'weight_decay': weight_decay,
         'train_val_split': train_val_split,
@@ -269,11 +411,15 @@ def validate_training(raw):
     cpath = corpus.get('path', 'corpus.txt')
     if not isinstance(cpath, str) or not cpath.strip() or len(cpath) > 512:
         raise ValueError('corpus.path must be a non-empty string.')
+    shards_dir = corpus.get('shards_dir', '')
+    if not isinstance(shards_dir, str) or len(shards_dir) > 512:
+        raise ValueError('corpus.shards_dir must be a string (max 512 chars).')
     min_bytes = _require_pos_int(corpus.get('min_bytes'), 'corpus.min_bytes', 64, 500_000_000)
     max_bytes = _require_pos_int(corpus.get('max_bytes'), 'corpus.max_bytes', min_bytes, 2_000_000_000)
     clean_corpus = {
         'source': source,
         'path': cpath.strip(),
+        'shards_dir': shards_dir.strip(),
         'min_bytes': min_bytes,
         'max_bytes': max_bytes,
     }
@@ -281,6 +427,7 @@ def validate_training(raw):
     return {
         'preset': preset.strip(),
         'model': clean_model,
+        'tokenizer': clean_tokenizer,
         'experts': clean_experts,
         'hyperparameters': clean_hp,
         'corpus': clean_corpus,
@@ -310,7 +457,24 @@ def resolve_training(base=None, *, preset=None, cli_overrides=None, api_override
 
 def arch_spec(training):
     t = validate_training(training)
-    return {'model': t['model'], 'experts': t['experts']}
+    m = t['model']
+    model_spec = {
+        'd_model': m['d_model'],
+        'n_layers': m['n_layers'],
+        'n_heads': m['n_heads'],
+        'ctx_len': m['ctx_len'],
+        'ffn_mult': m['ffn_mult'],
+        'vocab_size': m['vocab_size'],
+    }
+    if m['arch_type'] != 'classic':
+        model_spec['arch_type'] = m['arch_type']
+    if m['n_kv_heads'] is not None and m['n_kv_heads'] != m['n_heads']:
+        model_spec['n_kv_heads'] = m['n_kv_heads']
+    spec = {'model': model_spec, 'experts': t['experts']}
+    tok = t['tokenizer']
+    if tok['type'] != 'byte':
+        spec['tokenizer'] = {'type': tok['type'], 'vocab_size': tok['vocab_size']}
+    return spec
 
 
 def arch_hash(training):
@@ -322,9 +486,15 @@ def arch_summary(training):
     model = training['model']
     experts = training['experts']
     widths = [e['width'] for e in experts]
+    tok = training.get('tokenizer') or {'type': 'byte', 'vocab_size': model.get('vocab_size', 256)}
+    prefix = ''
+    if model.get('arch_type', 'classic') != 'classic':
+        prefix = f"{model['arch_type']}, "
+    kv = f" (kv={model['n_kv_heads']})" if model.get('n_kv_heads') and model['n_kv_heads'] != model['n_heads'] else ''
+    tok_s = f", {tok['type']}:{tok['vocab_size']}" if tok.get('type', 'byte') != 'byte' else ''
     return (
-        f"d_model={model['d_model']}, n_layers={model['n_layers']}, "
-        f"n_heads={model['n_heads']}, ctx_len={model['ctx_len']}, "
+        f"{prefix}d_model={model['d_model']}, n_layers={model['n_layers']}, "
+        f"n_heads={model['n_heads']}{kv}, ctx_len={model['ctx_len']}{tok_s}, "
         f"{len(experts)} expert{'s' if len(experts) != 1 else ''} {widths}"
     )
 
@@ -799,17 +969,24 @@ def schema_fields():
     """Declarative description of editable configuration fields (single source of truth)."""
     d = _DEFAULT_TRAINING
     m = d['model']
+    tk = d['tokenizer']
     hp = d['hyperparameters']
     c = d['corpus']
     jobs = ('trunk', 'expert', 'baseline', 'router')
     fields = [
         _field('training.preset', 'preset', 'Preset', 'Named starting point for the training configuration.', 'beginner', d['preset'], 'preset'),
+        _field('training.model.arch_type', 'choice', 'Architecture', 'classic (LayerNorm + GELU + learned pos) or modern (RMSNorm + RoPE + SwiGLU + GQA).', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
         _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the trunk. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
         _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the trunk.', 'advanced', m['n_layers'], 'model', min=1, max=128),
         _field('training.model.n_heads', 'integer', 'Attention heads', 'Number of attention heads; must divide d_model.', 'advanced', m['n_heads'], 'model', min=1, max=256),
-        _field('training.model.ctx_len', 'integer', 'Context length', 'Bytes of context the model sees at once.', 'advanced', m['ctx_len'], 'model', min=8, max=32768),
-        _field('training.model.ffn_mult', 'integer', 'Feed-forward multiplier', 'Trunk feed-forward width = ffn_mult * d_model.', 'advanced', m['ffn_mult'], 'model', min=1, max=16),
-        _field('training.model.vocab_size', 'integer', 'Vocabulary size', 'Fixed to 256 for byte-level tokenization.', 'advanced', m['vocab_size'], 'model', min=256, max=256, readonly=True),
+        _field('training.model.n_kv_heads', 'integer', 'KV heads (GQA)', 'Key/value heads for Grouped-Query Attention; null uses n_heads.', 'advanced', m['n_kv_heads'], 'model', min=1, max=256, nullable=True),
+        _field('training.model.ctx_len', 'integer', 'Context length', 'Tokens of context the model sees at once.', 'advanced', m['ctx_len'], 'model', min=8, max=32768),
+        _field('training.model.ffn_mult', 'integer', 'Feed-forward multiplier', 'Trunk feed-forward width multiplier.', 'advanced', m['ffn_mult'], 'model', min=1, max=16),
+        _field('training.model.vocab_size', 'integer', 'Vocabulary size', '256 for byte-level tokenization, or 258-1000000 for BPE.', 'advanced', m['vocab_size'], 'model', min=256, max=1_000_000),
+        _field('training.model.grad_checkpointing', 'boolean', 'Gradient checkpointing', 'Recompute block activations during backward pass to reduce VRAM usage.', 'advanced', m['grad_checkpointing'], 'model'),
+        _field('training.tokenizer.type', 'choice', 'Tokenizer type', 'byte (UTF-8 bytes, 256 vocab) or bpe (subword ByteLevel BPE).', 'advanced', tk['type'], 'tokenizer', choices=list(TOKENIZER_TYPES)),
+        _field('training.tokenizer.vocab_size', 'integer', 'Tokenizer vocab size', 'Vocabulary size for BPE tokenization (256 for byte).', 'advanced', tk['vocab_size'], 'tokenizer', min=256, max=1_000_000),
+        _field('training.tokenizer.path', 'string', 'Tokenizer path', 'Optional path to a pre-trained tokenizer.json file.', 'advanced', tk['path'], 'tokenizer', max_length=512),
         _field('training.experts', 'expert_list', 'Experts', 'Ordered list of experts; the list index is the worker slot. CLI accepts comma-separated widths (128,384,896) or a JSON list.', 'beginner', copy.deepcopy(d['experts']), 'experts', min_items=1, max_items=64, item={'name': {'type': 'string', 'max_length': 40}, 'width': {'type': 'integer', 'min': 4, 'max': 65536}}),
     ]
     step_help = {
@@ -825,6 +1002,9 @@ def schema_fields():
     for j in jobs:
         fields.append(_field(f'training.hyperparameters.batch_size.{j}', 'integer', f'Batch size ({j})', f'Batch size for {j} training.', 'advanced', hp['batch_size'][j], 'hyperparameters', min=1, max=4096))
     fields += [
+        _field('training.hyperparameters.grad_accum_steps', 'integer', 'Gradient accumulation steps', 'Number of micro-batches accumulated before each optimizer step.', 'advanced', hp['grad_accum_steps'], 'hyperparameters', min=1, max=1024),
+        _field('training.hyperparameters.warmup_steps', 'integer', 'LR warmup steps', 'Linear learning rate warmup steps (0 disables warmup).', 'advanced', hp['warmup_steps'], 'hyperparameters', min=0, max=1_000_000),
+        _field('training.hyperparameters.min_lr_ratio', 'number', 'Min LR ratio', 'Cosine decay floor as a fraction of base LR (1.0 keeps constant LR).', 'advanced', hp['min_lr_ratio'], 'hyperparameters', min=0.0, max=1.0),
         _field('training.hyperparameters.grad_clip', 'number', 'Gradient clipping', 'Maximum gradient norm (0 disables clipping).', 'advanced', hp['grad_clip'], 'hyperparameters', min=0.0, max=1000.0),
         _field('training.hyperparameters.weight_decay', 'number', 'Weight decay', 'AdamW weight decay.', 'advanced', hp['weight_decay'], 'hyperparameters', min=0.0, max=10.0),
         _field('training.hyperparameters.train_val_split', 'number', 'Train/validation split', 'Fraction of each shard used for training; the rest is validation.', 'advanced', hp['train_val_split'], 'hyperparameters', min=0.05, max=0.99),
@@ -833,6 +1013,7 @@ def schema_fields():
         _field('training.hyperparameters.seed', 'integer', 'Seed', 'Seeds model initialization, batch sampling and the router for reproducible runs.', 'beginner', hp['seed'], 'hyperparameters', min=0, max=2**31 - 1),
         _field('training.corpus.source', 'choice', 'Corpus source', 'upload (panel upload), path (local UTF-8 file) or bundled (starter corpus shipped with TensorNets).', 'advanced', c['source'], 'corpus', choices=['upload', 'path', 'bundled']),
         _field('training.corpus.path', 'string', 'Corpus path', 'Corpus file, relative to the TensorNets directory or absolute.', 'advanced', c['path'], 'corpus', max_length=512),
+        _field('training.corpus.shards_dir', 'string', 'Pre-tokenized shards dir', 'Optional directory containing manifest.json and .bin memmap token shards.', 'advanced', c['shards_dir'], 'corpus', max_length=512),
         _field('training.corpus.min_bytes', 'integer', 'Minimum corpus size', 'Smallest accepted corpus in bytes.', 'advanced', c['min_bytes'], 'corpus', min=64, max=500_000_000),
         _field('training.corpus.max_bytes', 'integer', 'Maximum corpus size', 'Largest accepted corpus in bytes.', 'advanced', c['max_bytes'], 'corpus', min=64, max=2_000_000_000),
         _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
@@ -1085,6 +1266,13 @@ def set_value(cfg, key, text):
         value = named
     new = copy.deepcopy(cfg)
     _set_path(new, key, value)
+    if key == 'training.tokenizer.vocab_size':
+        _set_path(new, 'training.model.vocab_size', value)
+    elif key == 'training.model.vocab_size':
+        _set_path(new, 'training.tokenizer.vocab_size', value)
+    elif key == 'training.tokenizer.type' and value == 'byte':
+        _set_path(new, 'training.model.vocab_size', 256)
+        _set_path(new, 'training.tokenizer.vocab_size', 256)
     section = key.split('.')[0]
     if section == 'training':
         new['training'] = validate_training(new['training'])
