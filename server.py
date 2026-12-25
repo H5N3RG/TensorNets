@@ -1,9 +1,10 @@
 """Koordinator und Control Panel:  python server.py --host <Tailscale-IP>"""
 import argparse, json, os, random, secrets, threading, time
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from flask import Flask, Response, request
+from waitress import serve
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-import torch, torch.nn as nn, core, config
+import torch, torch.nn as nn, core, config, pairing
 
 ROOT = Path(__file__).parent; RUN = ROOT/"run"; RUN.mkdir(exist_ok=True)
 TOKEN = os.environ.get("TN_TOKEN") or config.token()
@@ -74,32 +75,30 @@ def merge_job():
         with lock: merge_running = False
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(s, *a): pass
+app = Flask(__name__, static_folder=None)
+app.config["MAX_CONTENT_LENGTH"] = 50_000_000
+
+
+class H:
     def send(s, body, kind="application/json", code=200):
         if kind == "application/json": body = json.dumps(body).encode()
-        s.send_response(code)
-        s.send_header("Content-Type", kind)
-        s.send_header("Cache-Control", "no-store")
-        s.send_header("X-Content-Type-Options", "nosniff")
-        s.send_header("Content-Length", str(len(body))); s.end_headers(); s.wfile.write(body)
-    def do_GET(s): s.handle_any()
-    def do_POST(s): s.handle_any()
+        return Response(body, status=code, content_type=kind, headers={
+            "Cache-Control":"no-store", "X-Content-Type-Options":"nosniff"})
     def handle_any(s):
         global merge_running
-        u = urlparse(s.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        if u.path == "/" and s.command == "GET": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
-        if not secrets.compare_digest(s.headers.get("X-Token", "").encode(), TOKEN.encode()):
+        u = urlparse(request.full_path); q = request.args
+        if u.path == "/" and request.method == "GET": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
+        if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Token falsch"}, code=403)
         get_paths = {"/api/state", "/api/config", "/api/corpus", "/api/trunk"}
-        post_paths = {"/api/config", "/api/worker", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
+        post_paths = {"/api/config", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
         if u.path not in get_paths | post_paths: return s.send({"error": "unbekannt"}, code=404)
-        if u.path not in (get_paths if s.command == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
+        if u.path not in (get_paths if request.method == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
         try:
-            size = int(s.headers.get("Content-Length", 0))
+            size = request.content_length or 0
             if size < 0: raise ValueError("Ungültige Länge")
             if size > 50_000_000: return s.send({"error": "zu gross"}, code=413)
-            raw = s.rfile.read(size)
+            raw = request.get_data(cache=False)
             if u.path == "/api/state":
                 with lock:
                     roster = {}
@@ -110,7 +109,7 @@ class H(BaseHTTPRequestHandler):
                     return s.send({"nodes": roster, "curves": curves, "result": result, "queued": jobs,
                         "files": [f.stem for f in RUN.glob("*.pt")], "corpus_ready": corpus_ready(), "merge_running": merge_running})
             if u.path == "/api/config":
-                if s.command == "POST":
+                if request.method == "POST":
                     net = config.validate_network(json.loads(raw))
                     with lock:
                         updated = {**settings, **net}; config.save(updated); settings.update(net)
@@ -118,6 +117,20 @@ class H(BaseHTTPRequestHandler):
                     return s.send({"network": {k: v for k,v in settings.items() if k != "workers"},
                         "active": active_address, "local_ip": config.lan_ip(), "tailnet_ip": config.tailnet_ip(),
                         "restart_required": any(settings[k]!=active_address[k] for k in active_address)})
+            if u.path == "/api/pair":
+                d=json.loads(raw); address=d["address"]
+                host,port,info=pairing.inspect(address,active_address["bind_host"])
+                name=valid_name(info["name"]); peer=f"{host}:{port}"
+                with lock:
+                    old=settings["workers"].get(name,{})
+                    if old.get("endpoint") not in (None,peer): return s.send({"error":"Worker-Name ist bereits für eine andere Adresse registriert"},code=409)
+                ack=pairing.accept(host,port,info["nonce"],active_address["port"],TOKEN,active_address["bind_host"])
+                if not ack.get("paired") or ack.get("name")!=name: raise ValueError("Kopplung nicht bestätigt")
+                with lock:
+                    old=settings["workers"].get(name,{"slot":None,"enabled":False})
+                    workers={**settings["workers"],name:{**old,"endpoint":peer}}
+                    config.save({**settings,"workers":workers});settings["workers"]=workers
+                return s.send({"name":name,"endpoint":peer,"paired":True})
             if u.path == "/api/worker":
                 d = json.loads(raw); name = valid_name(d["name"]); slot = d.get("slot"); enabled = d["enabled"]
                 if type(enabled) is not bool or (slot is not None and (type(slot) is not int or slot not in range(3))):
@@ -126,7 +139,7 @@ class H(BaseHTTPRequestHandler):
                 with lock:
                     if name not in settings["workers"]: return s.send({"error": "Worker nicht registriert"}, code=404)
                     if name in active: return s.send({"error":"Worker trainiert noch"}, code=409)
-                    workers = {**settings["workers"], name: {"slot":slot, "enabled":enabled}}
+                    workers = {**settings["workers"], name: {**settings["workers"][name], "slot":slot, "enabled":enabled}}
                     config.save({**settings, "workers":workers}); settings["workers"] = workers
                     jobs.pop(name, None)
                 return s.send({})
@@ -207,8 +220,19 @@ class H(BaseHTTPRequestHandler):
                     path=RUN/f"{q['name']}.pt"; tmp=RUN/f".{q['name']}.tmp"; tmp.write_bytes(raw); os.replace(tmp,path)
                 return s.send({})
             return s.send({"error": "unbekannt"}, code=404)
-        except (ValueError, KeyError, TypeError) as ex: s.send({"error":str(ex)}, code=400)
-        except Exception as ex: s.send({"error": str(ex)}, code=500)
+        except (ValueError, KeyError, TypeError) as ex: return s.send({"error":str(ex)}, code=400)
+        except Exception as ex: return s.send({"error": str(ex)}, code=500)
+
+
+@app.route("/", methods=["GET"])
+@app.route("/api/<path:unused>", methods=["GET", "POST"])
+def dispatch(unused=None):
+    return H().handle_any()
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return H().send({"error":"zu gross"},code=413)
 
 
 if __name__ == "__main__":
@@ -217,8 +241,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     cfg = config.load(); host = a.host if a.host is not None else cfg["bind_host"]; port = a.port if a.port is not None else cfg["port"]
     active_address.update({"bind_host":host,"port":port})
-    server = ThreadingHTTPServer((host, port), H)
     print(f"Panel: http://{cfg['advertise_host']}:{port} (Bind: {host}:{port})", flush=True)
     if a.print_token: print(f"Token: {TOKEN}", flush=True)
     if not corpus_ready(): print("Korpus fehlt; Upload im Panel möglich.",flush=True)
-    server.serve_forever()
+    serve(app,host=host,port=port,threads=8,max_request_body_size=50_000_000)

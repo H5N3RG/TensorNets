@@ -10,7 +10,7 @@ Verteilter Trainingsprototyp mit Koordinator, Browser-Panel und drei Experten-Sl
 ./setup.sh --systemd
 ```
 
-Das Setup erstellt eine Python-Umgebung mit CPU-PyTorch für den Koordinator (nutzt eine vorhandene `.venv` mit torch weiter), ermittelt die lokale IPv4 über die Routing-Tabelle, erzeugt einen persistenten zufälligen Token und meldet Panel-URL, Bind-IP und ggf. die Tailscale-IP. Ohne `--systemd` läuft der Server im Vordergrund. Nach jedem Setup bleibt der Token gleich. `--host <IPv4>` und `--port <Port>` überschreiben die autodetektierten Werte. `--init-only` legt Einstellungen an, startet aber nicht; `--no-install` nutzt eine bereits eingerichtete Python-Umgebung mit torch. `--corpus /pfad/zur/datei.txt` kann einen neuen Korpus kopieren; alternativ den Korpus im Panel hochladen.
+Das Setup erstellt eine Python-Umgebung mit CPU-PyTorch, Flask und Waitress für den Koordinator (nutzt eine vorhandene `.venv` mit torch weiter), ermittelt die lokale IPv4 über die Routing-Tabelle, erzeugt einen persistenten zufälligen Token und meldet Panel-URL, Bind-IP und ggf. die Tailscale-IP. Ohne `--systemd` läuft der Server im Vordergrund. Nach jedem Setup bleibt der Token gleich. `--host <IPv4>` und `--port <Port>` überschreiben die autodetektierten Werte. `--init-only` legt Einstellungen an, startet aber nicht; `--no-install` nutzt eine bereits eingerichtete Python-Umgebung mit torch. `--corpus /pfad/zur/datei.txt` kann einen neuen Korpus kopieren; alternativ den Korpus im Panel hochladen.
 
 Die optionale User-Unit `tensornets.service` wird unter `$XDG_CONFIG_HOME/systemd/user/` (Standard `~/.config/systemd/user/`) erstellt, aktiviert und gestartet. Keine Root-Rechte nötig. Falls der User-Manager nicht erreichbar ist, bleibt die Unit vorhanden und das Setup meldet den Fehler. Für Betrieb *nach dem Abmelden* kann der Administrator bewusst `loginctl enable-linger "$USER"` aktivieren; das Setup verändert Linger nicht.
 
@@ -23,13 +23,36 @@ systemctl --user disable --now tensornets.service
 
 ## Panel
 
+Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und Trainingsdaten. Die direkte Worker-Gegenstelle bleibt prominent in der Seitenleiste erreichbar.
+
 - URL und Token aus dem Setup-Terminal öffnen/eingeben. Token nicht öffentlich weiterleiten.
 - Lokale Bind-IP, Port und angekündigte Worker-Adresse konfigurieren. Die laufende Socket-Bindung ändert sich erst beim Neustart; das Panel zeigt dies an.
 - Optionale WAN-IP und Masterserver-URLs mit ausgewähltem Index (0-basiert). Diese sind **nur persistente Konfiguration** für die spätere Masterserver-Anbindung; keine externen Requests, Weiterleitung, Veröffentlichung oder automatische öffentliche IP-Abfrage.
 - Trainingskorpus als UTF-8-Text (>20 KB, bis 50 MB über Panel) hochladen. Ein vorhandener Korpus kann vor dem ersten Training bewusst ersetzt werden; sobald Gewichte existieren, ist der Wechsel gesperrt.
-- Worker erscheinen beim ersten Polling. Slot 0/1/2 auswählen, freigeben, speichern; anschließend Stamm, Experten und Vergleich starten. Training findet weiterhin auf den separat gestarteten Workern statt.
+- Worker über die Seitenleiste anhand ihrer privaten IPv4:Port-Gegenstelle koppeln oder manuell verbinden. Slot 0/1/2 auswählen, freigeben, speichern; anschließend Stamm, Experten und Vergleich starten. Training findet weiterhin auf den separat gestarteten Workern statt.
 
 ## Worker
+
+### Direktes Pairing (empfohlen)
+
+Auf Mintference (aktuelles Repository auch dort auschecken):
+
+```sh
+./setup.sh --worker --host 192.168.8.165 --port 8700 --name Mintference
+```
+
+Falls dort schon eine geeignete torch/CUDA-Umgebung eingerichtet ist, diese weiterverwenden:
+
+```sh
+PYTHON=/pfad/zur/venv/bin/python ./setup.sh --worker --no-install --host 192.168.8.165 --name Mintference
+```
+
+Oder innerhalb der bestehenden Worker-Umgebung: `python node.py --listen 192.168.8.165:8700 --name Mintference`.
+Im Coordinator-Panel links **Worker verbinden** aufrufen, `192.168.8.165:8700` eintragen und Koppeln drücken. Der Worker öffnet beim ersten Start bewusst ein auf 300 Sekunden begrenztes Pairing-Fenster; nach erfolgreichem Pairing schließt der Listener und der Worker verbindet sich selbst zum Coordinator. Cluster-Token und Coordinator bleiben in `.tensornets/worker-pairing.json` mit Besitzerrechten gespeichert. Beim nächsten Start kann `python node.py` ohne IP/Token oder Namen fortsetzen; `--listen` nutzt eine bestehende Kopplung ebenfalls automatisch. Neu koppeln nur ausdrücklich mit `--listen IP:Port --re-pair`.
+
+Die Kopplung ist für ein vertrauenswürdiges privates LAN/Tailnet vorgesehen. Sie vertraut während des geöffneten Fensters der ersten passenden Gegenstelle. Mit `--allow-coordinator <HAL-IP>` die Kopplung auf genau diesen Rechner beschränken (empfohlen in gemeinsam genutzten LANs). Der Worker übernimmt nur die tatsächliche TCP-Peer-IP des Coordinators, keine fremde URL; der Coordinator muss auf dieser Adresse erreichbar sein. Keine Ports ins öffentliche Internet weiterleiten. Bei abgelaufenem Fenster worker neu starten.
+
+### Manuelle Verbindung (weiterhin möglich)
 
 Auf jedem Worker: Python 3.10+ und PyTorch entsprechend seiner Hardware installieren (`pip install torch` bzw. die passende CPU/CUDA-Version im *eigenen* venv). Dann vom TensorNets-Verzeichnis aus:
 

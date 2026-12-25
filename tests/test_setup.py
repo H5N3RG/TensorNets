@@ -68,6 +68,35 @@ class SetupTest(unittest.TestCase):
         if check.returncode and ('Read-only file system' in check.stderr or 'Permission denied' in check.stderr):
             self.skipTest('Systemd-Verifier benötigt hier schreibbares /run')
         self.assertEqual(check.returncode,0,check.stderr)
+    def test_direct_pairing(self):
+        worker_root=Path(self.tmp.name)/'separate worker';worker_root.mkdir(exist_ok=True)
+        for p in ROOT.iterdir():
+            if p.is_file():shutil.copy2(p,worker_root/p.name)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+        address=f'127.0.0.1:{port}';self.start_server()
+        worker=subprocess.Popen([PY,'-u','node.py','--listen',address,'--name','pair-test','--device','cpu','--once','--pair-timeout','20','--allow-coordinator','127.0.0.1'],cwd=worker_root,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        try:
+            for _ in range(100):
+                if worker.poll() is not None:self.fail(worker.stdout.read())
+                try:
+                    with urllib.request.urlopen(f'http://{address}/pairing/info',timeout=1) as r:
+                        if r.status==200:break
+                except (OSError,urllib.error.URLError):time.sleep(.1)
+            else:self.fail('Worker listener not ready')
+            self.assertEqual(self.request('/api/pair',{'address':'8.8.8.8:8700'})[0],400)
+            self.assertEqual(self.request('/api/pair',{'address':address},token=False)[0],403)
+            code,paired=self.request('/api/pair',{'address':address});self.assertEqual(code,200,paired);self.assertEqual(paired['name'],'pair-test')
+            output=worker.communicate(timeout=20)[0];self.assertEqual(worker.returncode,0,output)
+            w=self.request('/api/state')[1]['nodes']['pair-test'];self.assertEqual(w['endpoint'],address);self.assertTrue(w['online']);self.assertFalse(w['enabled'])
+            file=worker_root/'.tensornets/worker-pairing.json';self.assertEqual(file.stat().st_mode & 0o777,0o600);self.assertEqual(json.loads(file.read_text())['server'],self.base)
+            self.assertEqual(self.request('/api/worker',{'name':'pair-test','slot':1,'enabled':True})[0],200)
+            resumed=subprocess.check_output([PY,'node.py','--device','cpu','--once'],cwd=worker_root,env=self.env,stderr=subprocess.STDOUT,timeout=20)
+            self.assertIn(b"'slot': 1",resumed);self.assertEqual(self.request('/api/state')[1]['nodes']['pair-test']['endpoint'],address)
+            with self.assertRaises((urllib.error.URLError,OSError)):urllib.request.urlopen(f'http://{address}/pairing/info',timeout=1)
+        finally:
+            if worker.poll() is None:worker.terminate();worker.wait(timeout=10)
+            worker.stdout.close();self.stop_server()
     def test_panel_and_worker_roundtrip(self):
         self.start_server()
         try:
