@@ -4,10 +4,14 @@ from flask import Flask, Response, request, send_file
 from waitress import create_server
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-import torch, torch.nn as nn, core, config, pairing, inference
+import torch, torch.nn as nn, core, config, pairing, inference, eventlog
 
 ROOT = Path(__file__).parent; RUN = ROOT/"run"; RUN.mkdir(exist_ok=True)
 TOKEN = os.environ.get("TN_TOKEN") or config.token()
+logs = eventlog.EventLog(secret=TOKEN)
+
+def event(source,message,level="INFO"):
+    logs.add(level,source,message)
 settings = config.load()
 active_address = {"bind_host": settings["bind_host"], "port": settings["port"]}
 active = {}
@@ -27,6 +31,7 @@ def shards(): return core.split((ROOT/"corpus.txt").read_bytes())
 def merge():
     try:
         result.clear(); result["status"] = "Prüfe Experten …"
+        event("Merge","Bewerte Experten gegen den Stamm")
         sh = shards(); trunk = core.unpack(core.Trunk(), (RUN/"trunk.pt").read_bytes()).eval()
         trunk.requires_grad_(False)
         good, good_slots, gate = [], [], []
@@ -37,12 +42,14 @@ def merge():
             a = core.evaluate(lambda x: core.logits(trunk, x), sh[i][1], "cpu")
             b = core.evaluate(lambda x: core.logits(trunk, x, [e]), sh[i][1], "cpu")
             gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
+            event("Merge",f"Experte {i}: Loss {a:.4f} → {b:.4f}; {'übernommen' if b<a else 'abgelehnt'}")
             if b < a: good.append(e); good_slots.append(i)
         result["gate"] = gate
         val = b"".join(v for _, v in sh); tr = b"".join(t for t, _ in sh)
         router = None
         if len(good) > 1:
             result["status"] = "Trainiere Router …"
+            event("Merge", "Trainiere Router für akzeptierte Experten")
             router = nn.Linear(core.D, len(good))
             core.train(router.parameters(), lambda x: core.logits(trunk, x, good, router), tr, 200, "cpu",
                        lambda s, n, l: curve("router", s, l), lr=3e-3, size=8)
@@ -54,8 +61,10 @@ def merge():
             result["baseline"] = core.evaluate(lambda x: core.logits(m[0], x, m[1:4], m[4]), val, "cpu")
         result["snapshot"] = inference.export_merged(RUN/"merged.safetensors",trunk,good_slots,good,router)
         result["status"] = f"Fertig: {len(good)} Experten übernommen; Safetensors gespeichert."
+        event("Merge",result["status"])
     except Exception as ex:
         result["status"] = f"Fehler: {ex}"
+        event("Merge",str(ex),"ERROR")
 
 def curve(name, step, loss):
     with lock:
@@ -96,7 +105,7 @@ class H:
         if u.path == "/" and request.method == "GET": return s.send((ROOT/"ui.html").read_bytes(), "text/html; charset=utf-8")
         if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
             return s.send({"error": "Token falsch"}, code=403)
-        get_paths = {"/api/state", "/api/config", "/api/model", "/api/roles", "/api/corpus", "/api/trunk"}
+        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/model", "/api/roles", "/api/corpus", "/api/trunk"}
         post_paths = {"/api/config", "/api/infer", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload"}
         if u.path not in get_paths | post_paths: return s.send({"error": "unbekannt"}, code=404)
         if u.path not in (get_paths if request.method == "GET" else post_paths): return s.send({"error":"Methode nicht erlaubt"}, code=405)
@@ -105,6 +114,10 @@ class H:
             if size < 0: raise ValueError("Ungültige Länge")
             if size > 50_000_000: return s.send({"error": "zu gross"}, code=413)
             raw = request.get_data(cache=False)
+            if u.path == "/api/logs":
+                after=int(q.get("after",0))
+                if q.get("epoch") and q.get("epoch")!=logs.epoch:after=0
+                return s.send(logs.read(after))
             if u.path == "/api/roles":
                 if request.method == "POST":
                     d=json.loads(raw); coordinator=d["coordinator"]; worker=d["worker"]; target=d["target"]; device=d.get("device","auto")
@@ -118,6 +131,7 @@ class H:
                         if old["worker"] and old["target"]=="local" and (not worker or target!="local" or device!=old["device"]) and (local_worker_name in active or local_worker_name in jobs):
                             return s.send({"error":"Lokaler Worker hat noch einen Auftrag"},code=409)
                         config.save({**settings,"roles":updated});settings["roles"]=updated
+                        if old!=updated:event("Instanz",f"Rollen: Coordinator={coordinator}, Worker={worker}, Ziel={target}, Gerät={device}")
                     if not worker or target!="remote":
                         with pair_lock:pair_window.clear()
                 return s.send(role_status())
@@ -139,14 +153,17 @@ class H:
                 with lock:
                     config.save({**settings,"remote_address":address});settings["remote_address"]=address
                 with pair_lock:pair_window.clear()
+                event("Instanz",f"Remote-Coordinator {address}: {'Anmeldung bestätigt' if token else 'Ziel gespeichert'}")
                 return s.send(role_status())
-            if u.path not in {"/api/state","/api/config"} and not settings["roles"]["coordinator"]:
+            if u.path not in {"/api/state","/api/config","/api/logs"} and not settings["roles"]["coordinator"]:
                 return s.send({"error":"Coordinator-Rolle dieser Instanz ist deaktiviert"},code=409)
             if u.path == "/api/state":
                 with lock:
                     roster = {}
                     for n, pref in settings["workers"].items():
                         v = nodes.get(n, {})
+                        if v and time.time()-v.get("seen",0)>=15 and not v.get("offline_logged"):
+                            v["offline_logged"]=True;event(n,"Worker antwortet nicht mehr","WARN")
                         roster[n] = {**v, **pref, "online": time.time()-v.get("seen",0) < 15,
                                      "busy": active.get(n), "error": worker_errors.get(n, "")}
                     return s.send({"nodes": roster, "curves": curves, "result": result, "queued": jobs,
@@ -170,6 +187,7 @@ class H:
                     workers={**settings["workers"],name:{**old,"endpoint":peer}}
                     config.save({**settings,"workers":workers});settings["workers"]=workers
                     nodes[name]={**nodes.get(name,{}),"device":str(d.get("device","auto"))[:80],"seen":time.time(),"protocol":2}
+                event(name,f"Registriert · {peer}")
                 return s.send({"registered":True,"name":name})
             if u.path == "/api/model":
                 path=RUN/"merged.safetensors"
@@ -182,7 +200,9 @@ class H:
                     if not inference_lock.acquire(blocking=False):return s.send({"error":"Eine Inferenz läuft bereits"},code=409)
                 try:
                     d=json.loads(raw)
-                    return s.send(inference.generate(RUN,d["model"],d["prompt"],d.get("max_bytes",64),d.get("temperature",.8),d.get("top_k",40),d.get("seed",42)))
+                    generated=inference.generate(RUN,d["model"],d["prompt"],d.get("max_bytes",64),d.get("temperature",.8),d.get("top_k",40),d.get("seed",42))
+                    event("Inferenz",f"{generated['model']}: {generated['generated_bytes']} Bytes in {generated['seconds']} s")
+                    return s.send(generated)
                 finally:inference_lock.release()
             if u.path == "/api/pair":
                 d=json.loads(raw); address=d["address"]
@@ -197,6 +217,7 @@ class H:
                     old=settings["workers"].get(name,{"slot":None,"enabled":False})
                     workers={**settings["workers"],name:{**old,"endpoint":peer}}
                     config.save({**settings,"workers":workers});settings["workers"]=workers
+                event(name,f"Adresse registriert · {peer}")
                 return s.send({"name":name,"endpoint":peer,"paired":True})
             if u.path == "/api/worker":
                 d = json.loads(raw); name = valid_name(d["name"]); slot = d.get("slot"); enabled = d["enabled"]
@@ -209,6 +230,7 @@ class H:
                     workers = {**settings["workers"], name: {**settings["workers"][name], "slot":slot, "enabled":enabled}}
                     config.save({**settings, "workers":workers}); settings["workers"] = workers
                     jobs.pop(name, None)
+                    event(name,f"Slot {slot if slot is not None else '–'} · {'freigegeben' if enabled else 'gesperrt'}")
                 return s.send({})
             if u.path == "/api/poll":
                 d = json.loads(raw); name=valid_name(d["name"]); slot=d.get("slot")
@@ -220,9 +242,13 @@ class H:
                         workers={**settings["workers"], name: {"slot":slot, "enabled":slot is not None}}
                         config.save({**settings,"workers":workers}); settings["workers"]=workers
                     pref=settings["workers"][name]
+                    became_online=name not in nodes or time.time()-nodes[name].get("seen",0)>=15
+                    if became_online:event(name,f"Worker online · {d.get('device','?')}")
                     nodes[name]={"device":str(d.get("device", "?"))[:80], "seen":time.time(), "protocol":d.get("protocol",1), "local_worker":d.get("local_worker",False) is True}
                     job = jobs.pop(name, None) if pref["enabled"] and name not in active and (name!=local_worker_name or settings["roles"]["worker"] and settings["roles"]["target"]=="local") else None
-                    if job and d.get("protocol") == 2: active[name] = job
+                    if job:
+                        event(name,f"Auftrag gestartet: {job['type']} · Slot {job['slot']} · {job['steps']} Schritte")
+                        if d.get("protocol") == 2: active[name] = job
                     return s.send({"job":job, "assignment":pref})
             if u.path == "/api/heartbeat":
                 d=json.loads(raw); name=valid_name(d["name"])
@@ -231,16 +257,18 @@ class H:
                 return s.send({})
             if u.path == "/api/progress":
                 d = json.loads(raw); curve(d["job"], d["step"], d["loss"])
+                event(d["name"],f"{d['job']} · Schritt {d['step']}{'/'+str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}","TRAIN")
                 with lock:
                     if d["name"] in nodes: nodes[d["name"]]["seen"] = time.time()
                 return s.send({})
             if u.path == "/api/job-done":
                 d = json.loads(raw); name=valid_name(d["name"])
                 with lock:
-                    active.pop(name, None)
+                    completed_job=active.pop(name, None)
                     if d.get("error"): worker_errors[name]=str(d["error"])[:500]
                     else: worker_errors.pop(name, None)
                     if name in nodes: nodes[name]["seen"]=time.time()
+                    event(name,str(d["error"]) if d.get("error") else f"Auftrag abgeschlossen: {(completed_job or {}).get('type','Training')}","ERROR" if d.get("error") else "INFO")
                 return s.send({})
             if u.path == "/api/start":
                 d = json.loads(raw); typ=d["type"]
@@ -252,6 +280,7 @@ class H:
                     with lock:
                         if merge_running or active or jobs or inference_lock.locked(): return s.send({"error":"Warte auf laufende Aufträge"}, code=409)
                         merge_running=True
+                    event("Coordinator","Merge gestartet")
                     threading.Thread(target=merge_job, daemon=True).start(); return s.send({})
                 with lock:
                     name=valid_name(d["node"]); pref=settings["workers"].get(name)
@@ -269,6 +298,7 @@ class H:
                     steps=int(d.get("steps") or {**STEPS,"baseline":STEPS["trunk"]+3*STEPS["expert"]}[typ])
                     if not 1<=steps<=1_000_000: raise ValueError("Ungültige Schrittzahl")
                     jobs[name]={"type":typ,"slot":slot,"steps":steps}; worker_errors.pop(name,None)
+                    event(name,f"Auftrag eingereiht: {typ}, Slot {slot}, {steps} Schritte")
                 return s.send({})
             if u.path == "/api/corpus-upload":
                 if len(raw)<=20000: raise ValueError("Korpus muss größer als 20.000 Bytes sein")
@@ -279,6 +309,7 @@ class H:
                     if corpus_ready() and any(RUN.glob("*.pt")): return s.send({"error":"Gewichte vorhanden: Korpus nicht während eines Experiments wechseln"}, code=409)
                     temp=ROOT/".corpus-upload.tmp"
                     temp.write_bytes(raw); os.replace(temp,ROOT/"corpus.txt")
+                event("Coordinator",f"Korpus gespeichert ({len(raw):,} Bytes)")
                 return s.send({"bytes":len(raw)})
             if u.path == "/api/corpus":
                 if not corpus_ready(): return s.send({"error":"Korpus fehlt"},code=409)
@@ -289,10 +320,13 @@ class H:
             if u.path == "/api/upload" and q.get("name") in {"trunk", "expert0", "expert1", "expert2", "baseline"}:
                 with lock:
                     path=RUN/f"{q['name']}.pt"; tmp=RUN/f".{q['name']}.tmp"; tmp.write_bytes(raw); os.replace(tmp,path)
+                event("Coordinator",f"Gewichte hochgeladen: {q['name']} ({len(raw):,} Bytes)")
                 return s.send({})
             return s.send({"error": "unbekannt"}, code=404)
         except (ValueError, KeyError, TypeError) as ex: return s.send({"error":str(ex)}, code=400)
-        except Exception as ex: return s.send({"error": str(ex)}, code=500)
+        except Exception as ex:
+            event("Coordinator",f"{u.path}: {ex}","ERROR")
+            return s.send({"error": str(ex)}, code=500)
 
 
 def valid_token(token):
@@ -380,6 +414,7 @@ def run_local_worker(stop, host, port, name, device):
                 if current is not None and current[4]:
                     with lock:
                         if current[1] in nodes:nodes[current[1]]["seen"]=0
+                event(current[1] if current else "Worker", "Worker-Prozess beendet")
                 proc=None;current=None;retry=time.monotonic()+.5
             if proc is not None and want!=current:
                 stopfile.touch();worker_runtime.update({"phase":"draining","target":current[0]})
@@ -391,10 +426,18 @@ def run_local_worker(stop, host, port, name, device):
                 command=[sys.executable,'-u',str(ROOT/'node.py'),url,'--name',worker_name,'--device',dev,'--stop-file',str(stopfile)]
                 if local:command.append('--local-worker')
                 try:
-                    proc=subprocess.Popen(command,cwd=ROOT,env={**os.environ,'TN_TOKEN':token});current=want
+                    proc=subprocess.Popen(command,cwd=ROOT,env={**os.environ,'TN_TOKEN':token},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1);current=want
+                    event(worker_name,f"Worker-Prozess gestartet · Ziel {url}")
+                    def collect(child,worker_name,local,secret):
+                        for line in child.stdout:
+                            line=line.strip().replace(secret,"[redacted]")
+                            if not line or (local and line.startswith("TRAIN ")):continue
+                            event(worker_name,line,"TRAIN" if line.startswith("TRAIN ") else "ERROR" if "Fehler" in line else "INFO")
+                        child.stdout.close()
+                    threading.Thread(target=collect,args=(proc,worker_name,local,token),daemon=True).start()
                     worker_runtime.update({"phase":"running","target":url,"device":dev,"name":worker_name})
                 except OSError as ex:
-                    print(f'Worker-Start fehlgeschlagen: {ex}',flush=True);retry=time.monotonic()+3
+                    event(worker_name,f"Worker-Start fehlgeschlagen: {ex}","ERROR");retry=time.monotonic()+3
                     worker_runtime.update({"phase":"error","target":url})
             elif proc is None and want is None:
                 with lock: role=dict(settings["roles"])
@@ -425,6 +468,7 @@ if __name__ == "__main__":
     if not corpus_ready(): print("Korpus fehlt; Upload im Panel möglich.",flush=True)
     # Bind first; do not spawn a local worker if the service port is unusable.
     server=create_server(app,host=host,port=port,threads=8,max_request_body_size=50_000_000)
+    event("Instanz",f"TensorNets gestartet · {host}:{port}")
     stop=threading.Event(); thread=None
     def terminate(_signal, _frame): raise SystemExit(0)
     signal.signal(signal.SIGTERM,terminate)

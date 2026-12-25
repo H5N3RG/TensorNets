@@ -44,7 +44,9 @@ def run(job):
     t, slot = job["type"], job["slot"]
     label = f"expert{slot}" if t == "expert" else t
     sh = core.split(call("/api/corpus")); all_train = b"".join(x for x, _ in sh)
-    report = lambda s, n, l: call("/api/progress", {"name": a.name, "job": label, "step": s, "loss": l})
+    def report(s,n,l):
+        print(f"TRAIN {label} · Schritt {s}/{n} · Loss {l:.5f}",flush=True)
+        return call("/api/progress", {"name":a.name,"job":label,"step":s,"total":n,"loss":l})
     if t == "trunk":
         m = core.Trunk().to(dev)
         core.train(m.parameters(), lambda x: core.logits(m, x), all_train, job["steps"], dev, report)

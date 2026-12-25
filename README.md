@@ -44,6 +44,10 @@ Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und T
 - Trainingskorpus als UTF-8-Text (>20 KB, bis 50 MB über Panel) hochladen. Ein vorhandener Korpus kann vor dem ersten Training bewusst ersetzt werden; sobald Gewichte existieren, ist der Wechsel gesperrt.
 - Worker erscheinen automatisch, sobald sie sich bei diesem Coordinator authentifizieren. Slot 0/1/2 auswählen, freigeben, speichern; anschließend Stamm, Experten und Vergleich starten. Training findet weiterhin auf den separat gestarteten Workern statt.
 
+## Live-Log-Konsole
+
+Oben rechts öffnet **Log-Konsole** die einschiebbare Ereignisanzeige. Sie protokolliert tatsächliche Verbindungen, Rollen-/Slot-Wechsel, Auftragsstart und -ende, Trainingsschritte und Loss, Merge, Uploads und Fehler. Auf Worker-Instanzen erscheinen auch Ausgaben ihres überwachten Worker-Prozesses. Filter, Pause (nur Anzeige, kein Trainingsstopp), Leeren (nur lokale Anzeige), Auto-Scroll und TXT-Export sind verfügbar. Der authentifizierte Server hält die letzten 1.000 Ereignisse im Arbeitsspeicher; bei einem Neustart beginnt ein neuer Log-Puffer. Keine Tokens, Korpus- oder Inferenzinhalte werden absichtlich in die Konsole geschrieben.
+
 ## Inferenz und Export
 
 Nach einem erfolgreichen Merge speichert der Coordinator `run/merged.safetensors` atomar: Stamm, tatsächlich akzeptierte Expertenslots und (falls vorhanden) die trainierten Routergewichte. Architektur und Slot-Liste sind als Safetensors-Metadaten enthalten. Das ist ein eigenständiger Snapshot unseres TensorNets-Modellformats, nicht automatisch ein Hugging-Face- oder GGUF-Modell. Bestehende Trainingsgewichte (`trunk.pt`, `expert*.pt`, `baseline.pt`) funktionieren unverändert; für einen bereits abgeschlossenen Merge einmal erneut zusammenstecken.

@@ -190,6 +190,13 @@ class SetupTest(unittest.TestCase):
             code,generated=self.request('/api/infer',{'model':'merged','prompt':'learn','max_bytes':8,'temperature':0});self.assertEqual(code,200,generated);self.assertEqual(generated['generated_bytes'],8)
             req=urllib.request.Request(self.base+'/api/model',headers={'X-Token':self.token})
             with urllib.request.urlopen(req,timeout=10) as res:self.assertEqual(res.read(),snapshot.read_bytes())
+            code,log=self.request('/api/logs');self.assertEqual(code,200)
+            self.assertTrue(any(e['level']=='TRAIN' and 'Loss' in e['message'] for e in log['events']))
+            self.assertTrue(any(e['source']=='Merge' and 'Safetensors gespeichert' in e['message'] for e in log['events']))
+            self.assertTrue(any(e['source']=='Inferenz' for e in log['events']))
+            self.assertNotIn(self.token,json.dumps(log));self.assertEqual(self.request('/api/logs',token=False)[0],403)
+            self.assertFalse(self.request('/api/logs?after='+str(log['cursor']))[1]['events'])
+
 
 
         finally:self.stop_server()
