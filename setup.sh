@@ -23,12 +23,12 @@ while (($#)); do
     --no-install) no_install=1; shift;;
     --host|--port|--corpus) (($# >= 2)) || { usage >&2; exit 2; }; case "$1" in --host) host=$2;; --port) port=$2;; --corpus) corpus=$2;; esac; shift 2;;
     -h|--help) usage; exit 0;;
-    *) echo "Unbekannter Parameter: $1" >&2; usage >&2; exit 2;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2;;
   esac
 done
-if ((worker && (systemd || init_only))); then echo "Worker zunächst interaktiv koppeln; --systemd ist für den Coordinator." >&2; exit 2; fi
-if ((systemd && init_only)); then echo '--systemd und --init-only schließen sich aus.' >&2; exit 2; fi
-"$PYTHON" -c 'import sys; assert sys.version_info >= (3,10), "Python 3.10+ erforderlich"'
+if ((worker && (systemd || init_only))); then echo "Pair the worker interactively first; --systemd is for the coordinator." >&2; exit 2; fi
+if ((systemd && init_only)); then echo '--systemd and --init-only are mutually exclusive.' >&2; exit 2; fi
+"$PYTHON" -c 'import sys; assert sys.version_info >= (3,10), "Python 3.10+ is required"'
 if ((!no_install)); then
   if [[ ! -x "$venv/bin/python" ]]; then "$PYTHON" -m venv "$venv"; fi
   py="$venv/bin/python"
@@ -36,7 +36,7 @@ if ((!no_install)); then
     if ((worker)); then
       "$py" -m pip install torch
     else
-      echo 'Installiere PyTorch CPU für den Koordinator.'
+      echo 'Installing CPU PyTorch for the coordinator.'
       "$py" -m pip install --index-url https://download.pytorch.org/whl/cpu torch
     fi
   fi
@@ -58,7 +58,7 @@ unset TN_TOKEN
 if ((init_only)); then exit 0; fi
 if ((systemd)); then
   if ! systemctl --user daemon-reload || ! systemctl --user enable --now tensornets.service; then
-    echo 'Unit wurde erstellt, aber der systemd-User-Manager konnte sie nicht starten. Prüfe systemctl --user status tensornets.service.' >&2
+    echo 'The unit was created, but the systemd user manager could not start it. Check systemctl --user status tensornets.service.' >&2
     exit 1
   fi
   systemctl --user is-active tensornets.service

@@ -61,12 +61,12 @@ class SetupTest(unittest.TestCase):
         subprocess.check_output(['bash','setup.sh','--no-install','--systemd'],cwd=self.root,env={**self.env,'PATH':str(bin_dir)+os.pathsep+self.env['PATH'],'TN_SYSTEMCTL_TEST_LOG':str(log)},stderr=subprocess.STDOUT)
         self.assertEqual(log.read_text().splitlines(),['--user daemon-reload','--user enable --now tensornets.service','--user is-active tensornets.service'])
     def test_systemd_verify(self):
-        if not shutil.which('systemd-analyze'): self.skipTest('systemd-analyze fehlt')
+        if not shutil.which('systemd-analyze'): self.skipTest('systemd-analyze is unavailable')
         subprocess.check_output([PY,'setup_config.py','--python',PY,'--systemd'],cwd=self.root,env=self.env,stderr=subprocess.STDOUT)
         unit=Path(self.env['XDG_CONFIG_HOME'])/'systemd/user/tensornets.service'
         check=subprocess.run(['systemd-analyze','verify',str(unit)],capture_output=True,text=True)
         if check.returncode and ('Read-only file system' in check.stderr or 'Permission denied' in check.stderr):
-            self.skipTest('Systemd-Verifier benötigt hier schreibbares /run')
+            self.skipTest('The systemd verifier requires a writable /run here')
         self.assertEqual(check.returncode,0,check.stderr)
     def test_direct_pairing(self):
         worker_root=Path(self.tmp.name)/'separate worker';worker_root.mkdir(exist_ok=True)
@@ -147,7 +147,12 @@ class SetupTest(unittest.TestCase):
     def test_panel_and_worker_roundtrip(self):
         self.start_server()
         try:
-            self.assertEqual(self.request('/api/state',token=False)[0],403)
+            self.assertEqual(self.request('/api/state',token=False),(403,{'error':'Invalid token'}))
+            with urllib.request.urlopen(self.base,timeout=10) as response:
+                html=response.read().decode('utf-8')
+            self.assertIn('<html lang="en">',html)
+            self.assertIn('Evaluate &amp; merge experts',html)
+            self.assertIn('Compare trunk and merged model',html)
             self.assertFalse(self.request('/api/state')[1]['corpus_ready'])
             self.assertEqual(self.request('/api/corpus-upload',b'x')[0],400)
             self.assertEqual(self.request('/api/corpus-upload',b'learn language. '*2000)[0],200)
@@ -177,6 +182,11 @@ class SetupTest(unittest.TestCase):
                 if 'expert0' in state['files'] and not state['nodes'][local_name]['busy']:break
                 time.sleep(.25)
             self.assertIn('expert0',state['files']); self.assertIn('expert0',state['curves']);self.assertIsNone(state['nodes'][local_name]['busy'])
+            # Preserve the existing worker identity and model IDs across localization.
+            self.assertEqual(local_name,socket.gethostname()+' (lokal)')
+            labels={m['id']:m['label'] for m in state['inference_models']}
+            self.assertEqual(labels['trunk'],'Trunk only')
+            self.assertEqual(labels['expert0'],'Trunk + Expert 0')
             self.assertEqual(self.request('/api/infer',{'model':'trunk','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
             self.assertEqual(self.request('/api/infer',{'model':'expert0','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
             self.assertEqual(self.request('/api/infer',{'model':'trunk','prompt':'learn'},token=False)[0],403)
@@ -185,15 +195,15 @@ class SetupTest(unittest.TestCase):
                 state=self.request('/api/state')[1]
                 if not state['merge_running']:break
                 time.sleep(.2)
-            self.assertFalse(state['merge_running']);self.assertTrue(state['result']['status'].startswith('Fertig'),state['result'])
+            self.assertFalse(state['merge_running']);self.assertTrue(state['result']['status'].startswith('Done'),state['result'])
             snapshot=self.root/'run/merged.safetensors';self.assertTrue(snapshot.is_file())
             code,generated=self.request('/api/infer',{'model':'merged','prompt':'learn','max_bytes':8,'temperature':0});self.assertEqual(code,200,generated);self.assertEqual(generated['generated_bytes'],8)
             req=urllib.request.Request(self.base+'/api/model',headers={'X-Token':self.token})
             with urllib.request.urlopen(req,timeout=10) as res:self.assertEqual(res.read(),snapshot.read_bytes())
             code,log=self.request('/api/logs');self.assertEqual(code,200)
             self.assertTrue(any(e['level']=='TRAIN' and 'Loss' in e['message'] for e in log['events']))
-            self.assertTrue(any(e['source']=='Merge' and 'Safetensors gespeichert' in e['message'] for e in log['events']))
-            self.assertTrue(any(e['source']=='Inferenz' for e in log['events']))
+            self.assertTrue(any(e['source']=='Merge' and 'Safetensors saved' in e['message'] for e in log['events']))
+            self.assertTrue(any(e['source']=='Inference' for e in log['events']))
             self.assertNotIn(self.token,json.dumps(log));self.assertEqual(self.request('/api/logs',token=False)[0],403)
             self.assertFalse(self.request('/api/logs?after='+str(log['cursor']))[1]['events'])
 

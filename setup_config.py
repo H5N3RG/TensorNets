@@ -9,7 +9,7 @@ import config
 
 def systemd_quote(text):
     if any(c in text for c in '\n\r\x00'):
-        raise ValueError('Ungültiger Pfad für systemd.')
+        raise ValueError('Invalid path for systemd.')
     return '"' + text.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
 
 
@@ -30,15 +30,15 @@ def main():
         src = Path(a.corpus).expanduser().resolve()
         dst = config.ROOT / 'corpus.txt'
         if src.stat().st_size <= 20000:
-            raise ValueError('Korpus muss größer als 20.000 Bytes sein.')
+            raise ValueError('Corpus must be larger than 20,000 bytes.')
         if dst.exists() and src != dst.resolve():
-            raise ValueError('corpus.txt existiert bereits; über das Panel bewusst ersetzen.')
+            raise ValueError('corpus.txt already exists; explicitly replace it through the panel.')
         if not dst.exists(): shutil.copyfile(src, dst)
     config.save(cfg)
     token = config.token()
-    print(f"Panel: {config.panel_url(cfg)}\nBind: {cfg['bind_host']}:{cfg['port']}\nLAN: {config.lan_ip()}\nTailscale: {config.tailnet_ip() or 'nicht erkannt'}\nToken: {token}")
+    print(f"Panel: {config.panel_url(cfg)}\nBind: {cfg['bind_host']}:{cfg['port']}\nLAN: {config.lan_ip()}\nTailscale: {config.tailnet_ip() or 'not detected'}\nToken: {token}")
     if not (config.ROOT/'corpus.txt').exists():
-        print('Kein Korpus: im Panel eine UTF-8-Textdatei hochladen.')
+        print('No corpus: upload a UTF-8 text file through the panel.')
     if a.systemd:
         unit_dir = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'systemd' / 'user'
         unit_dir.mkdir(parents=True, exist_ok=True)
@@ -59,12 +59,12 @@ NoNewPrivileges=yes
 WantedBy=default.target
 '''
         if unit.exists() and unit.read_text() != content:
-            raise ValueError(f'Abweichende Unit {unit} existiert bereits; nicht überschrieben.')
+            raise ValueError(f'A different unit already exists at {unit}; it was not overwritten.')
         unit.write_text(content, encoding='utf-8')
-        print(f'User-Unit: {unit}')
+        print(f'User unit: {unit}')
 
 
 if __name__ == '__main__':
     try: main()
     except (OSError, ValueError, KeyError) as e:
-        print(f'Setup fehlgeschlagen: {e}', file=sys.stderr); sys.exit(1)
+        print(f'Setup failed: {e}', file=sys.stderr); sys.exit(1)

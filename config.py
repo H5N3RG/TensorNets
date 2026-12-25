@@ -92,7 +92,7 @@ def token():
     os.chmod(TOKEN_FILE, 0o600)
     value = TOKEN_FILE.read_text(encoding='utf-8').strip()
     if not value:
-        raise ValueError('Leere Token-Datei; bitte prüfen statt unbemerkt rotieren.')
+        raise ValueError('The token file is empty; check it rather than silently rotating the token.')
     return value
 
 
@@ -100,32 +100,32 @@ def validate_network(raw):
     host = str(ipaddress.IPv4Address(raw['bind_host']))
     port = raw['port']
     if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError('Port muss zwischen 1 und 65535 liegen.')
+        raise ValueError('Port must be between 1 and 65535.')
     advertised = raw['advertise_host'].strip()
     if not advertised or len(advertised) > 253 or not all(c.isascii() and (c.isalnum() or c in '.-') for c in advertised):
-        raise ValueError('Angekündigte Adresse: IPv4 oder DNS-Name ohne Schema/Port.')
+        raise ValueError('Advertised address: IPv4 or DNS name without a scheme or port.')
     if advertised == '0.0.0.0':
-        raise ValueError('0.0.0.0 ist keine erreichbare Worker-Adresse.')
+        raise ValueError('0.0.0.0 is not a reachable worker address.')
     wan = raw.get('wan_ip', '').strip()
     if wan:
         wan = str(ipaddress.ip_address(wan))
     urls = raw.get('masterservers', [])
     if not isinstance(urls, list) or len(urls) > 32:
-        raise ValueError('Maximal 32 Masterserver-Adressen.')
+        raise ValueError('At most 32 master server addresses are allowed.')
     clean = []
     for value in urls:
         if not isinstance(value, str) or len(value) > 512 or any(c.isspace() for c in value):
-            raise ValueError('Ungültige Masterserver-URL.')
+            raise ValueError('Invalid master server URL.')
         p = urlsplit(value)
         if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password or p.query or p.fragment:
-            raise ValueError('Masterserver: HTTP(S)-URL ohne Zugangsdaten, Query oder Fragment.')
+            raise ValueError('Master server: HTTP(S) URL without credentials, query or fragment.')
         _ = p.port
         if value in clean:
-            raise ValueError('Masterserver-Liste enthält doppelte URLs.')
+            raise ValueError('The master server list contains duplicate URLs.')
         clean.append(value)
     index = raw.get('masterserver_index')
     if index is not None and (type(index) is not int or not 0 <= index < len(clean)):
-        raise ValueError('Masterserver-Index ist ungültig.')
+        raise ValueError('Invalid master server index.')
     return {'bind_host': host, 'port': port, 'advertise_host': advertised, 'wan_ip': wan,
             'masterservers': clean, 'masterserver_index': index}
 

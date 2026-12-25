@@ -25,7 +25,7 @@ class EventLog:
                 'level':level if level in ('INFO','WARN','ERROR','TRAIN') else 'INFO','source':self.clean(source,80),'message':self.clean(message,600)})
 
     def read(self,after=0,limit=250):
-        if type(after) is not int or after<0:raise ValueError('Ungültiger Log-Cursor')
+        if type(after) is not int or after<0:raise ValueError('Invalid log cursor')
         with self.lock:
             oldest=self.events[0]['id'] if self.events else self.seq+1
             reset=after>self.seq

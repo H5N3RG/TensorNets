@@ -1,20 +1,20 @@
 # TensorNets Nursery
 
-![TensorNets-Logo](assets/tensornets.svg)
+![TensorNets logo](assets/tensornets.svg)
 
-Verteilter Trainingsprototyp mit Koordinator, Browser-Panel und drei Experten-Slots.
+A distributed training prototype with a coordinator, browser-based control panel and three expert slots.
 
-## Server einrichten
+## Server setup
 
 ```sh
 ./setup.sh
-# Oder dauerhaft als systemd-Benutzerdienst:
+# Or install and run as a persistent systemd user service:
 ./setup.sh --systemd
 ```
 
-Das Setup erstellt eine Python-Umgebung mit CPU-PyTorch, Flask und Waitress für den Koordinator (nutzt eine vorhandene `.venv` mit torch weiter), ermittelt die lokale IPv4 über die Routing-Tabelle, erzeugt einen persistenten zufälligen Token und meldet Panel-URL, Bind-IP und ggf. die Tailscale-IP. Ohne `--systemd` läuft der Server im Vordergrund. Nach jedem Setup bleibt der Token gleich. `--host <IPv4>` und `--port <Port>` überschreiben die autodetektierten Werte. `--init-only` legt Einstellungen an, startet aber nicht; `--no-install` nutzt eine bereits eingerichtete Python-Umgebung mit torch. `--corpus /pfad/zur/datei.txt` kann einen neuen Korpus kopieren; alternativ den Korpus im Panel hochladen.
+Setup creates a Python environment with CPU PyTorch, Flask and Waitress for the coordinator, reusing an existing `.venv` if it already contains PyTorch. It detects the local IPv4 address using the routing table, generates a persistent random token, and prints the panel URL, bind address and Tailscale IP (if available). Without `--systemd`, the server runs in the foreground. The token is retained across setup runs. Use `--host <IPv4>` and `--port <port>` to override the detected values. `--init-only` initializes settings without starting the service; `--no-install` uses an existing Python environment with PyTorch. Use `--corpus /path/to/file.txt` to copy a new corpus, or upload it through the panel.
 
-Die optionale User-Unit `tensornets.service` wird unter `$XDG_CONFIG_HOME/systemd/user/` (Standard `~/.config/systemd/user/`) erstellt, aktiviert und gestartet. Keine Root-Rechte nötig. Falls der User-Manager nicht erreichbar ist, bleibt die Unit vorhanden und das Setup meldet den Fehler. Für Betrieb *nach dem Abmelden* kann der Administrator bewusst `loginctl enable-linger "$USER"` aktivieren; das Setup verändert Linger nicht.
+The optional systemd user unit `tensornets.service` is created in `$XDG_CONFIG_HOME/systemd/user/` (default: `~/.config/systemd/user/`), enabled and started. No root privileges are required. If the user service manager is unavailable, the unit remains in place and setup reports the error. To keep the service running *after logging out*, an administrator can explicitly enable lingering with `loginctl enable-linger "$USER"`; setup does not change this setting.
 
 ```sh
 systemctl --user status tensornets.service
@@ -23,57 +23,57 @@ journalctl --user -u tensornets.service -f
 systemctl --user disable --now tensornets.service
 ```
 
-## Dynamische Instanzrollen
+## Dynamic instance roles
 
-Auf jedem beteiligten Rechner dasselbe `./setup.sh --systemd` starten. Dies stellt das Panel bereit; die Rolle wird dort dauerhaft unter **Instanzrollen** eingestellt. Standard ist Coordinator + lokaler Worker.
+Run the same `./setup.sh --systemd` on each participating machine. The control panel is available on each instance, and roles can be configured persistently under **Instance roles**. The default is coordinator + local worker.
 
-- **Coordinator (Masterserver im lokalen Cluster):** verwaltet Jobs, Korpus und registrierte Worker.
-- **Worker mit eigenem Coordinator:** der Rechner trainiert bei Bedarf für sich selbst; keine zweite CLI nötig. Coordinator und Worker können beide aktiv sein.
-- **Worker mit anderem Coordinator:** Remote-Ziel auswählen und Worker aktivieren. Im eigenen Panel Coordinator-IP:Port und dessen Cluster-Token eintragen, dann „Verbinden“. Der Worker registriert sich sofort beim Coordinator, wo du ihn auswählst und einen Slot zuweist. Kein separates Pairing-Fenster und keine ungeprüfte Annahme fremder Rechner; einmal etablierte Verbindungen bleiben gespeichert.
-- **Nur Panel:** beide Rollen deaktivieren. Die WebUI bleibt erreichbar, die Coordinator-API nimmt keine Trainingsaufträge an.
+- **Coordinator (master server for the local cluster):** manages jobs, the corpus and registered workers.
+- **Worker with local coordinator:** the machine can train locally as needed without a second CLI process. Both roles can be enabled simultaneously.
+- **Worker with remote coordinator:** select a remote target and enable the worker role. Enter the coordinator's IP:port and cluster token in the worker's own panel, then click **Connect to coordinator**. The worker immediately registers with the coordinator, where you can enable it and assign a slot. No separate pairing window or unconditional acceptance of unknown computers is required; established connections are saved.
+- **Panel only:** disable both roles. The web interface remains available, but the coordinator API does not accept training jobs.
 
-Rollenwechsel benötigen keinen Dienstneustart. Ein lokaler Worker mit Auftrag und ein Coordinator mit aktiven/wartenden Jobs lassen sich nicht mitten im Training abschalten. Beim Remote-Worker wartet der Supervisor auf das Ende des aktuellen Auftrags, bevor er den Prozess wechselt. Netzwerk-Bind-IP und Port erfordern dagegen weiterhin einen Neustart.
+Changing roles does not require restarting the service. A local worker with an assigned job and a coordinator with running or queued jobs cannot be disabled in the middle of training. For remote workers, the supervisor waits until the current job finishes before switching processes. Changing the network bind address or port still requires a restart.
 
-Für Migration vom früheren separaten Worker-Prozess: diesen einmal bei freiem Worker beenden und die einheitliche Instanz starten; bei vorhandener Kopplungsdatei wird sie für Remote-Ziel wiederverwendet. Für Mintference mit bereits eingerichtetem GPU-PyTorch darauf achten, dass das Setup dieselbe Python-Umgebung benutzt (z. B. bestehende `.venv`).
+To migrate from the earlier standalone worker process, stop the old process when it is idle, then start the unified instance. Existing pairing settings are reused for the remote target. On a machine with GPU-enabled PyTorch already installed (such as Mintference), ensure setup uses the same Python environment, for example the existing `.venv`.
 
-## Panel
+## Control panel
 
-Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und Trainingsdaten. Worker melden sich selbst beim Coordinator an; die Seitenleiste enthält nur die Instanzrollen und Navigation.
+The responsive dashboard separates overview and loss curves, workers, network settings, and training data. Workers register themselves with the coordinator. The sidebar provides instance roles and navigation.
 
-- URL und Token aus dem Setup-Terminal öffnen/eingeben. Token nicht öffentlich weiterleiten.
-- Lokale Bind-IP, Port und angekündigte Worker-Adresse konfigurieren. Die laufende Socket-Bindung ändert sich erst beim Neustart; das Panel zeigt dies an.
-- Optionale WAN-IP und Masterserver-URLs mit ausgewähltem Index (0-basiert). Diese sind **nur persistente Konfiguration** für die spätere Masterserver-Anbindung; keine externen Requests, Weiterleitung, Veröffentlichung oder automatische öffentliche IP-Abfrage.
-- Trainingskorpus als UTF-8-Text (>20 KB, bis 50 MB über Panel) hochladen. Ein vorhandener Korpus kann vor dem ersten Training bewusst ersetzt werden; sobald Gewichte existieren, ist der Wechsel gesperrt.
-- Worker erscheinen automatisch, sobald sie sich bei diesem Coordinator authentifizieren. Slot 0/1/2 auswählen, freigeben, speichern; anschließend Stamm, Experten und Vergleich starten. Training findet weiterhin auf den separat gestarteten Workern statt.
+- Open the panel URL and enter the token shown during setup. Do not share the token publicly.
+- Configure the local bind IP, port and advertised worker address. Active socket bindings change only after a restart; the panel indicates when a restart is required.
+- Set an optional WAN IP and a list of master server URLs with a selected index (zero-based). These are **persistent settings only**, intended for future master server integration; no external requests, forwarding, public registration or automatic public IP lookup take place.
+- Upload a UTF-8 training corpus (larger than 20 KB, up to 50 MB through the panel). An existing corpus can be explicitly replaced before the first training run; once weights exist, replacement is blocked.
+- Workers appear automatically once authenticated with this coordinator. Select slot 0, 1 or 2, enable the worker and save the assignment. Then launch trunk, expert and baseline training. Training runs in separate worker processes.
 
-## Live-Log-Konsole
+## Live log console
 
-Oben rechts öffnet **Log-Konsole** die einschiebbare Ereignisanzeige. Sie protokolliert tatsächliche Verbindungen, Rollen-/Slot-Wechsel, Auftragsstart und -ende, Trainingsschritte und Loss, Merge, Uploads und Fehler. Auf Worker-Instanzen erscheinen auch Ausgaben ihres überwachten Worker-Prozesses. Filter, Pause (nur Anzeige, kein Trainingsstopp), Leeren (nur lokale Anzeige), Auto-Scroll und TXT-Export sind verfügbar. Der authentifizierte Server hält die letzten 1.000 Ereignisse im Arbeitsspeicher; bei einem Neustart beginnt ein neuer Log-Puffer. Keine Tokens, Korpus- oder Inferenzinhalte werden absichtlich in die Konsole geschrieben.
+Click **Log console** in the upper-right corner to open the slide-out event console. It records actual connections, role and slot changes, job start and completion, training steps and loss, merges, uploads and errors. Worker instances also display output from their supervised worker process. Filtering, pausing (display only, not training), clearing (local display only), auto-scroll and TXT export are available. The authenticated server retains the last 1,000 events in memory; restarting creates a fresh log buffer. Tokens, corpus contents and inference contents are not intentionally written to the console.
 
-## Inferenz und Export
+## Inference and export
 
-Nach einem erfolgreichen Merge speichert der Coordinator `run/merged.safetensors` atomar: Stamm, tatsächlich akzeptierte Expertenslots und (falls vorhanden) die trainierten Routergewichte. Architektur und Slot-Liste sind als Safetensors-Metadaten enthalten. Das ist ein eigenständiger Snapshot unseres TensorNets-Modellformats, nicht automatisch ein Hugging-Face- oder GGUF-Modell. Bestehende Trainingsgewichte (`trunk.pt`, `expert*.pt`, `baseline.pt`) funktionieren unverändert; für einen bereits abgeschlossenen Merge einmal erneut zusammenstecken.
+After a successful merge, the coordinator atomically saves `run/merged.safetensors`: the trunk, the accepted expert slots and the trained router weights (if present). The architecture and slot list are stored as Safetensors metadata. This is a self-contained snapshot of the TensorNets model format, not automatically a Hugging Face or GGUF model. Existing training weights (`trunk.pt`, `expert*.pt`, `baseline.pt`) remain compatible; rerun the merge to export a model that was merged before this feature was introduced.
 
-Unter **Inferenz** im Panel kannst du Text fortsetzen lassen. Wähle Stamm, einzelne Expertenerweiterung, Merge oder zentralen Vergleich; mit „Stamm gegen Merge testen“ werden identische Prompts und Samplingparameter gegenübergestellt. Temperatur 0 nutzt Greedy-Sampling, sonst Top-k und Seed; das Modell erzeugt UTF-8-Bytes und kann auch ungültige Zeichen bzw. unsinnige Textfortsetzungen erzeugen. Das ist ein Test der tatsächlichen Gewichte, kein Chatbot oder fremdes Sprachmodell. Der Download-Button liefert die exakte `merged.safetensors`.
+Open **Inference** in the panel to generate text continuations. Select the trunk, an individual expert extension, the merged model or the centrally trained baseline. **Compare trunk and merged model** runs both models with identical prompts and sampling parameters. Temperature 0 uses greedy decoding; otherwise, top-k sampling and the seed control generation. The model generates UTF-8 bytes and may produce invalid characters or nonsensical continuations. This tests the actual trained weights, rather than a chatbot or external language model. The download button provides the exact `merged.safetensors` file.
 
-## Worker
+## Workers
 
-Der Coordinator startet standardmäßig auch einen lokalen Worker im separaten, vom Server überwachten Python-Prozess. Er erscheint als `<Hostname> (lokal)` im Panel, zunächst ohne Slot und ohne Trainingsfreigabe. Kein Pairing oder zweites Terminal auf HAL nötig. Die lokale Recheneinheit benutzt die Python-/PyTorch-Umgebung des Coordinators (bei Standard-Setup CPU); ein vorhandenes GPU-/ROCm-fähiges PyTorch wird automatisch erkannt, soweit `core.device()` es unterstützt. Für einen reinen Coordinator `python server.py --no-local-worker`; mit `--local-worker-device cpu` erzwingst du CPU.
+By default, the coordinator starts a local worker as a separate supervised Python process. It appears as `<hostname> (local)` in the panel, initially without a slot or permission to train. No pairing or second terminal is needed. The local worker uses the coordinator's Python/PyTorch environment (CPU by default). An existing GPU/ROCm-enabled PyTorch installation is detected automatically to the extent supported by `core.device()`. To run a dedicated coordinator, use `python server.py --no-local-worker`; force CPU training with `--local-worker-device cpu`.
 
-### Frühere CLI-Kopplung
+### Legacy CLI pairing
 
-Bereits gekoppelte Worker funktionieren weiter. Neue Worker werden ausschließlich über die Remote-Worker-Rolle im eigenen Panel oder die nachfolgende manuelle Verbindung angemeldet. Der ältere Pairing-API-Pfad bleibt nur zur Abwärtskompatibilität erhalten.
+Previously paired workers continue to function. New workers can register through the remote worker role in their own panel or the manual connection method below. The legacy pairing API remains available for backward compatibility.
 
-### Manuelle Verbindung (weiterhin möglich)
+### Manual connection (still supported)
 
-Auf jedem Worker: Python 3.10+ und PyTorch entsprechend seiner Hardware installieren (`pip install torch` bzw. die passende CPU/CUDA-Version im *eigenen* venv). Dann vom TensorNets-Verzeichnis aus:
+On each worker, install Python 3.10+ and PyTorch appropriate for its hardware (`pip install torch` or the appropriate CPU/CUDA version in its *own* virtual environment). From the TensorNets directory:
 
 ```sh
-TN_TOKEN='<Token aus Setup>' python node.py http://<server-ip>:8700
+TN_TOKEN='<token from setup>' python node.py http://<server-ip>:8700
 ```
 
-Der Rechnername wird automatisch ermittelt, optional `--name Mintference` setzen. `--device cpu` erzwingt CPU, sonst wird CUDA getestet. Ohne `--slot` wartet der Worker auf die Panel-Freigabe; für bisherige Aufrufe ist `--slot 0|1|2` weiter möglich, eine gespeicherte Panel-Zuweisung gewinnt beim Wiederverbinden. Keine automatische SSH-Anmeldung oder Ferninstallation auf Workern.
+The hostname is detected automatically; optionally set `--name Mintference`. Use `--device cpu` to force CPU execution; otherwise CUDA is tested. Without `--slot`, the worker waits for approval in the control panel. Existing invocations with `--slot 0|1|2` remain supported; a saved panel assignment takes precedence when reconnecting. Workers are not accessed or provisioned automatically via SSH.
 
-Training: Stamm auf einem starken Gerät trainieren, Experten den drei Slots zuweisen, Vergleich trainieren, danach Experten prüfen und zusammenstecken. Aufträge/Kurven und laufende Jobs liegen wie zuvor im Speicher, Gewichte in `run/` bleiben. Einstellungen und Token in `.tensornets/` (nur für den Besitzer lesbar), weder Token noch Korpus/Gewichte in Git.
+Training workflow: train the trunk on a capable device, assign experts to the three slots and train them, train the baseline for comparison, then evaluate and merge the experts. Jobs, curves and active job state remain in memory, while weights persist in `run/`. Settings and the token are stored in `.tensornets/` with owner-only access. Tokens, corpus data and model weights are excluded from Git.
 
-**Nur im privaten LAN/Tailnet betreiben.** HTTP ohne TLS ist kein öffentlicher Dienst. Für Tailscale `./setup.sh --host <Tailscale-IP>` verwenden; die Ermittlung zeigt die mögliche Adresse an, ändert aber keine VPN-/Firewall-Regeln. Die automatische LAN-Ermittlung fällt ohne geeignete Route auf localhost zurück.
+**Use only on a private LAN or Tailnet.** HTTP without TLS is not suitable for a public service. For Tailscale, use `./setup.sh --host <Tailscale-IP>`; address detection reports the available IP without changing VPN or firewall rules. Automatic LAN detection falls back to localhost if no suitable route is available.

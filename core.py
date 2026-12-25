@@ -1,7 +1,7 @@
-"""Modell, Daten und Trainingsschleife (CPU oder GPU)."""
+"""Model, data and training loop (CPU or GPU)."""
 import io, random, torch, torch.nn as nn, torch.nn.functional as F
 D, LAYERS, HEADS, CTX = 256, 4, 4, 256
-WIDTHS = [128, 384, 896]          # Experten: klein, mittel, gross
+WIDTHS = [128, 384, 896]          # Experts: small, medium, large
 
 class Block(nn.Module):
     def __init__(s):
@@ -42,7 +42,7 @@ def logits(trunk, x, experts=(), router=None):
     return h @ trunk.tok.weight.T
 
 def split(data):
-    """Drei zusammenhaengende Shards, je 95 % Training und 5 % Pruefung."""
+    """Three contiguous shards, each with 95% training and 5% validation data."""
     n = len(data) // 3
     parts = [data[i*n:(i+1)*n] for i in range(3)]
     return [(p[:int(n*.95)], p[int(n*.95):]) for p in parts]
