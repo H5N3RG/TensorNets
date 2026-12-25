@@ -1,7 +1,7 @@
 """Koordinator und Control Panel:  python server.py --host <Tailscale-IP>"""
-import argparse, json, os, random, secrets, threading, time
+import argparse, json, os, random, secrets, signal, socket, subprocess, sys, threading, time
 from flask import Flask, Response, request
-from waitress import serve
+from waitress import create_server
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 import torch, torch.nn as nn, core, config, pairing
@@ -153,7 +153,7 @@ class H:
                         workers={**settings["workers"], name: {"slot":slot, "enabled":slot is not None}}
                         config.save({**settings,"workers":workers}); settings["workers"]=workers
                     pref=settings["workers"][name]
-                    nodes[name]={"device":str(d.get("device", "?"))[:80], "seen":time.time(), "protocol":d.get("protocol",1)}
+                    nodes[name]={"device":str(d.get("device", "?"))[:80], "seen":time.time(), "protocol":d.get("protocol",1), "local_worker":d.get("local_worker",False) is True}
                     job = jobs.pop(name, None) if pref["enabled"] and name not in active else None
                     if job and d.get("protocol") == 2: active[name] = job
                     return s.send({"job":job, "assignment":pref})
@@ -235,13 +235,53 @@ def too_large(_):
     return H().send({"error":"zu gross"},code=413)
 
 
+def run_local_worker(stop, host, port, name, device):
+    """Supervise one ordinary worker in a child process of the coordinator."""
+    address = '127.0.0.1' if host == '0.0.0.0' else host
+    command = [sys.executable, '-u', str(ROOT/'node.py'), f'http://{address}:{port}',
+               '--name', name, '--device', device, '--local-worker']
+    env = {**os.environ, 'TN_TOKEN': TOKEN}
+    while not stop.is_set():
+        proc=None
+        try:
+            proc=subprocess.Popen(command, cwd=ROOT, env=env)
+            while proc.poll() is None and not stop.wait(.5): pass
+        except OSError as ex:
+            print(f'Lokaler Worker konnte nicht gestartet werden: {ex}', flush=True)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try: proc.wait(timeout=4)
+                except subprocess.TimeoutExpired: proc.kill();proc.wait()
+        if not stop.is_set():
+            print('Lokaler Worker beendet; erneuter Start in 3 Sekunden.',flush=True)
+            stop.wait(3)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--host", default=None); ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--print-token", action="store_true", help="Token im Terminal ausdrücklich anzeigen")
+    ap.add_argument("--no-local-worker", action="store_true", help="Nur als Coordinator laufen")
+    ap.add_argument("--local-worker-name", default=f"{socket.gethostname()} (lokal)")
+    ap.add_argument("--local-worker-device", choices=["auto","cpu"], default="auto")
     a = ap.parse_args()
     cfg = config.load(); host = a.host if a.host is not None else cfg["bind_host"]; port = a.port if a.port is not None else cfg["port"]
     active_address.update({"bind_host":host,"port":port})
     print(f"Panel: http://{cfg['advertise_host']}:{port} (Bind: {host}:{port})", flush=True)
     if a.print_token: print(f"Token: {TOKEN}", flush=True)
     if not corpus_ready(): print("Korpus fehlt; Upload im Panel möglich.",flush=True)
-    serve(app,host=host,port=port,threads=8,max_request_body_size=50_000_000)
+    # Bind first; do not spawn a local worker if the service port is unusable.
+    server=create_server(app,host=host,port=port,threads=8,max_request_body_size=50_000_000)
+    stop=threading.Event(); thread=None
+    def terminate(_signal, _frame): raise SystemExit(0)
+    signal.signal(signal.SIGTERM,terminate)
+    try:
+        if not a.no_local_worker:
+            name=valid_name(a.local_worker_name)
+            print(f'Lokaler Worker: {name} (wartet auf Panel-Freigabe)',flush=True)
+            thread=threading.Thread(target=run_local_worker,args=(stop,host,port,name,a.local_worker_device),daemon=True);thread.start()
+        server.run()
+    finally:
+        stop.set()
+        if thread is not None: thread.join(timeout=6)
+        server.close()

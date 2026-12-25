@@ -33,6 +33,8 @@ Das responsive Dashboard trennt Übersicht/Verlustkurven, Worker, Netzwerk und T
 
 ## Worker
 
+Der Coordinator startet standardmäßig auch einen lokalen Worker im separaten, vom Server überwachten Python-Prozess. Er erscheint als `<Hostname> (lokal)` im Panel, zunächst ohne Slot und ohne Trainingsfreigabe. Kein Pairing oder zweites Terminal auf HAL nötig. Die lokale Recheneinheit benutzt die Python-/PyTorch-Umgebung des Coordinators (bei Standard-Setup CPU); ein vorhandenes GPU-/ROCm-fähiges PyTorch wird automatisch erkannt, soweit `core.device()` es unterstützt. Für einen reinen Coordinator `python server.py --no-local-worker`; mit `--local-worker-device cpu` erzwingst du CPU.
+
 ### Direktes Pairing (empfohlen)
 
 Auf Mintference (aktuelles Repository auch dort auschecken):

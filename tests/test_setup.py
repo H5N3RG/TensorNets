@@ -116,6 +116,21 @@ class SetupTest(unittest.TestCase):
             subprocess.check_output([PY,'node.py',self.base,'--name','test-worker','--once','--device','cpu'],cwd=self.root,env={**self.env,'TN_TOKEN':self.token},stderr=subprocess.STDOUT,timeout=90)
             state=self.request('/api/state')[1];self.assertIn('trunk',state['files']);self.assertIn('trunk',state['curves']);self.assertFalse(state['nodes']['test-worker']['busy'])
             self.assertEqual(self.request('/api/corpus-upload?replace=yes',b'new text '*3000)[0],409)
+            # The coordinator itself is a supervised ordinary worker, initially disabled.
+            for _ in range(60):
+                local=[(n,v) for n,v in self.request('/api/state')[1]['nodes'].items() if v.get('local_worker') and v.get('online')]
+                if local:break
+                time.sleep(.2)
+            self.assertEqual(len(local),1); local_name,local_state=local[0]
+            self.assertFalse(local_state['enabled']);self.assertIsNone(local_state['slot'])
+            self.assertEqual(self.request('/api/worker',{'name':local_name,'slot':0,'enabled':True})[0],200)
+            self.assertEqual(self.request('/api/start',{'type':'expert','node':local_name,'steps':1})[0],200)
+            for _ in range(180):
+                state=self.request('/api/state')[1]
+                if 'expert0' in state['files'] and not state['nodes'][local_name]['busy']:break
+                time.sleep(.25)
+            self.assertIn('expert0',state['files']); self.assertIn('expert0',state['curves']);self.assertIsNone(state['nodes'][local_name]['busy'])
+
         finally:self.stop_server()
         self.start_server()
         try:
