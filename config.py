@@ -20,6 +20,32 @@ CONFIG_V1_BAK = STATE / 'config.json.v1.bak'
 PRESETS_DIR = STATE / 'presets'
 TOKEN_FILE = STATE / 'token'
 BROKER_TOKEN_FILE = STATE / 'broker_token'
+AGENT_AUTH_FILE = STATE / 'agent_auth.json'
+
+PROVIDER_TYPES = ('openai_compatible', 'anthropic', 'chatgpt_oauth', 'claude_oauth')
+PROVIDER_AUTH_MODES = ('none', 'api_key_env', 'oauth', 'stored_token')
+AGENT_AUTONOMY_MODES = ('ask', 'auto')
+
+DEFAULT_AGENT_SYSTEM_PROMPT = (
+    "You are the built-in TensorNets Training Agent. You help users inspect, configure, "
+    "debug, and orchestrate distributed neural-network training across local and federated "
+    "TensorNets workers (trunk, experts, router/merge, and inference). "
+    "Use read-only tools freely to verify real state before making recommendations. "
+    "Before proposing mutating actions (applying presets, changing training config, starting or "
+    "stopping jobs), explain clearly what will change and why. Be concise, accurate, and practical."
+)
+
+
+def default_agent():
+    return {
+        'default_provider': '',
+        'autonomy_mode': 'ask',
+        'system_prompt': DEFAULT_AGENT_SYSTEM_PROMPT,
+        'max_steps': 8,
+        'temperature': 0.3,
+        'max_tokens': 1024,
+        'enabled_tools': ['*'],
+    }
 
 SCHEMA_VERSION = 2
 
@@ -619,6 +645,7 @@ def defaults():
         },
         'training': default_training(),
         'providers': [],
+        'agent': default_agent(),
         'workers': {},
     }
 
@@ -689,6 +716,7 @@ def load():
     cfg['training'] = validate_training(cfg.get('training', {}))
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
     cfg['providers'] = validate_providers(cfg.get('providers', []))
+    cfg['agent'] = validate_agent(cfg.get('agent', {}))
     return cfg
 
 
@@ -706,6 +734,7 @@ def save(cfg):
     out['training'] = validate_training(out.get('training', {}))
     out['broker'] = validate_broker(out.get('broker', {}))
     out['providers'] = validate_providers(out.get('providers', []))
+    out['agent'] = validate_agent(out.get('agent', {}))
     write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
 
 
@@ -1338,14 +1367,26 @@ def sample_path(sample_id=STARTER_SAMPLE):
 
 _PROVIDER_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 _ENV_VAR_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
-_FORBIDDEN_PROVIDER_KEYS = frozenset({'api_key', 'apikey', 'token', 'secret', 'password', 'bearer'})
+_FORBIDDEN_PROVIDER_KEYS = frozenset({
+    'api_key', 'apikey', 'token', 'secret', 'password', 'bearer',
+    'access_token', 'refresh_token', 'oauth_token',
+})
+_FORBIDDEN_HEADER_NAMES = frozenset({
+    'authorization', 'x-api-key', 'api-key', 'cookie', 'x-token', 'x-broker-token',
+})
+_DEFAULT_PROVIDER_BASE_URLS = {
+    'anthropic': 'https://api.anthropic.com',
+    'chatgpt_oauth': 'https://api.openai.com/v1',
+    'claude_oauth': 'https://api.anthropic.com',
+}
 
 
 def validate_providers(raw):
-    """Validate provider-agnostic OpenAI-compatible/custom provider entries.
+    """Validate provider-agnostic OpenAI-compatible, Anthropic, and OAuth provider entries.
 
     Never allows raw API keys or secret fields in config.json — only an optional
-    environment variable name via api_key_env.
+    environment variable name via api_key_env, or local OAuth/stored tokens kept in
+    .tensornets/agent_auth.json (0o600).
     """
     if raw is None:
         return []
@@ -1362,7 +1403,7 @@ def validate_providers(raw):
             if str(k).lower() in _FORBIDDEN_PROVIDER_KEYS:
                 raise ValueError(
                     f"providers[{i}] must not store raw credentials ('{k}'); "
-                    "use 'api_key_env' with an environment variable name instead."
+                    "use 'api_key_env' with an environment variable name or the secure auth store instead."
                 )
         name = str(entry.get('name', '')).strip()
         if not _PROVIDER_NAME_RE.fullmatch(name):
@@ -1373,7 +1414,15 @@ def validate_providers(raw):
             raise ValueError(f"Duplicate provider name: '{name}'.")
         seen.add(name.lower())
 
-        base_url = str(entry.get('base_url', '')).strip().rstrip('/')
+        ptype = str(entry.get('type', 'openai_compatible') or 'openai_compatible').strip().lower()
+        if ptype not in PROVIDER_TYPES:
+            raise ValueError(
+                f"providers[{i}].type must be one of: {', '.join(PROVIDER_TYPES)}."
+            )
+
+        base_url = str(entry.get('base_url', '') or '').strip().rstrip('/')
+        if not base_url and ptype in _DEFAULT_PROVIDER_BASE_URLS:
+            base_url = _DEFAULT_PROVIDER_BASE_URLS[ptype]
         if not base_url:
             raise ValueError(f"providers[{i}].base_url is required.")
         p = urlsplit(base_url)
@@ -1394,18 +1443,112 @@ def validate_providers(raw):
                     "(e.g. OPENAI_API_KEY, OWUI_API_KEY), never a raw API key."
                 )
 
+        default_auth_mode = (
+            'api_key_env' if api_key_env
+            else ('oauth' if ptype in ('chatgpt_oauth', 'claude_oauth') else 'none')
+        )
+        auth_mode = str(entry.get('auth_mode', default_auth_mode) or default_auth_mode).strip().lower()
+        if auth_mode not in PROVIDER_AUTH_MODES:
+            raise ValueError(
+                f"providers[{i}].auth_mode must be one of: {', '.join(PROVIDER_AUTH_MODES)}."
+            )
+
+        raw_headers = entry.get('headers', {})
+        if raw_headers is None:
+            raw_headers = {}
+        if not isinstance(raw_headers, dict):
+            raise ValueError(f"providers[{i}].headers must be a JSON object of string header pairs.")
+        if len(raw_headers) > 16:
+            raise ValueError(f"providers[{i}].headers may contain at most 16 entries.")
+        headers = {}
+        for hk, hv in raw_headers.items():
+            hks = str(hk).strip()
+            hvs = str(hv).strip()
+            if not hks or len(hks) > 64 or any(ord(c) < 33 or ord(c) > 126 or c == ':' for c in hks):
+                raise ValueError(f"providers[{i}].headers has invalid header name: '{hk}'.")
+            if hks.lower() in _FORBIDDEN_HEADER_NAMES:
+                raise ValueError(
+                    f"providers[{i}].headers must not include credential header '{hks}'; "
+                    "use api_key_env or secure auth storage."
+                )
+            if len(hvs) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in hvs):
+                raise ValueError(f"providers[{i}].headers['{hks}'] has invalid value.")
+            headers[hks] = hvs
+
         enabled = entry.get('enabled', True)
         if type(enabled) is not bool:
             raise ValueError(f"providers[{i}].enabled must be a boolean.")
 
         out.append({
             'name': name,
+            'type': ptype,
+            'auth_mode': auth_mode,
             'base_url': base_url,
             'model': model,
             'api_key_env': api_key_env,
+            'headers': headers,
             'enabled': enabled,
         })
     return out
+
+
+def validate_agent(raw):
+    """Validate the built-in agent harness configuration section."""
+    base = default_agent()
+    if raw is None:
+        return base
+    if not isinstance(raw, dict):
+        raise ValueError('agent must be a JSON object.')
+    merged = {**base, **raw}
+
+    default_provider = str(merged.get('default_provider', '') or '').strip()
+    if default_provider and not _PROVIDER_NAME_RE.fullmatch(default_provider):
+        raise ValueError('agent.default_provider must be empty or match [A-Za-z0-9._-]{1,64}.')
+
+    autonomy_mode = str(merged.get('autonomy_mode', 'ask') or 'ask').strip().lower()
+    if autonomy_mode not in AGENT_AUTONOMY_MODES:
+        raise ValueError(f"agent.autonomy_mode must be one of: {', '.join(AGENT_AUTONOMY_MODES)}.")
+
+    system_prompt = merged.get('system_prompt', DEFAULT_AGENT_SYSTEM_PROMPT)
+    if not isinstance(system_prompt, str):
+        raise ValueError('agent.system_prompt must be a string.')
+    if len(system_prompt) > 16000:
+        raise ValueError('agent.system_prompt must be at most 16000 characters.')
+
+    max_steps = merged.get('max_steps', 8)
+    if type(max_steps) is bool or not isinstance(max_steps, int) or not 1 <= max_steps <= 30:
+        raise ValueError('agent.max_steps must be an integer between 1 and 30.')
+
+    temperature = merged.get('temperature', 0.3)
+    if type(temperature) is bool or not isinstance(temperature, (int, float)) or not 0.0 <= float(temperature) <= 2.0:
+        raise ValueError('agent.temperature must be a number between 0.0 and 2.0.')
+
+    max_tokens = merged.get('max_tokens', 1024)
+    if type(max_tokens) is bool or not isinstance(max_tokens, int) or not 64 <= max_tokens <= 32768:
+        raise ValueError('agent.max_tokens must be an integer between 64 and 32768.')
+
+    raw_tools = merged.get('enabled_tools', ['*'])
+    if not isinstance(raw_tools, list) or not raw_tools:
+        raise ValueError('agent.enabled_tools must be a non-empty list of tool names or ["*"].')
+    enabled_tools = []
+    seen_tools = set()
+    for t in raw_tools:
+        ts = str(t or '').strip()
+        if not ts or len(ts) > 64 or any(ord(c) < 33 or ord(c) > 126 for c in ts):
+            raise ValueError(f"Invalid tool name in agent.enabled_tools: '{t}'.")
+        if ts not in seen_tools:
+            seen_tools.add(ts)
+            enabled_tools.append(ts)
+
+    return {
+        'default_provider': default_provider,
+        'autonomy_mode': autonomy_mode,
+        'system_prompt': system_prompt,
+        'max_steps': int(max_steps),
+        'temperature': round(float(temperature), 4),
+        'max_tokens': int(max_tokens),
+        'enabled_tools': enabled_tools,
+    }
 
 
 def add_provider(cfg, entry):

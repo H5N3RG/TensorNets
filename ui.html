@@ -10,6 +10,50 @@
 
 /* Live log drawer: desktop content remains visible, mobile uses an overlay. */
 .log-toggle{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;background:var(--surface)}.header-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}.console-drawer{position:fixed;inset:0 0 0 auto;width:min(460px,100vw);height:100dvh;z-index:20;background:#101d17;color:#dbeee2;box-shadow:-14px 0 40px #0003;border-left:1px solid #335044;display:flex;flex-direction:column;transform:translateX(105%);visibility:hidden;transition:transform .23s ease,visibility .23s;overflow:hidden}.console-open .console-drawer{transform:translateX(0);visibility:visible}.console-head{padding:18px 18px 12px;border-bottom:1px solid #344d40;display:flex;justify-content:space-between;align-items:center;gap:8px}.console-head h2{margin:0;color:#e5f4e9}.console-head .small{color:#9cb7a5}.console-drawer button,.console-drawer select{background:#1d3025;color:#e0f0e2;border-color:#41614d;padding:7px 10px}.console-drawer button:hover{border-color:#77d69a}.console-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid #344d40;font-size:12px}.console-toolbar label{display:flex;align-items:center;gap:4px}.console-body{flex:1;overflow:auto;padding:14px 14px 24px;font:12px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap;scrollbar-color:#456a50 #101d17}.log-line{margin:0 0 5px;padding:3px 4px;border-left:2px solid #40664e}.log-line .clock{color:#759782}.log-line .level{font-weight:bold;color:#9be0aa}.log-line .source{color:#c8d8a7}.log-line.TRAIN{border-color:#64cfa0}.log-line.TRAIN .level{color:#64cfa0}.log-line.WARN{border-color:#f1bd61}.log-line.WARN .level{color:#f1bd61}.log-line.ERROR{border-color:#f58282}.log-line.ERROR .level{color:#f58282}.console-foot{padding:10px 16px;border-top:1px solid #344d40;color:#a6c4ae;font-size:12px}.console-overlay{display:none;position:fixed;inset:0;background:#0005;z-index:19;border:0;border-radius:0}.console-open .layout{margin-right:460px;transition:margin-right .23s ease}@media(max-width:1250px){.console-open .layout{margin-right:0}.console-open .console-overlay{display:block}}@media(prefers-reduced-motion:reduce){.console-drawer,.console-open .layout{transition:none}}
+
+.agent-drawer{position:fixed;inset:0 0 0 auto;width:min(460px,100vw);height:100dvh;z-index:21;background:var(--surface);color:var(--ink);box-shadow:-14px 0 40px #0003;border-left:1px solid var(--line);display:flex;flex-direction:column;transform:translateX(105%);visibility:hidden;transition:transform .23s ease,visibility .23s;overflow:hidden}
+.agent-open .agent-drawer{transform:translateX(0);visibility:visible}
+.agent-open .layout{margin-right:460px;transition:margin-right .23s ease}
+.agent-overlay{display:none;position:fixed;inset:0;background:#0005;z-index:20;border:0;border-radius:0}
+@media(max-width:1250px){.agent-open .layout{margin-right:0}.agent-open .agent-overlay{display:block}}
+@media(prefers-reduced-motion:reduce){.agent-drawer,.agent-open .layout{transition:none}}
+.agent-head{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--surface2)}
+.agent-head h2{margin:0;font-size:17px}
+.agent-subbar{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--surface)}
+.agent-subbar select{flex:1;min-width:140px;padding:6px 9px;font-size:13px}
+.mode-pill{padding:5px 10px;border-radius:30px;font-size:12px;font-weight:700;border:1px solid var(--line);background:var(--surface2);color:var(--ink)}
+.mode-pill.auto{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.agent-stream{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px;background:var(--bg)}
+.agent-msg{max-width:94%;padding:10px 13px;border-radius:14px;border:1px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.48}
+.agent-msg.user{align-self:flex-end;background:var(--accent);color:var(--surface);border-color:var(--accent)}
+.agent-msg.assistant{align-self:flex-start;background:var(--surface);color:var(--ink)}
+.agent-meta{font-size:11px;color:var(--muted);margin-top:4px}
+.tool-list{display:grid;gap:6px;margin-top:8px}
+.tool-card{border:1px solid var(--line);border-radius:10px;background:var(--surface2);font-size:12px;overflow:hidden}
+.tool-card summary{list-style:none;cursor:pointer;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:600}
+.tool-card summary::-webkit-details-marker{display:none}
+.tool-card-body{padding:8px 10px;border-top:1px solid var(--line);font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;background:var(--surface)}
+.badge{display:inline-flex;align-items:center;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;padding:2px 6px;border-radius:20px;border:1px solid var(--line);background:var(--surface)}
+.badge.read{color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
+.badge.write{color:var(--warn);border-color:var(--warn)}
+.badge.done{color:var(--accent)}
+.badge.error,.badge.denied{color:var(--error);border-color:var(--error)}
+.badge.running,.badge.awaiting_approval{color:var(--warn);border-color:var(--warn)}
+.approval-card{margin:0 14px 10px;padding:12px 14px;border-radius:14px;border:1.5px solid var(--warn);background:var(--surface);box-shadow:var(--shadow)}
+.approval-card h3{margin:0 0 6px;font-size:14px;color:var(--warn)}
+.approval-card pre{margin:6px 0 10px;padding:8px;border-radius:8px;background:var(--surface2);font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;overflow:auto;max-height:140px}
+.agent-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+.agent-chip{font-size:12px;padding:6px 10px;border-radius:20px;background:var(--surface);border:1px solid var(--line)}
+.agent-foot{padding:10px 14px 14px;border-top:1px solid var(--line);background:var(--surface);display:grid;gap:8px}
+.agent-compose{display:flex;gap:8px;align-items:flex-end}
+.agent-compose textarea{flex:1;min-height:44px;max-height:130px;resize:vertical;padding:9px 11px;font-size:14px}
+.provider-row{border:1px solid var(--line);background:var(--surface2);border-radius:14px;padding:14px;display:grid;gap:8px;margin-bottom:10px}
+.provider-row-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.provider-actions{display:flex;gap:7px;flex-wrap:wrap}
+.provider-actions button{padding:6px 10px;font-size:13px}
+.tools-check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;margin:10px 0}
+.tool-check{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);font-size:13px}
+.code-box{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:12px;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;overflow:auto;white-space:pre}
 </style></head>
 <body><div class="layout"><aside class="sidebar">
 <div class="brand"><div class="logo"><svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
@@ -39,9 +83,9 @@
     <use href="#monogram" fill="currentColor" stroke="none"/>
   </g>
 </svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
-<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network">◎ &nbsp; Network</button><button data-page="federation">☍ &nbsp; Federation</button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button></nav>
+<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network">◎ &nbsp; Network</button><button data-page="federation">☍ &nbsp; Federation</button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
 <div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><button data-page="instance" class="subtle">Edit roles</button></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
-</aside><main><header><div><span class="eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><p class="muted" id="status">Connecting …</p></div><div class="header-tools"><span id="server-pill" class="pill">Coordinator</span><button id="log-toggle" class="log-toggle" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div></header>
+</aside><main><header><div><span class="eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><p class="muted" id="status">Connecting …</p></div><div class="header-tools"><span id="server-pill" class="pill">Coordinator</span><button id="agent-toggle" class="log-toggle" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div></header>
 <section class="page" id="page-overview">
 <div class="metrics"><div class="metric"><div class="eyebrow">Workers online</div><strong id="metric-online">–</strong><span class="small muted" id="metric-total">– registered</span></div><div class="metric"><div class="eyebrow">Selected</div><strong id="metric-selected">–</strong><span class="small muted">Enabled workers</span></div><div class="metric"><div class="eyebrow">Jobs</div><strong id="metric-jobs">–</strong><span class="small muted">Queued / active</span></div><div class="metric"><div class="eyebrow">Corpus</div><strong id="metric-corpus">–</strong><span class="small muted">Training data</span></div></div>
 <div class="split"><div class="card"><div class="cardhead"><h2>Model architecture</h2><span class="pill" id="model-count">– weights</span></div><svg id="arch-diagram" viewBox="0 0 400 196" aria-label="Trunk and experts"><path id="trunk" class="br" stroke-width="22" d="M200 176V112"/><g id="arch-experts"></g><text id="arch-trunk-label" x="200" y="192" fill="currentColor" font-size="11" text-anchor="middle">Trunk</text></svg><div class="controls"><button id="merge" class="primary">Evaluate &amp; merge experts</button><label class="inline-field">Steps override<input id="steps-override" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label></div><p class="small muted" id="arch-summary"></p></div><div class="card"><h2>Training · Loss</h2><canvas id="c" width="800" height="240"></canvas><div id="leg" class="small muted"></div></div></div>
@@ -80,17 +124,188 @@
 <div class="card"><div class="cardhead"><h2>Leases</h2><span id="fed-lease-count" class="pill">0 leases</span></div><div id="fed-leases-list" class="muted small">No pending or active leases.</div></div>
 </section>
 <section class="page" id="page-inference" hidden><div class="card"><div class="cardhead"><h2>Inference Playground</h2><button id="download-model" class="subtle">Download Safetensors</button></div><p class="muted">Autoregressive text generation using PyTorch on the coordinator. The Nursery model operates on bytes; it is not a chat or instruction model.</p><form id="infer-form"><div class="grid"><label class="field span2">Model variant<select id="infer-model"><option value="">No model trained yet</option></select></label><label class="field span2">Prompt<textarea id="infer-prompt" required placeholder="Once upon a time …"></textarea></label><label class="field">Temperature (0 = deterministic)<input id="infer-temp" type="number" min="0" max="2" step="0.1" value="0.8"></label><label class="field">Output length (bytes)<input id="infer-length" type="number" min="1" max="256" value="64"></label><label class="field">Top-k (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label><label class="field">Seed<input id="infer-seed" type="number" min="0" max="2147483647" value="42"></label></div><p><button id="infer-button" type="submit" class="primary">Generate continuation</button> <button id="compare-button" type="button">Compare trunk and merged model</button></p><p id="infer-status" role="status" class="status-text"></p></form></div><div id="infer-output" class="card" hidden><h2>Generated continuation</h2><div id="infer-results"></div></div></section>
+<section class="page" id="page-agent" hidden>
+<div class="card">
+  <div class="cardhead">
+    <h2>Providers &amp; Endpoints</h2>
+    <button id="agent-open-drawer-from-cfg" type="button" class="primary">Open Agent Chat</button>
+  </div>
+  <p class="muted">Configure any OpenAI-compatible endpoint (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, or another TensorNets node), Anthropic API, or optional ChatGPT/Claude Sign-In. Raw API keys and OAuth tokens are never written to <code>config.json</code>.</p>
+  <div id="agent-provider-list" class="muted small">Loading providers …</div>
+  <div id="agent-auth-panel" class="pair-card" style="margin-top:14px" hidden>
+    <div class="cardhead"><h3 id="agent-auth-title">Provider Sign-In</h3><button id="agent-auth-close" type="button" class="subtle">Close</button></div>
+    <p class="small muted" id="agent-auth-note">Optional user-initiated sign-in. Credentials are stored locally in <code>.tensornets/agent_auth.json</code> (0600 permissions).</p>
+    <div class="controls" style="margin-bottom:10px">
+      <button id="agent-auth-start" type="button" class="primary">Start OAuth Sign-In</button>
+      <button id="agent-auth-signout" type="button" class="subtle">Sign Out</button>
+      <span id="agent-auth-status" class="small muted"></span>
+    </div>
+    <div id="agent-oauth-box" hidden style="margin-bottom:10px">
+      <p id="agent-oauth-instructions" class="small muted" style="white-space:pre-wrap"></p>
+      <div class="controls">
+        <input id="agent-oauth-url" type="text" readonly style="flex:1">
+        <a id="agent-oauth-open" target="_blank" rel="noopener noreferrer"><button type="button">Open URL</button></a>
+        <button id="agent-oauth-copy" type="button" class="subtle">Copy URL</button>
+      </div>
+    </div>
+    <form id="agent-auth-complete-form">
+      <div class="grid">
+        <label class="field span2">Callback URL or Authorization Code (OAuth PKCE)
+          <input id="agent-auth-code" type="text" placeholder="Paste full http://localhost:1455/auth/callback?code=... or code#state" autocomplete="off">
+        </label>
+        <label class="field span2">Or paste Access / Setup Token directly (ideal for headless/remote servers)
+          <input id="agent-auth-token" type="password" placeholder="Paste setup-token or access token" autocomplete="off">
+        </label>
+      </div>
+      <div class="controls" style="margin-top:10px">
+        <button type="submit" class="primary">Complete Sign-In</button>
+        <span id="agent-auth-msg" class="status-text"></span>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="cardhead"><h2>Add / Edit Provider</h2><span class="small muted">Pick a preset or enter a custom endpoint</span></div>
+  <form id="agent-provider-form">
+    <div class="grid">
+      <label class="field">Quick preset
+        <select id="ap-preset">
+          <option value="">-- Choose a preset --</option>
+          <option value="openai">OpenAI API (OpenAI-Compatible)</option>
+          <option value="openrouter">OpenRouter (OpenAI-Compatible)</option>
+          <option value="ollama">Ollama Local (OpenAI-Compatible)</option>
+          <option value="vllm">vLLM / LM Studio (OpenAI-Compatible)</option>
+          <option value="openwebui">Open WebUI (OpenAI-Compatible)</option>
+          <option value="tensornets">Local TensorNets Node (/v1)</option>
+          <option value="custom">Custom OpenAI-Compatible Endpoint</option>
+          <option value="anthropic">Anthropic API (Claude)</option>
+          <option value="chatgpt_oauth">ChatGPT Sign-In (OAuth / Token)</option>
+          <option value="claude_oauth">Claude Sign-In (OAuth / Setup-Token)</option>
+        </select>
+      </label>
+      <label class="field">Provider name (ID)
+        <input id="ap-name" type="text" required maxlength="64" placeholder="e.g. local-ollama, openrouter, claude">
+      </label>
+      <label class="field">Provider type
+        <select id="ap-type">
+          <option value="openai_compatible">OpenAI-Compatible (/v1/chat/completions)</option>
+          <option value="anthropic">Anthropic Messages API (/v1/messages)</option>
+          <option value="chatgpt_oauth">ChatGPT Sign-In (OAuth PKCE / Token)</option>
+          <option value="claude_oauth">Claude Sign-In (OAuth / Setup-Token)</option>
+        </select>
+      </label>
+      <label class="field">Auth mode
+        <select id="ap-auth-mode">
+          <option value="none">No auth (local endpoint)</option>
+          <option value="api_key_env">API key from environment variable</option>
+          <option value="oauth">OAuth / Sign-In (stored in agent_auth.json)</option>
+          <option value="stored_token">Stored token (agent_auth.json)</option>
+        </select>
+      </label>
+      <label class="field span2">Base URL
+        <input id="ap-base-url" type="url" required placeholder="https://api.openai.com/v1 or http://127.0.0.1:11434/v1">
+      </label>
+      <label class="field">Model ID
+        <input id="ap-model" type="text" required maxlength="128" placeholder="e.g. gpt-4o-mini, claude-sonnet-4-20250514, llama3.1">
+      </label>
+      <label class="field">API key env var (optional, never raw key)
+        <input id="ap-api-key-env" type="text" maxlength="128" placeholder="e.g. OPENAI_API_KEY, ANTHROPIC_API_KEY">
+      </label>
+      <label class="field"><span><input id="ap-enabled" type="checkbox" checked> Enabled</span></label>
+    </div>
+    <div class="controls" style="margin-top:10px">
+      <button type="submit" class="primary">Save provider</button>
+      <button id="ap-reset" type="button" class="subtle">Reset form</button>
+      <span id="ap-msg" class="status-text"></span>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <div class="cardhead"><h2>Harness &amp; Behavior Settings</h2><span class="small muted">Controls autonomy, safety, and tools</span></div>
+  <form id="agent-config-form">
+    <div class="grid">
+      <label class="field">Default provider
+        <select id="ac-default-provider"><option value="">Auto (first enabled provider)</option></select>
+      </label>
+      <label class="field">Autonomy mode
+        <select id="ac-autonomy">
+          <option value="ask">Ask — confirm write/start/stop tools inline</option>
+          <option value="auto">Auto — execute enabled tools autonomously</option>
+        </select>
+      </label>
+      <label class="field">Max steps per turn (1–30)
+        <input id="ac-max-steps" type="number" min="1" max="30" step="1" value="8">
+      </label>
+      <label class="field">Temperature (0–2)
+        <input id="ac-temperature" type="number" min="0" max="2" step="0.1" value="0.3">
+      </label>
+      <label class="field">Max tokens (64–32768)
+        <input id="ac-max-tokens" type="number" min="64" max="32768" step="64" value="1024">
+      </label>
+      <label class="field span2">System prompt
+        <textarea id="ac-system-prompt" rows="4"></textarea>
+      </label>
+    </div>
+    <h3 style="margin-top:14px">Enabled Harness Tools</h3>
+    <div id="agent-tools-grid" class="tools-check-grid"></div>
+    <div class="controls" style="margin-top:10px">
+      <button type="submit" class="primary">Save agent settings</button>
+      <span id="ac-msg" class="status-text"></span>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <div class="cardhead"><h2>External MCP Server</h2><button id="agent-copy-mcp" type="button" class="subtle">Copy JSON</button></div>
+  <p class="small muted">Connect external MCP clients (Claude Desktop, Cursor, OpenClaw) directly to this TensorNets coordinator via stdio:</p>
+  <pre id="agent-mcp-snippet" class="code-box">Loading …</pre>
+</div>
+</section>
 </main></div>
 <button id="log-overlay" class="console-overlay" aria-label="Close log console" tabindex="-1"></button><aside id="log-drawer" class="console-drawer" aria-label="Live log console" aria-hidden="true"><div class="console-head"><div><h2>Live console</h2><div class="small">Coordinator and worker events</div></div><button id="log-close" aria-label="Close console">✕</button></div><div class="console-toolbar"><select id="log-filter" aria-label="Log level"><option value="all">All</option><option value="TRAIN">Training</option><option value="INFO">Info</option><option value="WARN">Warning</option><option value="ERROR">Error</option></select><button id="log-pause">Pause</button><button id="log-clear">Clear</button><button id="log-save">.txt</button><label><input id="log-scroll" type="checkbox" checked> Auto-Scroll</label></div><div id="log-body" class="console-body" role="log" aria-live="off">No events yet.</div><div id="log-state" class="console-foot">Console closed</div></aside>
+<button id="agent-overlay" class="agent-overlay" aria-label="Close agent chat" tabindex="-1"></button>
+<aside id="agent-drawer" class="agent-drawer" aria-label="Agent chat harness" aria-hidden="true">
+  <div class="agent-head">
+    <div><h2>⚡ Agent Harness</h2><div class="small muted" id="agent-drawer-subtitle">Built-in training assistant</div></div>
+    <div class="controls">
+      <button id="agent-new-chat" type="button" class="subtle" title="Start a new chat session">New</button>
+      <button id="agent-close" type="button" aria-label="Close agent chat">✕</button>
+    </div>
+  </div>
+  <div class="agent-subbar">
+    <select id="agent-drawer-provider" aria-label="Active provider"><option value="">No provider configured</option></select>
+    <button id="agent-mode-pill" type="button" class="mode-pill" title="Toggle Ask (confirm writes) vs Auto mode">Mode: Ask</button>
+  </div>
+  <div id="agent-stream" class="agent-stream" role="log" aria-live="polite"></div>
+  <div id="agent-approval" class="approval-card" hidden>
+    <h3>⚠ Approval required (Write tool)</h3>
+    <div class="small" id="agent-approval-desc"></div>
+    <pre id="agent-approval-args"></pre>
+    <div class="controls">
+      <button id="agent-approve-btn" type="button" class="primary">Approve &amp; Run</button>
+      <button id="agent-deny-btn" type="button" class="subtle">Deny</button>
+    </div>
+  </div>
+  <div class="agent-foot">
+    <div class="small muted" id="agent-turn-state">Ready</div>
+    <div class="agent-compose">
+      <textarea id="agent-input" placeholder="Ask about workers, presets, logs, or training … (Enter to send, Shift+Enter for newline)"></textarea>
+      <button id="agent-send" type="button" class="primary">Send</button>
+      <button id="agent-stop" type="button" class="subtle" hidden>Stop</button>
+    </div>
+  </div>
+</aside>
 <script>
 let token=localStorage.tn||prompt('Token printed in the server terminal')||'';localStorage.tn=token;
 const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-let configLoaded=false,rolesLoaded=false,remoteLoaded=false,currentRemoteServer=null,lastState=null,ticking=false,inferRunning=false,modelKey="";const drafts=new Map();const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference'};
+let configLoaded=false,rolesLoaded=false,remoteLoaded=false,currentRemoteServer=null,lastState=null,ticking=false,inferRunning=false,modelKey="";const drafts=new Map();const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
 function page(p){if(!titles[p])return;document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});$('page-title').textContent=titles[p];if(p==='overview'&&lastState)draw(lastState.curves);if(p==='network')loadConfig().catch(e=>$('network-info').textContent=e.message);
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
-if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message)}
+if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
 document.addEventListener('click',e=>{const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
-async function api(path,body){const r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'X-Token':token},body:body===undefined?undefined:JSON.stringify(body)});const j=await r.json();if(!r.ok){if(r.status===403)delete localStorage.tn;throw Error(j.error||'HTTP '+r.status)}return j}
+async function api(path,body,method){const m=method||(body===undefined?'GET':'POST');const r=await fetch(path,{method:m,headers:{'X-Token':token},body:body===undefined?undefined:JSON.stringify(body)});const j=await r.json();if(!r.ok){if(r.status===403)delete localStorage.tn;throw Error(j.error||'HTTP '+r.status)}return j}
 $('login').onclick=()=>{const t=prompt('Token printed during setup',token);if(t!==null){token=t;localStorage.tn=t;configLoaded=false;rolesLoaded=false;remoteLoaded=false;tick()}};
 function updateRoleFields(){const active=$('role-worker').checked;$('role-target').disabled=!active;$('role-device').disabled=!active;if(!$('role-coordinator').checked&&active&&$('role-target').value==='local')$('role-target').value='remote'}
 $('role-coordinator').onchange=updateRoleFields;$('role-worker').onchange=updateRoleFields;
@@ -119,7 +334,7 @@ let logOpen=false,logPaused=false,logBusy=false,logEpoch='',logCursor=0,logEntri
 function logVisible(e){return $('log-filter').value==='all'||e.level===$('log-filter').value}
 function redrawLog(){const body=$('log-body'),scroll=$('log-scroll').checked,previous=body.scrollTop;body.replaceChildren();if(logDropped){const w=document.createElement('p');w.textContent=`… ${logDropped} older events no longer in the buffer …`;w.className='log-line WARN';body.append(w)}for(const e of logEntries.filter(logVisible)){const row=document.createElement('div');row.className='log-line '+e.level;for(const [cls,t] of [['clock',new Date(e.time).toLocaleTimeString('en-GB',{hour12:false})+' '],['level',e.level.padEnd(5,' ')+' '],['source','['+workerLabel(e.source)+'] '],['message',e.message]]){const span=document.createElement('span');span.className=cls;span.textContent=t;row.append(span)}body.append(row)}if(!body.childNodes.length)body.textContent='No events yet.';body.scrollTop=scroll?body.scrollHeight:previous}
 async function readLog(){if(!logOpen||logPaused||logBusy)return;logBusy=true;try{const data=await api('/api/logs?after='+logCursor+'&epoch='+encodeURIComponent(logEpoch));if(logEpoch!==data.epoch){logEntries=[];logDropped=0;logCursor=0}logEpoch=data.epoch;logDropped+=data.dropped||0;logEntries.push(...data.events);if(logEntries.length>1000)logEntries.splice(0,logEntries.length-1000);logCursor=data.cursor;if(data.events.length||data.dropped||data.reset)redrawLog();$('log-state').textContent='Live · '+logEntries.length+' events · '+new Date().toLocaleTimeString('en-GB')}catch(e){$('log-state').textContent='Connection: '+e.message}finally{logBusy=false}}
-function setLog(open){logOpen=open;document.body.classList.toggle('console-open',open);$('log-toggle').setAttribute('aria-expanded',String(open));$('log-drawer').setAttribute('aria-hidden',String(!open));if(open){$('log-close').focus();readLog()}else{$('log-toggle').focus();$('log-state').textContent='Console closed'}}
+function setLog(open){if(open&&typeof setAgentDrawer==='function'&&agentOpen)setAgentDrawer(false);logOpen=open;document.body.classList.toggle('console-open',open);$('log-toggle').setAttribute('aria-expanded',String(open));$('log-drawer').setAttribute('aria-hidden',String(!open));if(open){$('log-close').focus();readLog()}else{$('log-toggle').focus();$('log-state').textContent='Console closed'}}
 $('log-toggle').onclick=()=>setLog(!logOpen);$('log-close').onclick=()=>setLog(false);$('log-overlay').onclick=()=>setLog(false);document.addEventListener('keydown',e=>{if(e.key==='Escape'&&logOpen)setLog(false)});$('log-filter').onchange=redrawLog;$('log-pause').onclick=()=>{logPaused=!logPaused;$('log-pause').textContent=logPaused?'Resume':'Pause';$('log-state').textContent=logPaused?'Display paused – training continues':'Live';if(!logPaused)readLog()};$('log-clear').onclick=()=>{logEntries=[];logDropped=0;redrawLog()};$('log-save').onclick=()=>{const text=logEntries.filter(logVisible).map(e=>`${e.time} ${e.level} [${workerLabel(e.source)}] ${e.message}`).join('\n');const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='tensornets-log.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};setInterval(readLog,1500);
 function draw(cur){const x=$('c').getContext('2d'),names=Object.keys(cur),all=names.flatMap(n=>cur[n]);x.clearRect(0,0,800,240);if(!all.length){$('leg').textContent='No measurements yet. Train the trunk first.';return}const X=Math.max(1,...all.map(p=>p[0])),lo=Math.min(...all.map(p=>p[1])),hi=Math.max(...all.map(p=>p[1]))+.01;const cols=['#19a36a','#d29a35','#3b7dd8','#b4519a','#d45a4a','#7a8a84'];names.forEach((n,i)=>{x.strokeStyle=cols[i%6];x.lineWidth=2.5;x.beginPath();cur[n].forEach((p,k)=>x[k?'lineTo':'moveTo'](10+780*p[0]/X,225-210*(p[1]-lo)/(hi-lo)));x.stroke()});$('leg').innerHTML=names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join('')}
 function render(s){modelControls(s);const list=Object.entries(s.nodes);$('status').textContent=s.result.status;$('connection-dot').classList.add('online');$('connection-status').textContent='Coordinator reachable';$('metric-online').textContent=list.filter(([,v])=>v.online).length;$('metric-total').textContent=list.length+' registered';$('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;$('metric-jobs').textContent=Object.keys(s.queued).length+list.filter(([,v])=>v.busy).length+(s.merge_running?1:0);$('metric-corpus').textContent=s.corpus_ready?'Ready':'Missing';$('corpus-info').textContent=s.corpus_ready?'UTF-8 corpus ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB.';$('worker-count').textContent=list.length+' workers';$('merge').disabled=!s.roles?.coordinator||!s.corpus_ready||!s.files.includes('trunk')||s.merge_running||Object.keys(s.queued).length>0||list.some(([,v])=>v.busy);renderArchitecture(s);trainingFromState(s);draw(s.curves);
@@ -267,4 +482,397 @@ if(acc){await api('/api/federation/leases/'+encodeURIComponent(acc)+'/accept',{}
 if(dec){await api('/api/federation/leases/'+encodeURIComponent(dec)+'/decline',{reason:'Declined in panel'});await loadFederation(false)}
 }catch(err){alert(err.message)}};
 async function tick(){if(ticking)return;ticking=true;try{const s=await api('/api/state');lastState=s;render(s);if(!configLoaded)await loadConfig();await loadRoles();if(!$('page-federation').hidden)await loadFederation(false)}catch(e){$('status').textContent=e.message;$('connection-status').textContent='Connection failed';$('connection-dot').classList.remove('online')}finally{ticking=false}}tick();setInterval(tick,2500);
+
+// --- Phase 7: Built-in Agent Harness (Slide-in Chat Drawer + Left-Sidebar Config) ---
+let agentOpen=false,agentSessionId=null,agentPollTimer=null,agentProviders=[],agentConfig=null,agentTools=[],agentAuthTarget=null,agentDrawerMode='ask';
+
+const PROVIDER_PRESETS={
+  openai:{name:'openai',type:'openai_compatible',auth_mode:'api_key_env',base_url:'https://api.openai.com/v1',model:'gpt-4o-mini',api_key_env:'OPENAI_API_KEY'},
+  openrouter:{name:'openrouter',type:'openai_compatible',auth_mode:'api_key_env',base_url:'https://openrouter.ai/api/v1',model:'anthropic/claude-sonnet-4',api_key_env:'OPENROUTER_API_KEY'},
+  ollama:{name:'local-ollama',type:'openai_compatible',auth_mode:'none',base_url:'http://127.0.0.1:11434/v1',model:'llama3.1',api_key_env:''},
+  vllm:{name:'local-vllm',type:'openai_compatible',auth_mode:'none',base_url:'http://127.0.0.1:8000/v1',model:'default',api_key_env:''},
+  openwebui:{name:'open-webui',type:'openai_compatible',auth_mode:'api_key_env',base_url:'http://127.0.0.1:3000/api/v1',model:'llama3.1',api_key_env:'OWUI_API_KEY'},
+  tensornets:{name:'local-tensornets',type:'openai_compatible',auth_mode:'none',base_url:location.origin+'/v1',model:'tensornets:merged',api_key_env:''},
+  custom:{name:'custom-openai',type:'openai_compatible',auth_mode:'api_key_env',base_url:'http://127.0.0.1:8080/v1',model:'my-model',api_key_env:'CUSTOM_API_KEY'},
+  anthropic:{name:'anthropic',type:'anthropic',auth_mode:'api_key_env',base_url:'https://api.anthropic.com',model:'claude-sonnet-4-20250514',api_key_env:'ANTHROPIC_API_KEY'},
+  chatgpt_oauth:{name:'chatgpt',type:'chatgpt_oauth',auth_mode:'oauth',base_url:'https://api.openai.com/v1',model:'gpt-4o',api_key_env:''},
+  claude_oauth:{name:'claude-signin',type:'claude_oauth',auth_mode:'oauth',base_url:'https://api.anthropic.com',model:'claude-sonnet-4-20250514',api_key_env:''},
+};
+
+function setAgentDrawer(open){
+  if(open&&logOpen)setLog(false);
+  agentOpen=open;
+  document.body.classList.toggle('agent-open',open);
+  $('agent-toggle').setAttribute('aria-expanded',String(open));
+  $('agent-drawer').setAttribute('aria-hidden',String(!open));
+  if(open){
+    loadAgentConfig().then(()=>{
+      if(!agentSessionId)return createAgentSession();
+      return pollAgentSession();
+    }).catch(e=>{$('agent-turn-state').textContent=e.message});
+    $('agent-input').focus();
+  }else{
+    $('agent-toggle').focus();
+  }
+}
+
+$('agent-toggle').onclick=()=>setAgentDrawer(!agentOpen);
+$('agent-close').onclick=()=>setAgentDrawer(false);
+$('agent-overlay').onclick=()=>setAgentDrawer(false);
+$('agent-open-drawer-from-cfg').onclick=()=>setAgentDrawer(true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&agentOpen)setAgentDrawer(false)});
+
+function updateModePill(){
+  const p=$('agent-mode-pill');
+  p.textContent=agentDrawerMode==='auto'?'Mode: Auto':'Mode: Ask';
+  p.classList.toggle('auto',agentDrawerMode==='auto');
+}
+
+$('agent-mode-pill').onclick=()=>{
+  agentDrawerMode=agentDrawerMode==='ask'?'auto':'ask';
+  updateModePill();
+};
+
+function authBadge(a){
+  if(!a)return '<span class="pill">Unknown</span>';
+  if(a.auth_type==='none')return '<span class="pill good">No auth</span>';
+  if(a.authenticated){
+    const lbl=a.auth_type==='api_key_env'?'Env var set':(a.auth_type==='oauth'?'Signed in (OAuth)':'Token stored');
+    return '<span class="pill good">'+esc(lbl)+(a.masked_preview?' · '+esc(a.masked_preview):'')+'</span>';
+  }
+  if(a.expired)return '<span class="pill warn">Token expired</span>';
+  if(a.auth_type==='api_key_env')return '<span class="pill warn">Env '+esc(a.env_var||'')+' unset</span>';
+  return '<span class="pill warn">Not signed in</span>';
+}
+
+function renderProviderSelects(){
+  const enabled=agentProviders.filter(p=>p.enabled);
+  const drawerSel=$('agent-drawer-provider');
+  const prevDrawer=drawerSel.value;
+  drawerSel.innerHTML=enabled.length
+    ? enabled.map(p=>'<option value="'+esc(p.name)+'">'+esc(p.name)+' · '+esc(p.model)+'</option>').join('')
+    : '<option value="">No provider configured</option>';
+  if(prevDrawer&&enabled.some(p=>p.name===prevDrawer))drawerSel.value=prevDrawer;
+  else if(agentConfig&&agentConfig.default_provider&&enabled.some(p=>p.name===agentConfig.default_provider))drawerSel.value=agentConfig.default_provider;
+
+  const defSel=$('ac-default-provider');
+  defSel.innerHTML='<option value="">Auto (first enabled provider)</option>'+agentProviders.map(p=>'<option value="'+esc(p.name)+'">'+esc(p.name)+' ('+esc(p.model)+')</option>').join('');
+  if(agentConfig)defSel.value=agentConfig.default_provider||'';
+}
+
+function renderProvidersList(){
+  const box=$('agent-provider-list');
+  if(!agentProviders.length){
+    box.innerHTML='<div class="empty">No providers configured yet. Add an OpenAI-compatible endpoint, Anthropic API, or ChatGPT/Claude Sign-In below.</div>';
+    return;
+  }
+  box.innerHTML=agentProviders.map(p=>{
+    const needsAuth=p.auth_mode==='oauth'||p.auth_mode==='stored_token'||p.type==='chatgpt_oauth'||p.type==='claude_oauth';
+    return '<div class="provider-row" data-pid="'+esc(p.name)+'">'
+      +'<div class="provider-row-head">'
+      +'<div><b>'+esc(p.name)+'</b> <span class="pill">'+esc(p.type)+'</span> '+(p.enabled?'':'<span class="pill warn">Disabled</span> ')+authBadge(p.auth)+'</div>'
+      +'<div class="provider-actions">'
+      +'<button type="button" data-p-test="'+esc(p.name)+'">Test</button>'
+      +(needsAuth?'<button type="button" data-p-auth="'+esc(p.name)+'">Sign In / Auth</button>':'')
+      +'<button type="button" class="subtle" data-p-edit="'+esc(p.name)+'">Edit</button>'
+      +'<button type="button" class="subtle" data-p-del="'+esc(p.name)+'">Delete</button>'
+      +'</div></div>'
+      +'<div class="small muted">'+esc(p.base_url)+' · model <code>'+esc(p.model)+'</code>'+(p.api_key_env?' · env <code>'+esc(p.api_key_env)+'</code>':'')+'</div>'
+      +'<div class="small muted" id="ptest-'+esc(p.name)+'"></div>'
+      +'</div>';
+  }).join('');
+}
+
+function renderToolsGrid(){
+  const grid=$('agent-tools-grid');
+  if(!agentTools.length){grid.innerHTML='';return}
+  grid.innerHTML=agentTools.map(t=>'<label class="tool-check"><span><input type="checkbox" data-tool-name="'+esc(t.name)+'" '+(t.enabled?'checked':'')+'> '+esc(t.name)+'</span><span class="badge '+esc(t.mode)+'">'+esc(t.mode==='read'?'Read-only':'Write')+'</span></label>').join('');
+}
+
+async function loadAgentConfig(){
+  const [cfgRes,toolsRes]=await Promise.all([api('/api/agent/config'),api('/api/agent/tools')]);
+  agentConfig=cfgRes.agent;
+  agentProviders=cfgRes.providers||[];
+  agentTools=toolsRes.tools||[];
+  if(!agentSessionId)agentDrawerMode=agentConfig.autonomy_mode||'ask';
+  updateModePill();
+  renderProviderSelects();
+  renderProvidersList();
+  renderToolsGrid();
+  $('ac-autonomy').value=agentConfig.autonomy_mode||'ask';
+  $('ac-max-steps').value=agentConfig.max_steps||8;
+  $('ac-temperature').value=agentConfig.temperature??0.3;
+  $('ac-max-tokens').value=agentConfig.max_tokens||1024;
+  $('ac-system-prompt').value=agentConfig.system_prompt||'';
+  const mcpObj={mcpServers:{tensornets:{command:cfgRes.mcp_command.command,args:cfgRes.mcp_command.args,env:{TENSORNETS_URL:location.origin,TN_TOKEN:'<your-coordinator-token>'}}}};
+  $('agent-mcp-snippet').textContent=JSON.stringify(mcpObj,null,2);
+}
+
+$('ap-preset').onchange=()=>{
+  const p=PROVIDER_PRESETS[$('ap-preset').value];
+  if(!p)return;
+  $('ap-name').value=p.name;
+  $('ap-type').value=p.type;
+  $('ap-auth-mode').value=p.auth_mode;
+  $('ap-base-url').value=p.base_url;
+  $('ap-model').value=p.model;
+  $('ap-api-key-env').value=p.api_key_env;
+  $('ap-enabled').checked=true;
+};
+
+$('ap-reset').onclick=()=>{$('agent-provider-form').reset();$('ap-enabled').checked=true;$('ap-msg').textContent=''};
+
+$('agent-provider-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('ap-msg').textContent='Saving …';
+  try{
+    const body={
+      name:$('ap-name').value.trim(),
+      type:$('ap-type').value,
+      auth_mode:$('ap-auth-mode').value,
+      base_url:$('ap-base-url').value.trim(),
+      model:$('ap-model').value.trim(),
+      api_key_env:$('ap-api-key-env').value.trim(),
+      enabled:$('ap-enabled').checked,
+    };
+    await api('/api/agent/providers',body);
+    $('ap-msg').textContent='Saved provider '+body.name;
+    await loadAgentConfig();
+  }catch(err){$('ap-msg').textContent=err.message}
+};
+
+function openAuthPanel(pid){
+  const prov=agentProviders.find(p=>p.name===pid);
+  if(!prov)return;
+  agentAuthTarget=prov;
+  $('agent-auth-title').textContent='Sign-In / Auth · '+prov.name+' ('+prov.type+')';
+  $('agent-auth-status').innerHTML=authBadge(prov.auth);
+  $('agent-oauth-box').hidden=true;
+  $('agent-auth-code').value='';
+  $('agent-auth-token').value='';
+  $('agent-auth-msg').textContent='';
+  $('agent-auth-panel').hidden=false;
+}
+
+$('agent-auth-close').onclick=()=>{$('agent-auth-panel').hidden=true;agentAuthTarget=null};
+
+$('agent-auth-start').onclick=async()=>{
+  if(!agentAuthTarget)return;
+  $('agent-auth-msg').textContent='Starting sign-in …';
+  try{
+    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name)+'/start',{});
+    $('agent-oauth-instructions').textContent=res.instructions||'';
+    if(res.auth_url){
+      $('agent-oauth-url').value=res.auth_url;
+      $('agent-oauth-open').href=res.auth_url;
+      $('agent-oauth-box').hidden=false;
+      $('agent-auth-msg').textContent='OAuth PKCE URL ready. Open it, sign in, and paste the callback URL or code below.';
+    }else{
+      $('agent-oauth-box').hidden=true;
+      $('agent-auth-msg').textContent=res.instructions||'Paste your token below.';
+    }
+  }catch(err){$('agent-auth-msg').textContent=err.message}
+};
+
+$('agent-oauth-copy').onclick=()=>{navigator.clipboard?.writeText($('agent-oauth-url').value).then(()=>{$('agent-auth-msg').textContent='OAuth URL copied.'})};
+
+$('agent-auth-complete-form').onsubmit=async e=>{
+  e.preventDefault();
+  if(!agentAuthTarget)return;
+  const codeOrUrl=$('agent-auth-code').value.trim();
+  const tok=$('agent-auth-token').value.trim();
+  const payload={};
+  if(tok)payload.token=tok;
+  else if(codeOrUrl.startsWith('http://')||codeOrUrl.startsWith('https://'))payload.callback_url=codeOrUrl;
+  else if(codeOrUrl)payload.code=codeOrUrl;
+  $('agent-auth-msg').textContent='Completing sign-in …';
+  try{
+    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name)+'/complete',payload);
+    $('agent-auth-code').value='';
+    $('agent-auth-token').value='';
+    $('agent-auth-status').innerHTML=authBadge(res.auth);
+    $('agent-auth-msg').textContent='Authenticated and stored securely in .tensornets/agent_auth.json.';
+    await loadAgentConfig();
+  }catch(err){$('agent-auth-msg').textContent=err.message}
+};
+
+$('agent-auth-signout').onclick=async()=>{
+  if(!agentAuthTarget)return;
+  try{
+    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name),undefined,'DELETE');
+    $('agent-auth-status').innerHTML=authBadge(res.auth);
+    $('agent-auth-msg').textContent='Signed out.';
+    await loadAgentConfig();
+  }catch(err){$('agent-auth-msg').textContent=err.message}
+};
+
+$('agent-provider-list').onclick=async e=>{
+  const tBtn=e.target.closest('[data-p-test]');
+  const aBtn=e.target.closest('[data-p-auth]');
+  const eBtn=e.target.closest('[data-p-edit]');
+  const dBtn=e.target.closest('[data-p-del]');
+  if(tBtn){
+    const pid=tBtn.dataset.pTest;
+    const out=$('ptest-'+pid);
+    if(out)out.textContent='Testing connection …';
+    try{
+      const r=await api('/api/agent/providers/'+encodeURIComponent(pid)+'/test',{});
+      if(out){
+        if(r.ok){
+          const mInfo=r.available_models&&r.available_models.length?(' · '+r.available_models.length+' models listed'+(r.model_found===false?' (configured model not in list)':'')):'';
+          out.textContent='✓ Connected ('+r.latency_ms+' ms)'+mInfo+(r.error?' · '+r.error:'');
+        }else{
+          out.textContent='✗ '+(r.error||'Connection failed');
+        }
+      }
+    }catch(err){if(out)out.textContent='✗ '+err.message}
+  }else if(aBtn){
+    openAuthPanel(aBtn.dataset.pAuth);
+  }else if(eBtn){
+    const prov=agentProviders.find(p=>p.name===eBtn.dataset.pEdit);
+    if(prov){
+      $('ap-name').value=prov.name;
+      $('ap-type').value=prov.type;
+      $('ap-auth-mode').value=prov.auth_mode;
+      $('ap-base-url').value=prov.base_url;
+      $('ap-model').value=prov.model;
+      $('ap-api-key-env').value=prov.api_key_env||'';
+      $('ap-enabled').checked=!!prov.enabled;
+      $('ap-msg').textContent='Editing '+prov.name;
+    }
+  }else if(dBtn){
+    const pid=dBtn.dataset.pDel;
+    try{await api('/api/agent/providers/'+encodeURIComponent(pid),undefined,'DELETE');await loadAgentConfig()}catch(err){alert(err.message)}
+  }
+};
+
+$('agent-config-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('ac-msg').textContent='Saving …';
+  try{
+    const checks=[...document.querySelectorAll('[data-tool-name]')];
+    const checked=checks.filter(c=>c.checked).map(c=>c.dataset.toolName);
+    const enabled_tools=checked.length===checks.length?['*']:(checked.length?checked:['get_status']);
+    await api('/api/agent/config',{
+      default_provider:$('ac-default-provider').value,
+      autonomy_mode:$('ac-autonomy').value,
+      max_steps:Number($('ac-max-steps').value),
+      temperature:Number($('ac-temperature').value),
+      max_tokens:Number($('ac-max-tokens').value),
+      system_prompt:$('ac-system-prompt').value,
+      enabled_tools,
+    });
+    $('ac-msg').textContent='Saved';
+    await loadAgentConfig();
+  }catch(err){$('ac-msg').textContent=err.message}
+};
+
+$('agent-copy-mcp').onclick=()=>{navigator.clipboard?.writeText($('agent-mcp-snippet').textContent)};
+
+function renderAgentSession(sess){
+  const stream=$('agent-stream');
+  const msgs=sess&&sess.messages?sess.messages:[];
+  if(!msgs.length){
+    const noProv=!agentProviders.some(p=>p.enabled);
+    stream.innerHTML='<div class="card" style="margin:0"><h3 style="margin-bottom:6px">TensorNets Training Agent</h3>'
+      +'<p class="small muted">Inspect workers, logs, presets, federation, and orchestrate runs with live tool traces. Write actions ask for approval in <b>Ask</b> mode.</p>'
+      +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="agent" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
+      +'<div class="agent-chips">'
+      +'<button type="button" class="agent-chip" data-quick-prompt="Check node and training status">Check node &amp; training status</button>'
+      +'<button type="button" class="agent-chip" data-quick-prompt="Recommend a training preset for my current hardware">Recommend preset for my hardware</button>'
+      +'<button type="button" class="agent-chip" data-quick-prompt="Inspect recent coordinator logs for any warnings or errors">Inspect recent logs</button>'
+      +'</div></div>';
+  }else{
+    stream.innerHTML=msgs.map(m=>{
+      const tcHtml=(m.tool_calls||[]).length?'<div class="tool-list">'+(m.tool_calls||[]).map(tc=>{
+        const dur=tc.duration_ms!=null?(' · '+tc.duration_ms+' ms'):'';
+        const argsStr=JSON.stringify(tc.args||{},null,2);
+        const resStr=tc.error?('Error: '+tc.error):(tc.result!=null?JSON.stringify(tc.result,null,2):(tc.summary||''));
+        return '<details class="tool-card"><summary><span><code>'+esc(tc.name)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(tc.mode)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
+          +'<div class="tool-card-body"><b>Arguments:</b>\n'+esc(argsStr)+(resStr?'\n\n<b>Output:</b>\n'+esc(resStr):'')+'</div></details>';
+      }).join('')+'</div>':'';
+      const body=m.content?esc(m.content):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
+      return '<div class="agent-msg '+esc(m.role)+'">'+body+tcHtml+(m.model?'<div class="agent-meta">'+esc(m.model)+(m.latency_ms!=null?' · '+m.latency_ms+' ms':'')+'</div>':'')+'</div>';
+    }).join('');
+    stream.scrollTop=stream.scrollHeight;
+  }
+
+  const pa=sess&&sess.pending_approval;
+  $('agent-approval').hidden=!pa;
+  if(pa){
+    $('agent-approval-desc').textContent=pa.tool+' — '+(pa.description||'');
+    $('agent-approval-args').textContent=JSON.stringify(pa.args||{},null,2);
+  }
+
+  const running=sess&&sess.status==='running';
+  $('agent-send').hidden=running;
+  $('agent-stop').hidden=!running;
+  const stMap={idle:'Ready',running:'Thinking / executing tools …',awaiting_approval:'Paused — awaiting your approval',stopped:'Stopped',error:'Error: '+(sess&&sess.error||'')};
+  $('agent-turn-state').textContent=sess?(stMap[sess.status]||sess.status):'Ready';
+}
+
+async function createAgentSession(){
+  const res=await api('/api/agent/sessions',{provider:$('agent-drawer-provider').value,autonomy_mode:agentDrawerMode});
+  agentSessionId=res.session.id;
+  renderAgentSession(res.session);
+  return res.session;
+}
+
+async function pollAgentSession(){
+  if(!agentSessionId)return;
+  const res=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId));
+  renderAgentSession(res.session);
+  if(res.session.status==='running'){
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),450);
+  }
+}
+
+async function sendAgentPrompt(text){
+  const msg=String(text||'').trim();
+  if(!msg)return;
+  if(!agentSessionId)await createAgentSession();
+  $('agent-input').value='';
+  $('agent-turn-state').textContent='Sending …';
+  try{
+    const res=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/message',{
+      content:msg,
+      provider:$('agent-drawer-provider').value,
+      autonomy_mode:agentDrawerMode,
+    });
+    renderAgentSession(res.session);
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+  }catch(err){$('agent-turn-state').textContent='Error: '+err.message}
+}
+
+$('agent-send').onclick=()=>sendAgentPrompt($('agent-input').value);
+$('agent-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendAgentPrompt($('agent-input').value)}});
+$('agent-new-chat').onclick=()=>{clearTimeout(agentPollTimer);createAgentSession().catch(e=>{$('agent-turn-state').textContent=e.message})};
+$('agent-stop').onclick=async()=>{
+  if(!agentSessionId)return;
+  try{const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/stop',{});renderAgentSession(r.session)}catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-approve-btn').onclick=async()=>{
+  if(!agentSessionId)return;
+  try{
+    const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/approve',{approve:true});
+    renderAgentSession(r.session);
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+  }catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-deny-btn').onclick=async()=>{
+  if(!agentSessionId)return;
+  try{
+    const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/approve',{approve:false});
+    renderAgentSession(r.session);
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+  }catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-stream').addEventListener('click',e=>{
+  const chip=e.target.closest('[data-quick-prompt]');
+  if(chip)sendAgentPrompt(chip.dataset.quickPrompt);
+});
 </script></body></html>

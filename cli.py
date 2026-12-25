@@ -17,6 +17,10 @@ import json
 import sys
 from pathlib import Path
 
+import time
+import urllib.error
+import urllib.request
+
 import config
 
 
@@ -164,14 +168,18 @@ def cmd_providers_add(args):
     cfg = config.load()
     entry = {
         "name": args.name,
-        "base_url": args.base_url,
+        "type": getattr(args, "type", "openai_compatible") or "openai_compatible",
+        "base_url": args.base_url or "",
         "model": args.model,
         "api_key_env": args.api_key_env or "",
         "enabled": not bool(args.disabled),
     }
+    if getattr(args, "auth_mode", None):
+        entry["auth_mode"] = args.auth_mode
     updated = config.add_provider(cfg, entry)
     config.save(updated)
-    print(f"Saved provider '{entry['name']}' -> {entry['base_url']} (model={entry['model']})")
+    saved = next(p for p in updated["providers"] if p["name"].lower() == args.name.strip().lower())
+    print(f"Saved provider '{saved['name']}' [{saved['type']}] -> {saved['base_url']} (model={saved['model']})")
     return 0
 
 
@@ -182,8 +190,135 @@ def cmd_providers_remove(args):
         print(f"Provider '{args.name}' not found.", file=sys.stderr)
         return 1
     config.save(updated)
+    try:
+        import agent_auth
+        agent_auth.delete_token(args.name)
+    except ImportError:
+        pass
     print(f"Removed provider '{args.name}'")
     return 0
+
+
+def cmd_providers_test(args):
+    import agent
+    cfg = config.load()
+    target = args.name.strip().lower()
+    prov = next((p for p in cfg.get("providers", []) if p["name"].lower() == target), None)
+    if prov is None:
+        print(f"Provider '{args.name}' not found.", file=sys.stderr)
+        return 1
+    res = agent.test_provider(prov)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        status = "OK" if res["ok"] else "FAILED"
+        print(f"Provider '{res['provider']}' [{res['type']}]: {status} (latency={res['latency_ms']} ms, status={res['status_code']})")
+        if res.get("available_models"):
+            found = "yes" if res.get("model_found") else "no"
+            print(f"  Configured model: {res['configured_model']} (listed: {found}, total models: {len(res['available_models'])})")
+        if res.get("error"):
+            print(f"  Detail: {res['error']}")
+    return 0 if res["ok"] else 1
+
+
+def cmd_agent_status(args):
+    import agent
+    import agent_auth
+    cfg = config.load()
+    ag = cfg.get("agent") or config.default_agent()
+    providers = []
+    for p in cfg.get("providers", []):
+        providers.append({
+            **p,
+            "auth": agent_auth.public_status(p["name"], p),
+        })
+    payload = {
+        "agent": ag,
+        "providers": providers,
+        "tools": [{"name": t["name"], "mode": t["mode"]} for t in agent.TOOL_SPECS],
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Default provider : {ag['default_provider'] or '(auto / first enabled)'}")
+    print(f"Autonomy mode    : {ag['autonomy_mode']}")
+    print(f"Max steps        : {ag['max_steps']}")
+    print(f"Temperature      : {ag['temperature']}  |  Max tokens: {ag['max_tokens']}")
+    print(f"Enabled tools    : {', '.join(ag['enabled_tools'])}")
+    print(f"Providers ({len(providers)}):")
+    if not providers:
+        print("  (none configured — use 'cli.py providers add ...' or the Agent tab in the Web UI)")
+    for p in providers:
+        a = p["auth"]
+        auth_txt = "authenticated" if a.get("authenticated") else "not authenticated"
+        print(f"  - {p['name']} [{p['type']}] model={p['model']} ({auth_txt})")
+    return 0
+
+
+def _cli_coord_request(base_url: str, token: str, method: str, path: str, payload=None):
+    url = base_url.rstrip("/") + path
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"X-Token": token, "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def cmd_agent_chat(args):
+    cfg = config.load()
+    port = cfg.get("network", {}).get("port", 8700)
+    base_url = (args.url or f"http://127.0.0.1:{port}").rstrip("/")
+    tok = args.token or os.environ.get("TN_TOKEN") or config.token()
+    mode = "auto" if args.auto else (cfg.get("agent", {}).get("autonomy_mode") or "ask")
+
+    try:
+        created = _cli_coord_request(base_url, tok, "POST", "/api/agent/sessions", {
+            "provider": args.provider or "",
+            "autonomy_mode": mode,
+        })
+        sid = created["session"]["id"]
+        _cli_coord_request(base_url, tok, "POST", f"/api/agent/sessions/{sid}/message", {
+            "content": args.prompt,
+            "provider": args.provider or "",
+            "autonomy_mode": mode,
+        })
+        while True:
+            st = _cli_coord_request(base_url, tok, "GET", f"/api/agent/sessions/{sid}")["session"]
+            if st["status"] == "awaiting_approval" and st.get("pending_approval"):
+                pa = st["pending_approval"]
+                print(f"[Approval required] {pa['tool']}({json.dumps(pa['args'])})")
+                ans = input("Approve this write action? [y/N]: ").strip().lower()
+                _cli_coord_request(base_url, tok, "POST", f"/api/agent/sessions/{sid}/approve", {
+                    "approve": ans in ("y", "yes"),
+                    "approval_id": pa["approval_id"],
+                })
+                continue
+            if st["status"] != "running":
+                break
+            time.sleep(0.25)
+
+        if args.json:
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+            return 0 if st["status"] != "error" else 1
+
+        for msg in st.get("messages") or []:
+            if msg["role"] != "assistant":
+                continue
+            for tc in msg.get("tool_calls") or []:
+                print(f"  [tool:{tc['mode']}] {tc['name']} -> {tc['status']} ({tc.get('duration_ms') or 0} ms)")
+            if msg.get("content"):
+                print(msg["content"])
+        if st.get("error"):
+            print(f"Error: {st['error']}", file=sys.stderr)
+            return 1
+        return 0
+    except urllib.error.URLError as ex:
+        raise RuntimeError(
+            f"Could not reach TensorNets coordinator at {base_url}: {ex}. "
+            "Start server.py first or pass --url http://<host>:<port>."
+        ) from ex
 
 
 def build_parser():
@@ -228,7 +363,9 @@ def build_parser():
 
     pv_add = psub.add_parser("add", help="Add or update a provider endpoint (stores env var name only, never raw keys)")
     pv_add.add_argument("name", help="Short provider name, e.g. local-owui or tensornets-node2")
-    pv_add.add_argument("--base-url", required=True, help="OpenAI-compatible base URL, e.g. http://127.0.0.1:8700/v1")
+    pv_add.add_argument("--type", default="openai_compatible", choices=list(config.PROVIDER_TYPES), help="Provider type")
+    pv_add.add_argument("--auth-mode", default=None, choices=list(config.PROVIDER_AUTH_MODES), help="Authentication mode")
+    pv_add.add_argument("--base-url", default="", help="Base URL (required for openai_compatible, optional default for anthropic/oauth)")
     pv_add.add_argument("--model", required=True, help="Model ID to request, e.g. tensornets:merged")
     pv_add.add_argument("--api-key-env", default="", help="Optional environment variable name holding the API key")
     pv_add.add_argument("--disabled", action="store_true", help="Register the provider as disabled")
@@ -237,6 +374,27 @@ def build_parser():
     pv_rm = psub.add_parser("remove", help="Remove a provider by name")
     pv_rm.add_argument("name", help="Provider name to remove")
     pv_rm.set_defaults(func=cmd_providers_remove)
+
+    pv_test = psub.add_parser("test", help="Test connectivity, auth, and model listing for a provider")
+    pv_test.add_argument("name", help="Provider name to test")
+    pv_test.add_argument("--json", action="store_true", help="Print test result as JSON")
+    pv_test.set_defaults(func=cmd_providers_test)
+
+    ag = sub.add_parser("agent", help="Inspect or chat with the built-in TensorNets Training Agent")
+    asub = ag.add_subparsers(dest="action", required=True)
+
+    ag_status = asub.add_parser("status", help="Show agent configuration, auth status, and tools")
+    ag_status.add_argument("--json", action="store_true", help="Print status as JSON")
+    ag_status.set_defaults(func=cmd_agent_status)
+
+    ag_chat = asub.add_parser("chat", help="Run a prompt through the built-in agent harness")
+    ag_chat.add_argument("prompt", help="Prompt to send to the agent")
+    ag_chat.add_argument("--provider", default="", help="Override configured provider name")
+    ag_chat.add_argument("--auto", action="store_true", help="Run in Auto mode (approve write tools automatically)")
+    ag_chat.add_argument("--url", default="", help="Coordinator URL (defaults to http://127.0.0.1:<port>)")
+    ag_chat.add_argument("--token", default="", help="Coordinator X-Token (defaults to TN_TOKEN or .tensornets/token)")
+    ag_chat.add_argument("--json", action="store_true", help="Print full session snapshot as JSON")
+    ag_chat.set_defaults(func=cmd_agent_chat)
     return ap
 
 

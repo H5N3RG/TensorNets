@@ -21,6 +21,8 @@ from waitress import create_server
 import torch
 import torch.nn as nn
 import numpy as np
+import agent
+import agent_auth
 import broker
 import config
 import core
@@ -1980,6 +1982,507 @@ def openai_chat_completions():
             "total_tokens": pt + ct,
         },
     })
+
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: Built-in Agent Harness & Provider/Auth API (/api/agent/*)
+# ---------------------------------------------------------------------------
+
+def _require_api_token():
+    if not secrets.compare_digest(request.headers.get("X-Token", "").encode(), TOKEN.encode()):
+        return H().send({"error": "Invalid token"}, code=403)
+    return None
+
+
+def _parse_agent_json():
+    size = request.content_length or 0
+    if size < 0 or size > 2_000_000:
+        return None, H().send({"error": "Request body too large"}, code=413)
+    raw = request.get_data(cache=False)
+    if len(raw) > 2_000_000:
+        return None, H().send({"error": "Request body too large"}, code=413)
+    if not raw.strip():
+        return {}, None
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None, H().send({"error": "Invalid JSON body"}, code=400)
+    if not isinstance(data, dict):
+        return None, H().send({"error": "Request body must be a JSON object"}, code=400)
+    return data, None
+
+
+def _internal_api(method: str, path: str, payload=None):
+    """Invoke our own coordinator Flask routes via WSGI test_client for 100% consistent behavior."""
+    client = app.test_client()
+    headers = {"X-Token": TOKEN}
+    if method == "GET":
+        resp = client.get(path, headers=headers)
+    elif method == "PUT":
+        resp = client.put(path, headers=headers, data=json.dumps(payload or {}), content_type="application/json")
+    else:
+        resp = client.post(path, headers=headers, data=json.dumps(payload or {}), content_type="application/json")
+    try:
+        data = json.loads(resp.get_data(as_text=True) or "{}")
+    except Exception:
+        data = {"raw": resp.get_data(as_text=True)[:500]}
+    if resp.status_code >= 400:
+        msg = data.get("error", f"HTTP {resp.status_code}") if isinstance(data, dict) else f"HTTP {resp.status_code}"
+        if isinstance(msg, dict):
+            msg = msg.get("message") or str(msg)
+        raise RuntimeError(f"{method} {path} failed ({resp.status_code}): {msg}")
+    return data
+
+
+def _stop_training_jobs(node_filter: str = ""):
+    target = str(node_filter or "").strip()
+    cancelled_queued = []
+    active_list = []
+    with lock:
+        if target:
+            if target in jobs:
+                jobs.pop(target, None)
+                cancelled_queued.append(target)
+            if target in active:
+                active_list.append(target)
+        else:
+            cancelled_queued = list(jobs.keys())
+            jobs.clear()
+            active_list = list(active.keys())
+        mr = bool(merge_running)
+    if cancelled_queued or active_list:
+        event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list})")
+    return {
+        "cancelled_queued": cancelled_queued,
+        "active_jobs_running": active_list,
+        "merge_running": mr,
+        "message": (
+            f"Cancelled {len(cancelled_queued)} queued job(s)."
+            + (f" {len(active_list)} active worker job(s) will finish their current step." if active_list else "")
+        ),
+    }
+
+
+def _agent_tool_get_status(args):
+    st = _internal_api("GET", "/api/state")
+    nodes_map = st.get("nodes") or {}
+    online = [n for n, v in nodes_map.items() if v.get("online")]
+    return {
+        "run_id": st.get("run_id"),
+        "corpus_ready": st.get("corpus_ready"),
+        "merge_running": st.get("merge_running"),
+        "workers_total": len(nodes_map),
+        "workers_online": online,
+        "queued_jobs": list((st.get("queued") or {}).keys()),
+        "files": st.get("files") or [],
+        "inference_models": st.get("inference_models") or [],
+        "result": st.get("result") or {},
+        "preset": (st.get("training") or {}).get("preset"),
+        "arch_summary": config.arch_summary(st["training"]) if st.get("training") else "",
+        "roles": st.get("roles"),
+    }
+
+
+def _agent_tool_get_logs(args):
+    limit = max(1, min(200, int((args or {}).get("limit") or 40)))
+    level_f = str((args or {}).get("level") or "").strip().upper()
+    source_f = str((args or {}).get("source") or "").strip().lower()
+    raw = logs.read(0)
+    entries = raw.get("entries") or []
+    if level_f:
+        entries = [e for e in entries if str(e.get("level", "")).upper() == level_f]
+    if source_f:
+        entries = [e for e in entries if source_f in str(e.get("source", "")).lower()]
+    return {"entries": entries[-limit:], "total_matched": len(entries)}
+
+
+def _agent_tool_list_workers(args):
+    st = _internal_api("GET", "/api/state")
+    return {"workers": st.get("nodes") or {}, "queued": st.get("queued") or {}}
+
+
+def _agent_tool_get_training_config(args):
+    tr = _internal_api("GET", "/api/training")
+    t = tr.get("training") or settings["training"]
+    return {
+        "training": t,
+        "hardware": dict(settings.get("hardware") or {}),
+        "arch_summary": config.arch_summary(t),
+        "params": config.param_breakdown(t),
+    }
+
+
+def _agent_tool_list_presets(args):
+    return _internal_api("GET", "/api/presets")
+
+
+def _agent_tool_get_federation_status(args):
+    return _internal_api("GET", "/api/federation/status")
+
+
+def _agent_tool_list_federated_models(args):
+    local_models = list_openai_models()
+    fed = {}
+    try:
+        fed = _internal_api("GET", "/api/federation/inference/models")
+    except Exception as ex:
+        fed = {"error": str(ex)}
+    return {"local_models": local_models, "federated": fed}
+
+
+def _agent_tool_run_inference(args):
+    prompt = str((args or {}).get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("prompt is required")
+    model = str((args or {}).get("model") or "merged").strip()
+    max_tokens = int((args or {}).get("max_tokens") or 80)
+    temperature = float((args or {}).get("temperature") if (args or {}).get("temperature") is not None else 0.8)
+    if ":" in model:
+        generated, gerr = _run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature)
+        if gerr is not None:
+            raise RuntimeError("Inference failed for requested model")
+        return generated
+    return _internal_api("POST", "/api/infer", {
+        "prompt": prompt,
+        "model": model,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    })
+
+
+def _agent_tool_apply_preset(args):
+    preset = str((args or {}).get("preset") or "").strip()
+    if not preset:
+        raise ValueError("preset is required")
+    return _internal_api("POST", "/api/presets/apply", {"preset": preset})
+
+
+def _agent_tool_update_training_config(args):
+    a = args or {}
+    if "key" in a:
+        key = config.canonical_key(str(a["key"]))
+        val = a.get("value")
+        if key.startswith("training."):
+            cur = _internal_api("GET", "/api/training")["training"]
+            temp_cfg = {"training": cur}
+            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
+            config._set_path(temp_cfg, key, parsed)
+            return _internal_api("POST", "/api/training", {"training": temp_cfg["training"]})
+        if key.startswith("hardware."):
+            field = key.split(".", 1)[1]
+            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
+            return _internal_api("POST", "/api/config", {"hardware": {field: parsed}})
+        raise ValueError(f"Unsupported key for update_training_config: {key}")
+    if isinstance(a.get("training"), dict):
+        return _internal_api("POST", "/api/training", {"training": a["training"]})
+    raise ValueError("Provide either 'key'+'value' or a 'training' object.")
+
+
+def _agent_tool_start_training(args):
+    a = args or {}
+    payload = {"type": a.get("type")}
+    if a.get("node"):
+        payload["node"] = a["node"]
+    if a.get("steps") is not None:
+        payload["steps"] = int(a["steps"])
+    if a.get("resume") is not None:
+        payload["resume"] = bool(a["resume"])
+    return _internal_api("POST", "/api/start", payload)
+
+
+def _agent_tool_stop_training(args):
+    return _stop_training_jobs(str((args or {}).get("node") or ""))
+
+
+def _get_agent_settings_snapshot():
+    with lock:
+        return {
+            "agent": dict(settings.get("agent") or config.default_agent()),
+            "providers": list(settings.get("providers") or []),
+        }
+
+
+agent_harness = agent.AgentHarness(
+    get_settings=_get_agent_settings_snapshot,
+    tool_handlers={
+        "get_status": _agent_tool_get_status,
+        "get_logs": _agent_tool_get_logs,
+        "list_workers": _agent_tool_list_workers,
+        "get_training_config": _agent_tool_get_training_config,
+        "list_presets": _agent_tool_list_presets,
+        "get_federation_status": _agent_tool_get_federation_status,
+        "list_federated_models": _agent_tool_list_federated_models,
+        "run_inference": _agent_tool_run_inference,
+        "apply_preset": _agent_tool_apply_preset,
+        "update_training_config": _agent_tool_update_training_config,
+        "start_training": _agent_tool_start_training,
+        "stop_training": _agent_tool_stop_training,
+    },
+    on_event=event,
+)
+
+
+def _serialize_providers_with_auth(providers_list):
+    out = []
+    for p in providers_list:
+        item = dict(p)
+        item["auth"] = agent_auth.public_status(p["name"], p)
+        out.append(item)
+    return out
+
+
+def _find_provider(pid: str):
+    target = str(pid or "").strip().lower()
+    with lock:
+        for p in (settings.get("providers") or []):
+            if p["name"].lower() == target:
+                return dict(p)
+    return None
+
+
+@app.route("/api/agent/config", methods=["GET", "POST"])
+def api_agent_config():
+    err = _require_api_token()
+    if err:
+        return err
+    if request.method == "GET":
+        with lock:
+            return H().send({
+                "agent": dict(settings.get("agent") or config.default_agent()),
+                "providers": _serialize_providers_with_auth(settings.get("providers") or []),
+                "mcp_command": {
+                    "command": sys.executable,
+                    "args": [str(ROOT / "mcp_server.py")],
+                },
+            })
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        with lock:
+            cur = dict(settings.get("agent") or config.default_agent())
+            merged = {**cur, **d}
+            validated = config.validate_agent(merged)
+            updated = {**settings, "agent": validated}
+            config.save(updated)
+            settings["agent"] = validated
+        event("Agent", f"Agent config updated (mode={validated['autonomy_mode']}, default_provider={validated['default_provider'] or 'auto'})")
+        return H().send({"agent": validated})
+    except (ValueError, KeyError, TypeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/providers", methods=["GET", "POST"])
+def api_agent_providers():
+    err = _require_api_token()
+    if err:
+        return err
+    if request.method == "GET":
+        with lock:
+            return H().send({"providers": _serialize_providers_with_auth(settings.get("providers") or [])})
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        with lock:
+            updated = config.add_provider(settings, d)
+            config.save(updated)
+            settings["providers"] = updated["providers"]
+            saved = next(p for p in settings["providers"] if p["name"].lower() == str(d.get("name", "")).strip().lower())
+            item = dict(saved)
+            item["auth"] = agent_auth.public_status(saved["name"], saved)
+        event("Agent", f"Provider saved: {saved['name']} ({saved['type']})")
+        return H().send({"provider": item, "providers": _serialize_providers_with_auth(settings["providers"])})
+    except (ValueError, KeyError, TypeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/providers/<pid>", methods=["DELETE"])
+def api_agent_provider_delete(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    with lock:
+        updated, removed = config.remove_provider(settings, pid)
+        if not removed:
+            return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+        # Clear default_provider if it pointed to the deleted provider
+        ag = dict(settings.get("agent") or config.default_agent())
+        if ag.get("default_provider", "").lower() == pid.strip().lower():
+            ag["default_provider"] = ""
+            updated["agent"] = ag
+        config.save(updated)
+        settings["providers"] = updated["providers"]
+        settings["agent"] = updated.get("agent", settings.get("agent"))
+    agent_auth.delete_token(pid)
+    event("Agent", f"Provider removed: {pid}")
+    return H().send({"removed": pid, "providers": _serialize_providers_with_auth(settings["providers"])})
+
+
+@app.route("/api/agent/providers/<pid>/test", methods=["POST"])
+def api_agent_provider_test(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    res = agent.test_provider(prov)
+    return H().send(res)
+
+
+@app.route("/api/agent/auth/<pid>/start", methods=["POST"])
+def api_agent_auth_start(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        res = agent_auth.start_oauth(prov["name"], prov["type"], redirect_uri=str(d.get("redirect_uri") or ""))
+        return H().send(res)
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/auth/<pid>/complete", methods=["POST"])
+def api_agent_auth_complete(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        status = agent_auth.complete_oauth(
+            prov["name"],
+            prov["type"],
+            code=str(d.get("code") or ""),
+            callback_url=str(d.get("callback_url") or ""),
+            token=str(d.get("token") or ""),
+            state=str(d.get("state") or ""),
+            account_label=str(d.get("account_label") or ""),
+        )
+        event("Agent", f"Authentication completed for provider: {prov['name']}")
+        return H().send({"provider": prov["name"], "auth": status})
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/auth/<pid>", methods=["DELETE"])
+def api_agent_auth_delete(pid):
+    err = _require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return H().send({"error": f"Provider '{pid}' not found"}, code=404)
+    agent_auth.delete_token(prov["name"])
+    event("Agent", f"Signed out provider: {prov['name']}")
+    return H().send({"provider": prov["name"], "auth": agent_auth.public_status(prov["name"], prov)})
+
+
+@app.route("/api/agent/tools", methods=["GET"])
+def api_agent_tools():
+    err = _require_api_token()
+    if err:
+        return err
+    return H().send({"tools": agent_harness.list_tools()})
+
+
+@app.route("/api/agent/sessions", methods=["GET", "POST"])
+def api_agent_sessions():
+    err = _require_api_token()
+    if err:
+        return err
+    if request.method == "GET":
+        return H().send({"sessions": agent_harness.list_sessions()})
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        sess = agent_harness.create_session(
+            provider=str(d.get("provider") or ""),
+            autonomy_mode=str(d.get("autonomy_mode") or ""),
+        )
+        return H().send({"session": sess})
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/sessions/<sid>", methods=["GET"])
+def api_agent_session_get(sid):
+    err = _require_api_token()
+    if err:
+        return err
+    try:
+        return H().send({"session": agent_harness.get_session(sid)})
+    except KeyError as ex:
+        return H().send({"error": str(ex)}, code=404)
+
+
+@app.route("/api/agent/sessions/<sid>/message", methods=["POST"])
+def api_agent_session_message(sid):
+    err = _require_api_token()
+    if err:
+        return err
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        sess = agent_harness.send_message(
+            sid,
+            str(d.get("content") or d.get("message") or ""),
+            provider=str(d.get("provider") or ""),
+            autonomy_mode=str(d.get("autonomy_mode") or ""),
+        )
+        return H().send({"session": sess})
+    except KeyError as ex:
+        return H().send({"error": str(ex)}, code=404)
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/sessions/<sid>/approve", methods=["POST"])
+def api_agent_session_approve(sid):
+    err = _require_api_token()
+    if err:
+        return err
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    if "approve" not in d or type(d["approve"]) is not bool:
+        return H().send({"error": "'approve' boolean is required"}, code=400)
+    try:
+        sess = agent_harness.approve_tool(
+            sid,
+            d["approve"],
+            approval_id=str(d.get("approval_id") or ""),
+        )
+        return H().send({"session": sess})
+    except KeyError as ex:
+        return H().send({"error": str(ex)}, code=404)
+    except (ValueError, RuntimeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+@app.route("/api/agent/sessions/<sid>/stop", methods=["POST"])
+def api_agent_session_stop(sid):
+    err = _require_api_token()
+    if err:
+        return err
+    try:
+        return H().send({"session": agent_harness.stop_session(sid)})
+    except KeyError as ex:
+        return H().send({"error": str(ex)}, code=404)
 
 
 @app.route("/", methods=["GET"])

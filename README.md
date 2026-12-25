@@ -121,6 +121,25 @@ python mcp_server.py --coordinator http://127.0.0.1:8700
 
 It exposes declarative tools for status, presets, configuration, parameter/VRAM estimation, starting jobs, text generation, federation status, and federated inference discovery (`TN_COORDINATOR_URL`, `TN_TOKEN`, `TN_BROKER_URL`, `TN_BROKER_TOKEN` are read automatically).
 
+## Built-in Training Agent Harness
+
+TensorNets includes a built-in **Training Agent** directly in the Web UI and CLI so you can inspect nodes, logs, presets, and federation or orchestrate training runs conversationally:
+
+- **Slide-in Chat Drawer (Topbar):** Click **⚡ Agent** right next to **▣ Log console** in the top bar to slide open the Agent Harness from the right without leaving your current tab. Features live collapsible tool-call trace cards, quick provider switching, **Ask / Auto** autonomy toggle, inline approval cards for write actions, and a Stop button.
+- **Agent Configuration (Left Sidebar → `Agent`):** Manage LLM providers, test connections & model availability, customize the system prompt, max steps, temperature, max tokens, and per-tool read/write permissions, or copy the external stdio MCP config snippet.
+- **Provider & Auth Flexibility:**
+  - **Generic OpenAI-compatible endpoints** (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, other TensorNets `/v1` nodes, or any custom URL)
+  - **Anthropic Messages API** (`/v1/messages`)
+  - **Optional ChatGPT / Claude Sign-In** via OAuth 2.0 PKCE or pasted setup/access token (works on both localhost and headless/remote homelab servers)
+  - Raw keys and OAuth tokens are **never** written to `config.json`; sign-in tokens are stored locally in `.tensornets/agent_auth.json` (`0600`), and API keys can be referenced via environment variable names (`api_key_env`).
+- **Safety Modes:** **Ask** (default) runs read-only tools immediately and pauses for explicit inline approval before any mutating tool (`apply_preset`, `update_training_config`, `start_training`, `stop_training`); **Auto** executes enabled tools autonomously.
+
+```sh
+python cli.py providers test local-tensornets
+python cli.py agent status
+python cli.py agent chat "Check worker status and recommend a preset" --provider local-ollama
+```
+
 ## Security note
 
-**Use only on a private LAN or Tailnet.** HTTP without TLS is not suitable for exposure on the public internet. For Tailscale, use `./setup.sh --host <Tailscale-IP>`. Tokens (`.tensornets/token`, `.tensornets/broker_token`), corpus files, and weights are stored locally with owner-only permissions and excluded from Git.
+**Use only on a private LAN or Tailnet.** HTTP without TLS is not suitable for exposure on the public internet. For Tailscale, use `./setup.sh --host <Tailscale-IP>`. Tokens (`.tensornets/token`, `.tensornets/broker_token`, `.tensornets/agent_auth.json`), corpus files, and weights are stored locally with owner-only permissions and excluded from Git.
