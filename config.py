@@ -335,6 +335,56 @@ def baseline_steps(training):
     return steps['trunk'] + len(training['experts']) * steps['expert']
 
 
+# ---------------------------------------------------------------------------
+# Phase 3: hardware settings validation
+# ---------------------------------------------------------------------------
+
+DEVICE_CHOICES = ('auto', 'cpu', 'cuda', 'mps', 'xpu')
+PRECISION_CHOICES = ('auto', 'fp32', 'bf16', 'fp16')
+_DEVICE_PREF_RE = re.compile(r'^(auto|cpu|cuda|rocm|xpu|mps)(?::(\d+))?$')
+
+
+def validate_device_pref(value, name='hardware.device'):
+    """Validate auto, cpu, cuda, xpu, mps (rocm accepted as alias of cuda) and indexed cuda:N / xpu:N."""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string such as auto, cpu, cuda, cuda:0, xpu or mps.")
+    text = value.strip().lower()
+    m = _DEVICE_PREF_RE.match(text)
+    if not m:
+        raise ValueError(f"{name} must be one of: auto, cpu, cuda, cuda:<index>, xpu, xpu:<index>, mps (got {value!r}).")
+    backend, index = m.group(1), m.group(2)
+    if index is not None and backend not in ('cuda', 'rocm', 'xpu'):
+        raise ValueError(f"{name}: {value!r} does not support an index; use cuda:<index> or xpu:<index>.")
+    if backend == 'rocm':
+        backend = 'cuda'
+    return backend if index is None else f'{backend}:{int(index)}'
+
+
+def validate_precision(value, name='hardware.precision'):
+    if not isinstance(value, str) or value.strip().lower() not in PRECISION_CHOICES:
+        raise ValueError(f"{name} must be one of: {', '.join(PRECISION_CHOICES)} (got {value!r}).")
+    return value.strip().lower()
+
+
+def validate_hardware(raw, base=None):
+    """Validate a (partial) hardware section and return a complete hardware dict."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError('hardware must be a JSON object.')
+    unknown = set(raw) - {'device', 'precision', 'merge_device'}
+    if unknown:
+        raise ValueError(f"Unknown hardware field(s): {', '.join(sorted(unknown))}.")
+    hw = dict(defaults()['hardware'])
+    if isinstance(base, dict):
+        hw.update({k: v for k, v in base.items() if k in hw})
+    hw.update(raw)
+    hw['device'] = validate_device_pref(hw['device'], 'hardware.device')
+    hw['merge_device'] = validate_device_pref(hw['merge_device'], 'hardware.merge_device')
+    hw['precision'] = validate_precision(hw['precision'])
+    return hw
+
+
 def lan_ip():
     # UDP connect chooses the kernel's default route without sending a packet.
     try:
@@ -655,9 +705,9 @@ def schema_fields():
         _field('training.corpus.path', 'string', 'Corpus path', 'Corpus file, relative to the TensorNets directory or absolute.', 'advanced', c['path'], 'corpus', max_length=512),
         _field('training.corpus.min_bytes', 'integer', 'Minimum corpus size', 'Smallest accepted corpus in bytes.', 'advanced', c['min_bytes'], 'corpus', min=64, max=500_000_000),
         _field('training.corpus.max_bytes', 'integer', 'Maximum corpus size', 'Largest accepted corpus in bytes.', 'advanced', c['max_bytes'], 'corpus', min=64, max=2_000_000_000),
-        _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu']),
+        _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
         _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
-        _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu']),
+        _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
         _field('broker.urls', 'string_list', 'Broker servers', 'Broker URLs for optional federation (formerly master servers). CLI accepts comma-separated URLs or a JSON list.', 'advanced', [], 'broker', max_items=32),
         _field('broker.active_index', 'integer', 'Active broker', 'Zero-based index into broker.urls; null if none is selected.', 'advanced', None, 'broker', min=0, max=31, nullable=True),
     ]
@@ -896,9 +946,10 @@ def set_value(cfg, key, text):
                 wp['slot'] = None
                 wp['enabled'] = False
     elif section == 'hardware':
-        spec = next(f for f in schema_fields() if f['key'] == key)
-        if value not in spec['choices']:
-            raise ValueError(f"{key} must be one of: {', '.join(spec['choices'])}.")
+        field = key.split('.', 1)[1] if '.' in key else ''
+        if field not in ('device', 'precision', 'merge_device'):
+            raise ValueError(f"Unknown hardware key: {key}.")
+        new['hardware'] = validate_hardware({field: value}, base=cfg.get('hardware'))
     elif section == 'broker':
         net = new['network']
         v = validate_network({

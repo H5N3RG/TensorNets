@@ -54,6 +54,60 @@ nodes, jobs, curves, result = {}, {}, {}, {"status": "Not merged yet."}
 active_run_id = None
 
 
+# Phase 3: worker capability reports
+_CAP_BACKENDS = {"cuda", "rocm", "xpu", "mps", "cpu"}
+coordinator_capabilities = None
+
+
+def clean_capabilities(raw):
+    """Sanitize a worker capability report; return None if absent or invalid."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    backend = raw.get("backend")
+    if isinstance(backend, str) and backend.lower() in _CAP_BACKENDS:
+        out["backend"] = backend.lower()
+    for k in ("device", "device_name", "torch_version", "device_error"):
+        v = raw.get(k)
+        if isinstance(v, str):
+            out[k] = v[:120]
+    for k in ("vram_gb", "ram_gb"):
+        v = raw.get(k)
+        if v is None:
+            out[k] = None
+        elif isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1_000_000:
+            out[k] = round(float(v), 2)
+    for k in ("cpu_count", "device_count", "protocol"):
+        v = raw.get(k)
+        if type(v) is int and 0 <= v <= 1_000_000:
+            out[k] = v
+    prec = raw.get("precision_supported", raw.get("precision"))
+    if isinstance(prec, list):
+        out["precision_supported"] = [p for p in prec if p in ("fp32", "bf16", "fp16")][:3]
+    avail = raw.get("available_backends")
+    if isinstance(avail, list):
+        out["available_backends"] = [b for b in avail if isinstance(b, str) and b in _CAP_BACKENDS][:5]
+    return out or None
+
+
+def store_capabilities(name, d):
+    """Attach sanitized capabilities from a worker message to nodes[name] (caller holds lock)."""
+    caps = clean_capabilities(d.get("capabilities")) if isinstance(d, dict) else None
+    if caps is not None and name in nodes:
+        nodes[name]["capabilities"] = caps
+    return caps
+
+
+def own_capabilities():
+    global coordinator_capabilities
+    if coordinator_capabilities is None:
+        try:
+            coordinator_capabilities = core.collect_capabilities(settings["hardware"].get("device", "auto"))
+        except Exception as ex:
+            coordinator_capabilities = {"backend": "cpu", "device": "cpu", "device_error": str(ex)}
+    return coordinator_capabilities
+
+
 def corpus_path():
     rel = settings["training"]["corpus"]["path"]
     p = Path(rel)
@@ -212,9 +266,22 @@ def shards(training=None):
     )
 
 
+def merge_device():
+    """Resolve hardware.merge_device for merge/evaluation, falling back to cpu with a log note."""
+    with lock:
+        want = (settings.get("hardware") or {}).get("merge_device", "auto")
+        precision = (settings.get("hardware") or {}).get("precision", "auto")
+    dev = core.resolve_device_or_cpu(want, log=lambda m: event("Merge", m, "WARN"), purpose=f"Merge device {want!r}")
+    return dev, precision
+
+
 def merge(run_id):
     try:
         result.clear()
+        mdev, mprec = merge_device()
+        mprec_resolved, mnote = core.resolve_precision(mprec, mdev)
+        event("Merge", f"Merge and evaluation on {mdev} ({core.backend_of(mdev)}), precision {mprec_resolved}" + (f" ({mnote})" if mnote else ""))
+        result["device"] = mdev
         result["status"] = "Evaluating experts …"
         event("Merge", "Evaluating experts against the trunk")
         meta = load_run_meta(run_id)
@@ -234,7 +301,7 @@ def merge(run_id):
             (rdir / "trunk.pt").read_bytes(),
             expected_training=training,
             label="trunk.pt",
-        ).eval()
+        ).eval().to(mdev)
         trunk.requires_grad_(False)
 
         good, good_slots, gate = [], [], []
@@ -247,9 +314,9 @@ def merge(run_id):
                 f.read_bytes(),
                 expected_training=training,
                 label=f"expert{i}.pt",
-            ).eval().requires_grad_(False)
-            a = core.evaluate(lambda x: core.logits(trunk, x), sh[i][1], "cpu", n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-            b = core.evaluate(lambda x: core.logits(trunk, x, [e]), sh[i][1], "cpu", n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            ).eval().requires_grad_(False).to(mdev)
+            a = core.evaluate(lambda x: core.logits(trunk, x), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            b = core.evaluate(lambda x: core.logits(trunk, x, [e]), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
             # Keep legacy response keys for compatibility with existing panels.
             gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
             event("Merge", f"Expert {i}: Loss {a:.4f} → {b:.4f}; {'accepted' if b < a else 'rejected'}")
@@ -264,13 +331,13 @@ def merge(run_id):
             result["status"] = "Training router …"
             event("Merge", "Training router for accepted experts")
             core.seed_all(seed)
-            router = nn.Linear(d_model, len(good))
+            router = nn.Linear(d_model, len(good)).to(mdev)
             core.train(
                 router.parameters(),
                 lambda x: core.logits(trunk, x, good, router),
                 tr,
                 hp["steps"]["router"],
-                "cpu",
+                mdev,
                 lambda s, n, l: curve("router", s, l),
                 lr=hp["lr"]["router"],
                 size=hp["batch_size"]["router"],
@@ -278,9 +345,10 @@ def merge(run_id):
                 grad_clip=hp["grad_clip"],
                 weight_decay=hp["weight_decay"],
                 seed=seed,
+                precision=mprec_resolved,
             )
-        result["stamm"] = core.evaluate(lambda x: core.logits(trunk, x), val, "cpu", n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-        result["merged"] = core.evaluate(lambda x: core.logits(trunk, x, good, router), val, "cpu", n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        result["stamm"] = core.evaluate(lambda x: core.logits(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        result["merged"] = core.evaluate(lambda x: core.logits(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         base = rdir / "baseline.pt"
         if base.exists():
             m = core.unpack(
@@ -288,9 +356,9 @@ def merge(run_id):
                 base.read_bytes(),
                 expected_training=training,
                 label="baseline.pt",
-            ).eval()
+            ).eval().to(mdev)
             tr_m, exps, rtr = core.baseline_parts(m, n_experts)
-            result["baseline"] = core.evaluate(lambda x: core.logits(tr_m, x, exps, rtr), val, "cpu", n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            result["baseline"] = core.evaluate(lambda x: core.logits(tr_m, x, exps, rtr), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         result["snapshot"] = inference.export_merged(
             rdir / "merged.safetensors",
             trunk,
@@ -407,8 +475,8 @@ class H:
                 event("Coordinator", f"{u.path}: {ex}", "ERROR")
                 return s.send({"error": str(ex)}, code=500)
 
-        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples"}
-        post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample"}
+        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware"}
+        post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/hardware", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample"}
         put_paths = {"/api/training"}
         all_paths = get_paths | post_paths | put_paths
         if u.path not in all_paths:
@@ -442,9 +510,16 @@ class H:
                         or type(worker) is not bool
                         or type(broker_role) is not bool
                         or target not in ("local", "remote")
-                        or device not in ("auto", "cpu", "cuda", "mps", "xpu")
                     ):
                         raise ValueError("Invalid instance roles")
+                    device = config.validate_device_pref(device, "device")
+                    hw_extra = {}
+                    if "precision" in d:
+                        hw_extra["precision"] = config.validate_precision(d["precision"])
+                    if "merge_device" in d:
+                        hw_extra["merge_device"] = config.validate_device_pref(d["merge_device"], "merge_device")
+                    if isinstance(d.get("hardware"), dict):
+                        hw_extra = {**d["hardware"], **hw_extra}
                     if worker and target == "local" and not coordinator:
                         raise ValueError("A local worker requires the coordinator role; alternatively, choose a remote coordinator.")
                     with lock:
@@ -465,7 +540,7 @@ class H:
                             and (local_worker_name in active or local_worker_name in jobs)
                         ):
                             return s.send({"error": "Local worker still has a job"}, code=409)
-                        updated_hw = {**settings["hardware"], "device": device}
+                        updated_hw = config.validate_hardware({"device": device, **hw_extra}, base=settings["hardware"])
                         config.save({**settings, "roles": updated_roles, "hardware": updated_hw})
                         settings["roles"] = updated_roles
                         settings["hardware"] = updated_hw
@@ -512,6 +587,27 @@ class H:
                 return s.send(role_status())
             if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples"} and not settings["roles"]["coordinator"]:
                 return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
+            if u.path == "/api/hardware":
+                if request.method == "POST":
+                    d = json.loads(raw) if raw.strip() else {}
+                    if not isinstance(d, dict):
+                        raise ValueError("Hardware update must be a JSON object")
+                    hw_in = d.get("hardware") if isinstance(d.get("hardware"), dict) else {k: v for k, v in d.items() if k != "hardware"}
+                    with lock:
+                        updated_hw = config.validate_hardware(hw_in, base=settings["hardware"])
+                        if updated_hw != settings["hardware"]:
+                            config.save({**settings, "hardware": updated_hw})
+                            settings["hardware"] = updated_hw
+                            event("Instance", f"Hardware: device={updated_hw['device']}, precision={updated_hw['precision']}, merge_device={updated_hw['merge_device']}")
+                with lock:
+                    caps = own_capabilities()
+                    return s.send({
+                        "hardware": dict(settings["hardware"]),
+                        "capabilities": caps,
+                        "available_backends": caps.get("available_backends", []),
+                        "resolved_device": core.resolve_device_or_cpu(settings["hardware"].get("device", "auto"), log=lambda m: None),
+                        "resolved_merge_device": core.resolve_device_or_cpu(settings["hardware"].get("merge_device", "auto"), log=lambda m: None),
+                    })
             if u.path == "/api/schema":
                 with lock:
                     desc = config.schema_descriptor(settings)
@@ -676,16 +772,31 @@ class H:
                         "arch_hash": config.arch_hash(settings["training"]),
                         "training": settings["training"],
                         "runs": list_runs(),
+                        "hardware": dict(settings["hardware"]),
+                        "capabilities": own_capabilities(),
                     })
             if u.path == "/api/config":
                 if request.method == "POST":
                     payload = json.loads(raw)
+                    if not isinstance(payload, dict):
+                        raise ValueError("Configuration must be a JSON object")
                     with lock:
                         updated = {**settings}
-                        config.apply_network(updated, payload)
+                        hw_in = payload.get("hardware")
+                        flat_hw = {k: payload[k] for k in ("precision", "merge_device") if k in payload}
+                        network_keys = set(payload) - {"hardware", "precision", "merge_device"}
+                        if network_keys or not (hw_in is not None or flat_hw):
+                            config.apply_network(updated, payload)
+                        if hw_in is not None or flat_hw:
+                            if hw_in is not None and not isinstance(hw_in, dict):
+                                raise ValueError("hardware must be a JSON object")
+                            updated["hardware"] = config.validate_hardware({**(hw_in or {}), **flat_hw}, base=settings["hardware"])
                         config.save(updated)
                         settings["network"] = updated["network"]
                         settings["broker"] = updated["broker"]
+                        if updated["hardware"] != settings["hardware"]:
+                            event("Instance", f"Hardware: device={updated['hardware']['device']}, precision={updated['hardware']['precision']}, merge_device={updated['hardware']['merge_device']}")
+                        settings["hardware"] = updated["hardware"]
                 with lock:
                     return s.send({
                         "schema_version": config.SCHEMA_VERSION,
@@ -712,6 +823,7 @@ class H:
                     config.save({**settings, "workers": workers})
                     settings["workers"] = workers
                     nodes[name] = {**nodes.get(name, {}), "device": str(d.get("device", "auto"))[:80], "seen": time.time(), "protocol": d.get("protocol", 2)}
+                    store_capabilities(name, d)
                 event(name, f"Registered · {peer}")
                 return s.send({"registered": True, "name": name})
             if u.path == "/api/model":
@@ -798,12 +910,18 @@ class H:
                     became_online = name not in nodes or time.time() - nodes[name].get("seen", 0) >= 15
                     if became_online:
                         event(name, f"Worker online · {d.get('device', '?')}")
+                    previous_caps = nodes.get(name, {}).get("capabilities")
                     nodes[name] = {
                         "device": str(d.get("device", "?"))[:80],
                         "seen": time.time(),
                         "protocol": proto,
                         "local_worker": d.get("local_worker", False) is True,
                     }
+                    caps = clean_capabilities(d.get("capabilities"))
+                    if caps is None:
+                        caps = previous_caps
+                    if caps is not None:
+                        nodes[name]["capabilities"] = caps
                     can_take = (
                         pref["enabled"]
                         and name not in active
@@ -820,13 +938,14 @@ class H:
                         event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps")
                         if proto >= 2:
                             active[name] = job
-                    return s.send({"job": job, "assignment": pref})
+                    return s.send({"job": job, "assignment": pref, "hardware": dict(settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)
                 name = valid_name(d["name"])
                 with lock:
                     if name in nodes:
                         nodes[name]["seen"] = time.time()
+                        store_capabilities(name, d)
                 return s.send({})
             if u.path == "/api/progress":
                 d = json.loads(raw)
@@ -918,6 +1037,7 @@ class H:
                         "steps": steps,
                         "arch_hash": run_ah,
                         "training": run_training,
+                        "precision": settings["hardware"].get("precision", "auto"),
                         "shard": {"index": slot, "count": len(run_training["experts"])} if typ == "expert" else None,
                         "artifacts": {
                             "corpus": f"/api/runs/{rid}/corpus",
@@ -997,6 +1117,8 @@ def role_status():
         "remote_address": address,
         "remote_server": remote if remote == "http://" + address else None,
         "worker_name": (paired or {}).get("name") or socket.gethostname(),
+        "hardware": dict(settings["hardware"]),
+        "capabilities": own_capabilities(),
     }
 
 
@@ -1149,13 +1271,17 @@ if __name__ == "__main__":
     ap.add_argument("--print-token", action="store_true", help="Explicitly display the token in the terminal")
     ap.add_argument("--no-local-worker", action="store_true", help="Run as coordinator only")
     ap.add_argument("--local-worker-name", default=f"{socket.gethostname()} (lokal)")
-    ap.add_argument("--local-worker-device", choices=["auto", "cpu"], default="auto")
+    ap.add_argument("--local-worker-device", type=str, default="auto", help="auto, cpu, cuda, cuda:<index>, xpu, xpu:<index> or mps")
     a = ap.parse_args()
     local_worker_name = valid_name(a.local_worker_name)
     if a.no_local_worker:
         settings["roles"]["worker"] = False
-    if a.local_worker_device == "cpu":
-        settings["hardware"]["device"] = "cpu"
+    try:
+        a.local_worker_device = config.validate_device_pref(a.local_worker_device, "--local-worker-device")
+    except ValueError as ex:
+        ap.error(str(ex))
+    if a.local_worker_device != "auto":
+        settings["hardware"]["device"] = a.local_worker_device
     cfg = config.load()
     host = a.host if a.host is not None else cfg["network"]["bind_host"]
     port = a.port if a.port is not None else cfg["network"]["port"]

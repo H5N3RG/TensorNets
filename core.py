@@ -1,6 +1,10 @@
 """Model, data, checkpoint envelopes, and training loop (CPU or GPU)."""
+import contextlib
 import io
+import os
+import platform
 import random
+import re
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -149,31 +153,53 @@ def batch(data, size, rng, dev, ctx_len=CTX):
     return t[:, :-1], t[:, 1:]
 
 
-def loss_of(fwd, data, size, rng, dev, ctx_len=CTX):
+def loss_of(fwd, data, size, rng, dev, ctx_len=CTX, precision="fp32"):
     x, y = batch(data, size, rng, dev, ctx_len=ctx_len)
+    if precision in ("fp16", "bf16"):
+        with autocast_context(dev, precision):
+            out = fwd(x).flatten(0, 1)
+        return F.cross_entropy(out.float(), y.flatten())
     return F.cross_entropy(fwd(x).flatten(0, 1), y.flatten())
 
 
 @torch.no_grad()
-def evaluate(fwd, data, dev, n=20, batch_size=8, ctx_len=CTX, seed=0):
+def evaluate(fwd, data, dev, n=20, batch_size=8, ctx_len=CTX, seed=0, precision="fp32"):
     rng = random.Random(seed)
-    return sum(loss_of(fwd, data, batch_size, rng, dev, ctx_len=ctx_len).item() for _ in range(n)) / n
+    precision, _ = resolve_precision(precision, dev)
+    return sum(loss_of(fwd, data, batch_size, rng, dev, ctx_len=ctx_len, precision=precision).item() for _ in range(n)) / n
 
 
 def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
-          ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None):
+          ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None, precision="fp32"):
+    """Train params. precision fp16/bf16 enables autocast; fp16 on CUDA also uses a GradScaler.
+
+    fp32 (the default) runs exactly the previous code path.
+    """
     params = list(params)
+    precision, note = resolve_precision(precision, dev)
+    if note:
+        print(note, flush=True)
+    scaler = make_grad_scaler(dev, precision)
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
     rng = random.Random(seed) if seed is not None else random.Random()
     for step in range(1, steps + 1):
-        loss = loss_of(fwd, data, size, rng, dev, ctx_len=ctx_len)
+        loss = loss_of(fwd, data, size, rng, dev, ctx_len=ctx_len, precision=precision)
         opt.zero_grad()
-        loss.backward()
-        if grad_clip and grad_clip > 0:
-            torch.nn.utils.clip_grad_norm_(params, grad_clip)
-        opt.step()
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            if grad_clip and grad_clip > 0:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(params, grad_clip)
+            scaler.step(opt)
+            scaler.update()
+        else:
+            loss.backward()
+            if grad_clip and grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(params, grad_clip)
+            opt.step()
         if step % 10 == 0 or step == steps:
             report(step, steps, loss.item())
+    return precision
 
 
 def pack(m, *, kind=None, slot=None, run_id=None, training=None):
@@ -231,11 +257,289 @@ def unpack(m, raw, *, expected_training=None, label="checkpoint"):
     return m
 
 
-def device(want="auto"):
-    if want == "cpu":
-        return "cpu"
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: hardware and backend abstraction
+# ---------------------------------------------------------------------------
+
+BACKENDS = ("cuda", "xpu", "mps", "cpu")
+PRECISIONS = ("auto", "fp32", "bf16", "fp16")
+_DEVICE_RE = re.compile(r"^(auto|cpu|cuda|rocm|xpu|mps)(?::(\d+))?$")
+
+
+
+def parse_device_pref(pref):
+    """Return (backend, index) for a device preference string.
+
+    Accepts auto, cpu, cuda, rocm (alias of cuda), xpu, mps and indexed forms such as
+    cuda:0 or xpu:1. Raises ValueError with a clear message otherwise.
+    """
+    if pref is None:
+        pref = "auto"
+    if not isinstance(pref, str):
+        raise ValueError(f"Invalid device preference {pref!r}; expected a string such as auto, cpu, cuda, cuda:0, xpu, mps.")
+    text = pref.strip().lower()
+    m = _DEVICE_RE.match(text)
+    if not m:
+        raise ValueError(
+            f"Unknown device {pref!r}. Use auto, cpu, cuda, cuda:<index>, xpu, xpu:<index> or mps."
+        )
+    backend, index = m.group(1), m.group(2)
+    if backend == "rocm":
+        backend = "cuda"
+    if index is not None and backend in ("auto", "cpu", "mps"):
+        raise ValueError(f"Device {pref!r} does not support an index; use cuda:<index> or xpu:<index>.")
+    return backend, (int(index) if index is not None else None)
+
+
+def is_rocm():
+    return bool(getattr(torch.version, "hip", None))
+
+
+def _probe(dev):
     try:
-        torch.ones(2, device="cuda").sum().item()
-        return "cuda"
+        torch.ones(2, device=dev).sum().item()
+        return True
     except Exception:
+        return False
+
+
+def _backend_available(backend):
+    try:
+        if backend == "cuda":
+            return bool(torch.cuda.is_available()) and torch.cuda.device_count() > 0
+        if backend == "xpu":
+            xpu = getattr(torch, "xpu", None)
+            return bool(xpu is not None and xpu.is_available())
+        if backend == "mps":
+            mps = getattr(torch.backends, "mps", None)
+            return bool(mps is not None and mps.is_available())
+        if backend == "cpu":
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _device_count(backend):
+    try:
+        if backend == "cuda":
+            return int(torch.cuda.device_count())
+        if backend == "xpu":
+            return int(torch.xpu.device_count())
+        if backend in ("mps", "cpu"):
+            return 1 if _backend_available(backend) else 0
+    except Exception:
+        return 0
+    return 0
+
+
+def available_backends():
+    """Backends usable on this machine, in detection order."""
+    out = []
+    for b in BACKENDS:
+        if b == "cpu" or (_backend_available(b) and _probe(b)):
+            out.append("rocm" if b == "cuda" and is_rocm() else b)
+    return out
+
+
+def device(want="auto"):
+    """Resolve a device preference to a torch device string.
+
+    auto probes cuda (incl. ROCm) -> xpu -> mps -> cpu, verifying each candidate with a
+    tiny tensor operation. An explicit backend that is unavailable raises ValueError.
+    """
+    backend, index = parse_device_pref(want)
+    if backend == "auto":
+        for cand in ("cuda", "xpu", "mps"):
+            if _backend_available(cand) and _probe(cand):
+                return cand
         return "cpu"
+    if backend == "cpu":
+        return "cpu"
+    label = "rocm" if backend == "cuda" and is_rocm() else backend
+    if not _backend_available(backend):
+        raise ValueError(
+            f"Requested device {want!r} is not available: the {label} backend is not usable with this PyTorch "
+            f"({torch.__version__}). Available: {', '.join(available_backends())}. Use --device auto or cpu."
+        )
+    if index is not None:
+        count = _device_count(backend)
+        if index >= count:
+            raise ValueError(f"Requested device {want!r} is not available: only {count} {label} device(s) found.")
+        dev = f"{backend}:{index}"
+    else:
+        dev = backend
+    if not _probe(dev):
+        raise ValueError(f"Requested device {want!r} is present but failed a test computation. Available: {', '.join(available_backends())}.")
+    return dev
+
+
+def resolve_device_or_cpu(want="auto", log=None, purpose="merge/evaluation"):
+    """Like device(), but fall back to cpu with a log note when the request cannot be satisfied."""
+    try:
+        return device(want)
+    except ValueError as ex:
+        msg = f"{purpose}: {ex} Falling back to cpu."
+        if log is not None:
+            log(msg)
+        else:
+            print(msg, flush=True)
+        return "cpu"
+
+
+def device_type(dev):
+    return str(dev).split(":", 1)[0]
+
+
+def _device_index(dev):
+    parts = str(dev).split(":", 1)
+    return int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 0
+
+
+def backend_of(dev):
+    t = device_type(dev)
+    if t == "cuda" and is_rocm():
+        return "rocm"
+    return t
+
+
+def _ram_gb():
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / (1024 * 1024), 2)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3), 2)
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _bf16_supported(dev):
+    t = device_type(dev)
+    try:
+        if t == "cuda":
+            fn = getattr(torch.cuda, "is_bf16_supported", None)
+            return bool(fn()) if fn else False
+        if t == "xpu":
+            fn = getattr(torch.xpu, "is_bf16_supported", None)
+            return bool(fn()) if fn else True
+        if t == "cpu":
+            return True
+        if t == "mps":
+            return False
+    except Exception:
+        return False
+    return False
+
+
+def precision_supported(dev):
+    t = device_type(dev)
+    out = ["fp32"]
+    if _bf16_supported(dev):
+        out.append("bf16")
+    if t in ("cuda", "xpu", "mps"):
+        out.append("fp16")
+    return out
+
+
+def collect_capabilities(device_pref="auto"):
+    """Structured hardware capability report for this machine."""
+    fallback = None
+    try:
+        dev = device(device_pref)
+    except ValueError as ex:
+        dev = device("auto")
+        fallback = str(ex)
+    backend = backend_of(dev)
+    t = device_type(dev)
+    idx = _device_index(dev)
+    name = None
+    vram = None
+    try:
+        if t == "cuda":
+            props = torch.cuda.get_device_properties(idx)
+            name = props.name
+            vram = round(props.total_memory / (1024 ** 3), 2)
+        elif t == "xpu":
+            props = torch.xpu.get_device_properties(idx)
+            name = getattr(props, "name", None)
+            mem = getattr(props, "total_memory", None)
+            vram = round(mem / (1024 ** 3), 2) if mem else None
+        elif t == "mps":
+            name = f"Apple {platform.machine()} GPU (MPS)"
+        else:
+            name = platform.processor() or platform.machine() or "CPU"
+            try:
+                with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if line.lower().startswith("model name"):
+                            name = line.split(":", 1)[1].strip()
+                            break
+            except OSError:
+                pass
+    except Exception:
+        name = name or t
+    prec = precision_supported(dev)
+    caps = {
+        "backend": backend,
+        "device": dev,
+        "device_name": name or t,
+        "device_count": _device_count(t),
+        "vram_gb": vram,
+        "ram_gb": _ram_gb(),
+        "cpu_count": os.cpu_count(),
+        "precision_supported": prec,
+        "precision": prec,
+        "torch_version": torch.__version__,
+        "available_backends": available_backends(),
+    }
+    if fallback:
+        caps["device_error"] = fallback
+    return caps
+
+
+def resolve_precision(pref, dev):
+    """Resolve auto/fp32/bf16/fp16 for a device.
+
+    auto keeps fp32 (deterministic, identical to earlier behaviour). An explicit
+    bf16/fp16 that the device does not support falls back to fp32.
+    Returns (precision, note) where note is None or an explanatory message.
+    """
+    p = (pref or "auto").strip().lower() if isinstance(pref, str) or pref is None else None
+    if p not in PRECISIONS:
+        raise ValueError(f"Unknown precision {pref!r}. Use auto, fp32, bf16 or fp16.")
+    if p in ("auto", "fp32"):
+        return "fp32", None
+    if p not in precision_supported(dev):
+        return "fp32", f"Precision {p} is not supported on {dev}; using fp32."
+    return p, None
+
+
+def _amp_dtype(precision):
+    return {"fp16": torch.float16, "bf16": torch.bfloat16}.get(precision)
+
+
+def autocast_context(dev, precision):
+    dtype = _amp_dtype(precision)
+    t = device_type(dev)
+    if dtype is None or t not in ("cuda", "xpu", "cpu", "mps"):
+        return contextlib.nullcontext()
+    try:
+        return torch.amp.autocast(device_type=t, dtype=dtype)
+    except Exception:
+        return contextlib.nullcontext()
+
+
+def make_grad_scaler(dev, precision):
+    """GradScaler is only needed for fp16 on CUDA (incl. ROCm)."""
+    if precision == "fp16" and device_type(dev) == "cuda":
+        try:
+            return torch.amp.GradScaler("cuda")
+        except Exception:
+            return None
+    return None
