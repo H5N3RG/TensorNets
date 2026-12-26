@@ -193,8 +193,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "write",
         "topic": "core",
         "aliases": (),
-        "usage": "tns start [--preset <name>] [--type <trunk|expert|baseline|merge>] [--node <name>] [--steps <n>] [--resume]",
-        "summary": "Start training (optionally applying a preset first; default type: trunk).",
+        "usage": "tns start [--preset <name>] [--type <trunk|expert|baseline|merge>] [--node <name>] [--steps <n>] [--new-run] [--resume [<run_id>]]",
+        "summary": "Start training (optionally applying a preset first; default type: trunk). A trunk or baseline start creates a fresh run when the active run already has checkpoints, unless --resume is given.",
     },
     {
         "id": "stop",
@@ -491,7 +491,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--type", dest="job_type", default="trunk", choices=("trunk", "expert", "baseline", "merge"))
         p.add_argument("--node", default="")
         p.add_argument("--steps", type=int, default=None)
-        p.add_argument("--resume", action="store_true", default=False)
+        p.add_argument("--resume", nargs="?", const=True, default=False, metavar="run_id")
+        p.add_argument("--new-run", dest="new_run", action="store_true", default=False)
     elif cmd_id == "stop":
         p.add_argument("--node", default="")
     elif cmd_id == "config set":

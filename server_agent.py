@@ -241,6 +241,11 @@ def _agent_tool_start_training(args):
         payload["steps"] = int(a["steps"])
     if a.get("resume") is not None:
         payload["resume"] = bool(a["resume"])
+    if a.get("resume_run_id"):
+        payload["resume_run_id"] = str(a["resume_run_id"])
+        payload["resume"] = True
+    if a.get("new_run"):
+        payload["new_run"] = True
     return _internal_api("POST", "/api/start", payload)
 
 
@@ -757,8 +762,15 @@ def _tns_start(args):
         payload["node"] = enabled_workers[0]
     if a.get("steps") is not None:
         payload["steps"] = int(a["steps"])
-    if a.get("resume"):
+    resume = a.get("resume")
+    if resume not in (None, False, ""):
         payload["resume"] = True
+        if isinstance(resume, str):
+            payload["resume_run_id"] = resume.strip()
+    if a.get("new_run"):
+        if payload.get("resume"):
+            raise ValueError("Use either --new-run or --resume, not both.")
+        payload["new_run"] = True
     return _agent_tool_start_training(payload)
 
 

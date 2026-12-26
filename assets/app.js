@@ -359,6 +359,8 @@ async function start(type,node) {
   };
   const steps=stepsOverride();
   if(steps!==null)body.steps=steps;
+  const resumeBox=$('resume-active-run');
+  if(resumeBox&&resumeBox.checked)body.resume=true;
   await api('/api/start',body);
   tick()
 }

@@ -793,7 +793,48 @@ class H:
                     steps = int(d.get("steps") or default_steps)
                     if not 1 <= steps <= 1_000_000:
                         raise ValueError("Invalid step count")
-                    rid, rdir_active, run_training = server_training.ensure_active_run()
+                    resume_flag = d.get("resume", False)
+                    new_run_flag = d.get("new_run", False)
+                    resume_run_id = d.get("resume_run_id")
+                    if resume_flag is None:
+                        resume_flag = False
+                    if new_run_flag is None:
+                        new_run_flag = False
+                    if type(resume_flag) is not bool or type(new_run_flag) is not bool:
+                        raise ValueError("'resume' and 'new_run' must be booleans")
+                    if resume_run_id is not None and not isinstance(resume_run_id, str):
+                        raise ValueError("'resume_run_id' must be a string")
+                    resume_run_id = (resume_run_id or "").strip() or None
+                    if new_run_flag and (resume_flag or resume_run_id):
+                        raise ValueError("Use either 'new_run' or 'resume'/'resume_run_id', not both")
+                    resumed = False
+                    if resume_run_id:
+                        rid, rdir_active, run_training = server_training.ensure_active_run(resume_run_id=resume_run_id)
+                        resumed = True
+                        server_state.event("Coordinator", f"Resumed existing run {rid}")
+                    elif resume_flag:
+                        rid, rdir_active, run_training = server_training.ensure_active_run()
+                        resumed = True
+                        server_state.event("Coordinator", f"Resumed active run {rid}")
+                    else:
+                        active_dir = server_training.active_run_dir()
+                        # Trunk/baseline starts begin an experiment. Expert jobs continue the
+                        # active run because they need that run's trunk checkpoint.
+                        starts_experiment = typ in ("trunk", "baseline")
+                        isolate = new_run_flag or (
+                            starts_experiment and server_training.run_has_artifacts(active_dir)
+                        )
+                        if isolate:
+                            previous = server_state.active_run_id
+                            rid, rdir_active, run_training = server_training.ensure_active_run(fresh=True)
+                            server_state.event(
+                                "Coordinator",
+                                f"Created fresh run {rid}" + (f" (previous run {previous} left untouched)" if previous and previous != rid else ""),
+                            )
+                        else:
+                            rid, rdir_active, run_training = server_training.ensure_active_run()
+                            resumed = server_training.run_has_artifacts(rdir_active)
+                    start_run_info = {"run_id": rid, "resumed": bool(resumed)}
                     if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
                         tokenizer.ensure_run_tokenizer(
                             run_training,
@@ -837,7 +878,7 @@ class H:
                     server_state.jobs[name] = job_payload
                     server_state.worker_errors.pop(name, None)
                     server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")
-                return s.send({})
+                return s.send(start_run_info)
             if u.path == "/api/corpus-upload":
                 min_b = server_state.settings["training"]["corpus"]["min_bytes"]
                 max_b = server_state.settings["training"]["corpus"]["max_bytes"]

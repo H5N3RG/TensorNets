@@ -172,19 +172,27 @@ def active_run_dir():
     return run_dir_for(server_state.active_run_id)
 
 
-def ensure_active_run():
-    """Return (run_id, run_dir, training) for the active config, creating run/<run_id>/ if needed."""
-    training = config.validate_training(server_state.settings["training"])
-    ah = config.arch_hash(training)
-    if server_state.active_run_id is not None:
-        try:
-            meta = load_run_meta(server_state.active_run_id)
-            if meta["arch_hash"] == ah:
-                rdir = run_dir_for(server_state.active_run_id)
-                rdir.mkdir(parents=True, exist_ok=True)
-                return server_state.active_run_id, rdir, meta["training"]
-        except ValueError:
-            pass
+def run_has_artifacts(run_dir) -> bool:
+    """True if run_dir already holds training output (checkpoints, merged model, or metrics)."""
+    if run_dir is None:
+        return False
+    run_dir = Path(run_dir)
+    if not run_dir.is_dir():
+        return False
+    try:
+        if any(run_dir.glob("*.pt")):
+            return True
+        if (run_dir / "merged.safetensors").is_file():
+            return True
+        metrics = run_dir / server_state.METRICS_FILE
+        if metrics.is_file() and metrics.stat().st_size > 0:
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _create_fresh_run(training, ah):
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     base_id = f"{ts}-{ah[:8]}"
     run_id = base_id
@@ -205,6 +213,46 @@ def ensure_active_run():
     server_state.active_run_id = run_id
     server_state.event("Coordinator", f"Created run {run_id} ({config.arch_summary(training)})")
     return run_id, rdir, training
+
+
+def ensure_active_run(*, fresh=False, resume_run_id=None):
+    """Return (run_id, run_dir, training) for the active config, creating run/<run_id>/ if needed.
+
+    fresh=True always creates a brand-new run directory.
+    resume_run_id explicitly reactivates an existing run whose arch_hash matches the current config.
+    """
+    training = config.validate_training(server_state.settings["training"])
+    ah = config.arch_hash(training)
+    if resume_run_id is not None and str(resume_run_id).strip():
+        rid = str(resume_run_id).strip()
+        valid_run_id(rid)
+        try:
+            meta = load_run_meta(rid)
+        except ValueError:
+            raise ValueError(f"Cannot resume unknown run: {rid}")
+        except Exception:
+            raise ValueError(f"Cannot resume run {rid}: unreadable run metadata")
+        if meta["arch_hash"] != ah:
+            raise ValueError(
+                f"Cannot resume run {rid}: arch_hash {meta['arch_hash'][:12]} does not match the current architecture {ah[:12]}"
+            )
+        rdir = run_dir_for(rid)
+        if rid != "legacy":
+            rdir.mkdir(parents=True, exist_ok=True)
+        server_state.active_run_id = rid
+        return rid, rdir, meta["training"]
+    if fresh:
+        return _create_fresh_run(training, ah)
+    if server_state.active_run_id is not None:
+        try:
+            meta = load_run_meta(server_state.active_run_id)
+            if meta["arch_hash"] == ah:
+                rdir = run_dir_for(server_state.active_run_id)
+                rdir.mkdir(parents=True, exist_ok=True)
+                return server_state.active_run_id, rdir, meta["training"]
+        except ValueError:
+            pass
+    return _create_fresh_run(training, ah)
 
 
 def allowed_upload_names(training):
