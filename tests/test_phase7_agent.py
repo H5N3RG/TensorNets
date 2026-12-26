@@ -1,9 +1,12 @@
 """Phase 7 tests: Built-in Agent Harness, secure auth store, OAuth PKCE flows,
 OpenAI-compatible & Anthropic clients, Ask/Auto approval loop, /api/agent/* routes, and CLI."""
+import builtins
 import io
 import json
 import os
 import stat
+import symtable
+import sys
 import tempfile
 import threading
 import time
@@ -536,6 +539,103 @@ class Phase7AgentTests(unittest.TestCase):
         self.assertEqual(r_del.status_code, 200)
         self.assertEqual(r_del.get_json()["providers"], [])
 
+
+    def test_agent_config_get_returns_json_with_mcp_command(self):
+        """Regression: server_agent.py lost `import sys` (and core/dataset) in the refactoring,
+        so GET /api/agent/config raised NameError and returned an HTML 500 page."""
+        r = self.client.get("/api/agent/config", headers=self.headers)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True)[:300])
+        self.assertEqual(r.mimetype, "application/json")
+        data = json.loads(r.get_data(as_text=True))
+        self.assertIn("agent", data)
+        self.assertIn("providers", data)
+        self.assertIsInstance(data["providers"], list)
+        self.assertEqual(data["mcp_command"]["command"], sys.executable)
+
+        # The other two dropped imports: core (parameter count) and dataset (shard manifest).
+        cfg = server_agent._agent_tool_get_training_config({})
+        self.assertNotIn("params_warning", cfg)
+        self.assertIsInstance(cfg["params"], dict)
+        self.assertGreater(cfg["params"]["total"], 0)
+
+        shards = Path(self.tmp.name) / "shards"
+        shards.mkdir()
+        (shards / "manifest.json").write_text("{}", encoding="utf-8")
+        training = json.loads(json.dumps(server_state.settings["training"]))
+        training.setdefault("corpus", {})["shards_dir"] = str(shards)
+        status = server_agent._corpus_status(training)
+        self.assertEqual(status["kind"], "shards")
+        self.assertTrue(status["ready"])
+
+
+# Names that the interpreter injects into every module's globals.
+_IMPLICIT_MODULE_GLOBALS = frozenset({
+    "__name__", "__doc__", "__package__", "__loader__", "__spec__", "__file__",
+    "__cached__", "__builtins__", "__annotations__", "__dict__", "__path__",
+})
+
+
+def _undefined_global_names(source, filename):
+    """Return sorted (name, scope) pairs that are read as globals but never bound in the module.
+
+    Uses symtable so nested scopes (functions, classes, comprehensions, if/try blocks) are
+    resolved exactly as CPython does it.
+    """
+    top = symtable.symtable(source, filename, "exec")
+    module_names = set(top.get_identifiers())
+    missing = set()
+
+    def walk(table):
+        for sym in table.get_symbols():
+            if not (sym.is_referenced() and sym.is_global()):
+                continue
+            if sym.is_assigned() or sym.is_imported():
+                continue
+            name = sym.get_name()
+            if name in module_names or name in _IMPLICIT_MODULE_GLOBALS or hasattr(builtins, name):
+                continue
+            missing.add((name, table.get_name()))
+        for child in table.get_children():
+            walk(child)
+
+    walk(top)
+    return sorted(missing)
+
+
+class ServerModuleStaticAnalysisTests(unittest.TestCase):
+    def test_checker_detects_missing_imports_in_nested_scopes(self):
+        src = "\n".join([
+            "import os",
+            "CONST = 1",
+            "def f(x):",
+            "    if x:",
+            "        try:",
+            "            return sys.executable",
+            "        except Exception:",
+            "            pass",
+            "    return [core.y for _ in range(2)] + [os.sep, CONST, len(x), __file__]",
+            "class C:",
+            "    def m(self):",
+            "        return dataset.MANIFEST_NAME",
+            "",
+        ])
+        found = {name for name, _ in _undefined_global_names(src, "<snippet>")}
+        self.assertEqual(found, {"sys", "core", "dataset"})
+
+    def test_server_modules_have_no_undefined_global_names(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        files = sorted(repo_root.glob("server*.py"))
+        names = {f.name for f in files}
+        self.assertIn("server.py", names)
+        self.assertIn("server_agent.py", names)
+        problems = {}
+        for f in files:
+            source = f.read_text(encoding="utf-8")
+            self.assertNotIn("import *", source, f"{f.name} uses a star import; static check would be unreliable")
+            missing = _undefined_global_names(source, f.name)
+            if missing:
+                problems[f.name] = missing
+        self.assertEqual(problems, {}, f"Undefined global names (missing imports?): {problems}")
 
 
 import base64 as _base64
