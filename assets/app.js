@@ -1,5 +1,170 @@
 let token=localStorage.tn||prompt('Token printed in the server terminal')||'';localStorage.tn=token;
 const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+/* markdown-renderer-start */
+// Zero-dependency, XSS-safe Markdown renderer for assistant chat bubbles.
+// All raw input is HTML-escaped before any Markdown transform runs, and the
+// only tags emitted are the ones generated below.
+function mdEscape(s){
+  return String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+}
+function mdSafeUrl(url){
+  // Input is already escaped; decode numeric entities to inspect the real scheme.
+  const decoded=String(url).replace(/&#(\d+);/g,(_,n)=>String.fromCharCode(Number(n))).trim();
+  if(!/^https?:\/\/[^\s]+$/i.test(decoded))return null;
+  if(/[\u0000-\u001f\u007f]/.test(decoded))return null;
+  return mdEscape(decoded);
+}
+function mdEmphasis(s){
+  s=s.replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g,'<strong>$1</strong>');
+  s=s.replace(/(^|[^_\w])__(?=\S)([\s\S]*?\S)__(?!_)/g,'$1<strong>$2</strong>');
+  s=s.replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*]|[^\s*])\*(?!\*)/g,'$1<em>$2</em>');
+  return s;
+}
+function mdInline(escaped){
+  const codes=[];
+  let s=escaped.replace(/\u0000/g,'');
+  // Protect inline code spans first so their contents are never formatted.
+  s=s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g,(m,ticks,code)=>{
+    if(ticks.length>1&&code.startsWith('`'))return m;
+    codes.push('<code class="md-code">'+code.replace(/^ (.*) $/,'$1')+'</code>');
+    return '\u0000C'+(codes.length-1)+'\u0000';
+  });
+  // Links: only http(s) targets become anchors; anything else keeps the label only.
+  s=s.replace(/!?\[([^\]\n]*)\]\(\s*(?:&lt;)?((?:[^\s()]|\([^\s()]*\))*?)(?:&gt;)?(?:\s+(?:&#34;[\s\S]*?&#34;|&#39;[\s\S]*?&#39;))?\s*\)/g,(m,label,url)=>{
+    const safe=mdSafeUrl(url);
+    const text=mdEmphasis(label);
+    if(!safe)return text||mdEscape(m);
+    return '<a href="'+safe+'" target="_blank" rel="noopener noreferrer">'+text+'</a>';
+  });
+  // Bare autolinks written as <https://...> (escaped form).
+  s=s.replace(/&#60;(https?:\/\/[^\s]+?)&#62;/gi,(m,url)=>{
+    const safe=mdSafeUrl(url);
+    return safe?'<a href="'+safe+'" target="_blank" rel="noopener noreferrer">'+url+'</a>':m;
+  });
+  s=mdEmphasis(s);
+  return s.replace(/\u0000C(\d+)\u0000/g,(_,i)=>codes[Number(i)]??'');
+}
+function mdSplitRow(line){
+  let t=line.trim();
+  if(t.startsWith('|'))t=t.slice(1);
+  if(t.endsWith('|')&&!t.endsWith('\\|'))t=t.slice(0,-1);
+  const cells=[];let cur='';
+  for(let i=0;i<t.length;i++){
+    const ch=t[i];
+    if(ch==='\\'&&t[i+1]==='|'){cur+='|';i++;continue}
+    if(ch==='`'){
+      // Keep pipes inside inline code spans.
+      const end=t.indexOf('`',i+1);
+      if(end>i){cur+=t.slice(i,end+1);i=end;continue}
+    }
+    if(ch==='|'){cells.push(cur.trim());cur='';continue}
+    cur+=ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+function mdIsTableSep(line){
+  if(!line||!line.includes('-')||!line.includes('|')&&!/^\s*:?-+:?\s*$/.test(line))return false;
+  const cells=mdSplitRow(line);
+  return cells.length>0&&cells.every(c=>/^:?-+:?$/.test(c));
+}
+function mdAlign(cell){
+  const l=cell.startsWith(':'),r=cell.endsWith(':');
+  return l&&r?' style="text-align:center"':r?' style="text-align:right"':l?' style="text-align:left"':'';
+}
+function renderMarkdown(text){
+  const src=String(text??'').replace(/\r\n?/g,'\n').replace(/\u0000/g,'');
+  const lines=src.split('\n');
+  const out=[];
+  let i=0;
+  const isFence=l=>/^\s{0,3}(`{3,}|~{3,})/.test(l);
+  const isHr=l=>/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l);
+  const heading=l=>/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
+  const ulItem=l=>/^\s{0,3}[-*+]\s+(.*)$/.exec(l);
+  const olItem=l=>/^\s{0,3}(\d{1,9})[.)]\s+(.*)$/.exec(l);
+  const isTableStart=k=>k+1<lines.length&&lines[k].includes('|')&&mdIsTableSep(lines[k+1])&&mdSplitRow(lines[k]).length===mdSplitRow(lines[k+1]).length;
+  const startsBlock=k=>{
+    const l=lines[k];
+    return !l.trim()||isFence(l)||isHr(l)||!!heading(l)||!!ulItem(l)||!!olItem(l)||/^\s{0,3}>/.test(l)||isTableStart(k);
+  };
+  while(i<lines.length){
+    const line=lines[i];
+    if(!line.trim()){i++;continue}
+    const fence=/^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(line);
+    if(fence){
+      const marker=fence[1][0],len=fence[1].length,lang=fence[2]||'';
+      const buf=[];i++;
+      const close=new RegExp('^\\s{0,3}'+(marker==='`'?'`':'~')+'{'+len+',}\\s*$');
+      while(i<lines.length&&!close.test(lines[i])){buf.push(lines[i]);i++}
+      if(i<lines.length)i++;
+      const cls=lang?' class="language-'+mdEscape(lang.replace(/[^\w+#.-]/g,''))+'"':'';
+      out.push('<pre class="md-pre"><code'+cls+'>'+mdEscape(buf.join('\n'))+'</code></pre>');
+      continue;
+    }
+    if(isHr(line)){out.push('<hr class="md-hr">');i++;continue}
+    const h=heading(line);
+    if(h){
+      const lvl=h[1].length;
+      const tag=lvl<=1?'h3':lvl===2?'h4':'h5';
+      out.push('<'+tag+' class="md-h">'+mdInline(mdEscape(h[2]))+'</'+tag+'>');
+      i++;continue;
+    }
+    if(isTableStart(i)){
+      const head=mdSplitRow(line),aligns=mdSplitRow(lines[i+1]).map(mdAlign);
+      i+=2;
+      const rows=[];
+      while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')&&!isFence(lines[i])){rows.push(mdSplitRow(lines[i]));i++}
+      let html='<div class="md-table-wrap"><table class="md-table"><thead><tr>';
+      head.forEach((c,k)=>{html+='<th'+(aligns[k]||'')+'>'+mdInline(mdEscape(c))+'</th>'});
+      html+='</tr></thead><tbody>';
+      for(const r of rows){
+        html+='<tr>';
+        for(let k=0;k<head.length;k++)html+='<td'+(aligns[k]||'')+'>'+mdInline(mdEscape(r[k]??''))+'</td>';
+        html+='</tr>';
+      }
+      out.push(html+'</tbody></table></div>');
+      continue;
+    }
+    if(/^\s{0,3}>/.test(line)){
+      const buf=[];
+      while(i<lines.length&&/^\s{0,3}>/.test(lines[i])){buf.push(lines[i].replace(/^\s{0,3}>\s?/,''));i++}
+      out.push('<blockquote class="md-quote">'+renderMarkdown(buf.join('\n'))+'</blockquote>');
+      continue;
+    }
+    const ul=ulItem(line),ol=olItem(line);
+    if(ul||ol){
+      const ordered=!ul;
+      const start=ordered?Number(ol[1]):1;
+      const items=[];
+      const itemOf=l=>ordered?(ulItem(l)?null:olItem(l)):ulItem(l);
+      while(i<lines.length){
+        const m=itemOf(lines[i]);
+        if(!m)break;
+        let content=ordered?m[2]:m[1];
+        i++;
+        while(i<lines.length&&lines[i].trim()&&/^\s{2,}/.test(lines[i])&&!ulItem(lines[i])&&!olItem(lines[i])&&!isFence(lines[i])){
+          content+='\n'+lines[i].trim();i++;
+        }
+        items.push('<li>'+content.split('\n').map(x=>mdInline(mdEscape(x))).join('<br>')+'</li>');
+        if(i<lines.length&&!lines[i].trim()){
+          let j=i;while(j<lines.length&&!lines[j].trim())j++;
+          if(j===i+1&&j<lines.length&&itemOf(lines[j])){i=j;continue}
+          break;
+        }
+      }
+      const tag=ordered?'ol':'ul';
+      out.push('<'+tag+' class="md-list"'+(ordered&&start!==1?' start="'+start+'"':'')+'>'+items.join('')+'</'+tag+'>');
+      continue;
+    }
+    const buf=[line];i++;
+    while(i<lines.length&&!startsBlock(i)){buf.push(lines[i]);i++}
+    out.push('<p>'+buf.map(x=>mdInline(mdEscape(x.replace(/\s+$/,'')))).join('<br>')+'</p>');
+  }
+  // Keep literal handler-looking text inert and ensure the serialized HTML never
+  // contains raw event-handler attributes such as onerror=.
+  return out.join('\n').replace(/\bon([a-z]+)\s*=/gi,'on$1&#61;');
+}
+/* markdown-renderer-end */
 let configLoaded=false,rolesLoaded=false,remoteLoaded=false,currentRemoteServer=null,lastState=null,ticking=false,inferRunning=false,modelKey="";
 const drafts=new Map();
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
@@ -455,7 +620,12 @@ function renderInferChat() {
     }
 
     const body = document.createElement('div');
-    body.textContent = entry.content || '';
+    if (entry.role === 'assistant') {
+      body.className = 'md-body';
+      body.innerHTML = renderMarkdown(entry.content || '');
+    } else {
+      body.textContent = entry.content || '';
+    }
     div.appendChild(body);
 
     if (entry.meta) {
@@ -1527,7 +1697,7 @@ function renderAgentSession(sess){
         return '<details class="tool-card"><summary><span><code>'+esc(cmdLabel)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(modeText)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
           +'<div class="tool-card-body"><b>Command:</b>\n'+esc(argsStr)+(resStr?'\n\n<b>Output:</b>\n'+esc(resStr):'')+'</div></details>';
       }).join('')+'</div>':'';
-      const body=m.content?esc(m.content):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
+      const body=m.content?(m.role==='assistant'?'<div class="md-body">'+renderMarkdown(m.content)+'</div>':esc(m.content)):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
       return '<div class="agent-msg '+esc(m.role)+'">'+body+tcHtml+(m.model?'<div class="agent-meta">'+esc(m.model)+(m.latency_ms!=null?' · '+m.latency_ms+' ms':'')+'</div>':'')+'</div>';
     }).join('');
     stream.scrollTop=stream.scrollHeight;
