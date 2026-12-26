@@ -58,6 +58,9 @@ server_agent.register_routes(app)
 server_routes.register_routes(app)
 
 
+DEFAULT_THREADS = 16
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=None)
@@ -89,7 +92,7 @@ if __name__ == "__main__":
     if not server_training.corpus_ready():
         print("No corpus found; upload one in the panel.", flush=True)
     # Bind first; do not spawn a local worker if the service port is unusable.
-    server = create_server(app, host=host, port=port, threads=8, max_request_body_size=50_000_000)
+    server = create_server(app, host=host, port=port, threads=DEFAULT_THREADS, max_request_body_size=50_000_000)
     server_state.event("Instance", f"TensorNets started · {host}:{port}")
     stop = threading.Event()
     thread = None

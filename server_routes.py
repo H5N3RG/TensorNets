@@ -470,51 +470,71 @@ class H:
                     })
             if u.path == "/api/state":
                 server_workers._sync_all_approved_radar_workers()
+                now = time.time()
+                newly_offline = []
                 with server_state.lock:
                     roster = {}
                     for n, pref in server_state.settings["workers"].items():
                         v = server_state.nodes.get(n, {})
-                        if v and time.time() - v.get("seen", 0) >= 15 and not v.get("offline_logged"):
+                        if v and now - v.get("seen", 0) >= 15 and not v.get("offline_logged"):
                             v["offline_logged"] = True
-                            server_state.event(n, "Worker is no longer responding", "WARN")
+                            newly_offline.append(n)
                         roster[n] = {
                             **v,
                             **pref,
-                            "online": time.time() - v.get("seen", 0) < 15,
+                            "online": now - v.get("seen", 0) < 15,
                             "busy": server_state.active.get(n),
                             "error": server_state.worker_errors.get(n, ""),
                         }
-                    rdir = server_training.active_run_dir()
-                    files = [f.stem for f in rdir.glob("*.pt")] if rdir is not None and rdir.is_dir() else []
-                    inf_models = inference.available(rdir) if rdir is not None and rdir.is_dir() else []
-                    state_curves = server_state.curves
-                    curves_run_id = server_state.active_run_id if server_state.curves else None
-                    if not server_state.curves:
-                        fallback_rid = server_state.active_run_id if (server_state.active_run_id and (server_training.run_dir_for(server_state.active_run_id) / server_state.METRICS_FILE).is_file()) else server_state.latest_persisted_run_id(server_state.METRICS_FILE)
-                        if fallback_rid:
-                            _, loaded_curves = server_state.load_run_metrics(fallback_rid)
-                            if loaded_curves:
-                                state_curves = loaded_curves
-                                curves_run_id = fallback_rid
-                    return s.send({
-                        "nodes": roster,
-                        "curves": state_curves,
-                        "curves_run_id": curves_run_id,
-                        "result": server_state.result,
-                        "queued": server_state.jobs,
-                        "files": files,
-                        "corpus_ready": server_training.corpus_ready(),
-                        "merge_running": server_state.merge_running,
-                        "roles": config.roles_compat_view(server_state.settings),
-                        "inference_models": inf_models,
-                        "run_id": server_state.active_run_id,
-                        "arch_hash": config.arch_hash(server_state.settings["training"]),
-                        "training": server_state.settings["training"],
-                        "runs": server_training.list_runs(),
-                        "hardware": dict(server_state.settings["hardware"]),
-                        "capabilities": server_workers.own_capabilities(),
-                        "pipeline": copy.deepcopy(server_state.pipeline) if isinstance(server_state.pipeline, dict) else None,
-                    })
+                    snap_run_id = server_state.active_run_id
+                    snap_curves = {k: list(v) for k, v in server_state.curves.items()}
+                    snap_result = copy.deepcopy(server_state.result)
+                    snap_jobs = copy.deepcopy(server_state.jobs)
+                    snap_merge_running = server_state.merge_running
+                    snap_roles = config.roles_compat_view(server_state.settings)
+                    snap_training = copy.deepcopy(server_state.settings["training"])
+                    snap_hardware = dict(server_state.settings["hardware"])
+                    snap_pipeline = copy.deepcopy(server_state.pipeline) if isinstance(server_state.pipeline, dict) else None
+                for n in newly_offline:
+                    server_state.event(n, "Worker is no longer responding", "WARN")
+                try:
+                    rdir = server_training.run_dir_for(snap_run_id) if snap_run_id else None
+                except ValueError:
+                    rdir = None
+                files = [f.stem for f in rdir.glob("*.pt")] if rdir is not None and rdir.is_dir() else []
+                inf_models = inference.available(rdir) if rdir is not None and rdir.is_dir() else []
+                state_curves = snap_curves
+                curves_run_id = snap_run_id if snap_curves else None
+                if not snap_curves:
+                    fallback_rid = (
+                        snap_run_id
+                        if (snap_run_id and rdir is not None and (rdir / server_state.METRICS_FILE).is_file())
+                        else server_state.latest_persisted_run_id(server_state.METRICS_FILE)
+                    )
+                    if fallback_rid:
+                        loaded_curves = server_state.load_cached_run_curves(fallback_rid)
+                        if loaded_curves:
+                            state_curves = loaded_curves
+                            curves_run_id = fallback_rid
+                return s.send({
+                    "nodes": roster,
+                    "curves": state_curves,
+                    "curves_run_id": curves_run_id,
+                    "result": snap_result,
+                    "queued": snap_jobs,
+                    "files": files,
+                    "corpus_ready": server_training.corpus_ready(),
+                    "merge_running": snap_merge_running,
+                    "roles": snap_roles,
+                    "inference_models": inf_models,
+                    "run_id": snap_run_id,
+                    "arch_hash": config.arch_hash(snap_training),
+                    "training": snap_training,
+                    "runs": server_training.list_runs(),
+                    "hardware": snap_hardware,
+                    "capabilities": server_workers.own_capabilities(),
+                    "pipeline": snap_pipeline,
+                })
             if u.path == "/api/config":
                 if request.method == "POST":
                     payload = json.loads(raw)

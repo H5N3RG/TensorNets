@@ -491,12 +491,19 @@ def _handle_upload(rdir, run_id, training, name, raw):
     core.verify_checkpoint_arch(meta, training, label=f"{name}.pt")
     if meta is not None and run_id != "legacy" and meta.get("run_id") and meta["run_id"] != run_id:
         raise ValueError(f"Checkpoint run_id ({meta['run_id']}) does not match target run ({run_id}).")
-    with server_state.lock:
-        rdir.mkdir(parents=True, exist_ok=True)
-        path = rdir / f"{name}.pt"
-        tmp = rdir / f".{name}.tmp"
+    rdir.mkdir(parents=True, exist_ok=True)
+    path = rdir / f"{name}.pt"
+    tmp = rdir / f".{name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
         tmp.write_bytes(raw)
-        os.replace(tmp, path)
+        with server_state.lock:
+            os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     server_state.event("Coordinator", f"Weights uploaded: {name} ({len(raw):,} Bytes)")
     return {}, 200
 
@@ -645,58 +652,70 @@ def enqueue_training_job(d):
                 rid, rdir_active, run_training = ensure_active_run()
                 resumed = run_has_artifacts(rdir_active)
         start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot}
-        if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
-            tokenizer.ensure_run_tokenizer(
-                run_training,
-                rdir_active,
-                corpus_path=corpus_path(run_training) if corpus_path(run_training).is_file() else None,
-            )
-        run_ah = config.arch_hash(run_training)
-        job_id = f"j-{next(server_state._job_seq):06d}"
-        job_artifacts = {
-            "trunk": f"/api/runs/{rid}/trunk",
-            "upload": f"/api/runs/{rid}/upload?name={label}",
-        }
-        if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
-            job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
-        dataset_manifest = None
-        if is_hf_provider(run_training):
-            tok_hash = tokenizer_sha256_for_run(run_training, run_dir=rdir_active)
-            dataset_manifest = data_providers.build_dataset_manifest(
-                run_training,
-                tok_hash,
-                shard_index=slot,
-                shard_count=max(1, len(run_training["experts"])),
-            )
+        run_training_copy = copy.deepcopy(run_training)
+        precision_val = server_state.settings["hardware"].get("precision", "auto")
+    # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
+    if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
+        cp = corpus_path(run_training_copy)
+        tokenizer.ensure_run_tokenizer(
+            run_training_copy,
+            rdir_active,
+            corpus_path=cp if cp.is_file() else None,
+        )
+    run_ah = config.arch_hash(run_training_copy)
+    job_id = f"j-{next(server_state._job_seq):06d}"
+    job_artifacts = {
+        "trunk": f"/api/runs/{rid}/trunk",
+        "upload": f"/api/runs/{rid}/upload?name={label}",
+    }
+    if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
+        job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
+    dataset_manifest = None
+    if is_hf_provider(run_training_copy):
+        tok_hash = tokenizer_sha256_for_run(run_training_copy, run_dir=rdir_active)
+        dataset_manifest = data_providers.build_dataset_manifest(
+            run_training_copy,
+            tok_hash,
+            shard_index=slot,
+            shard_count=max(1, len(run_training_copy["experts"])),
+        )
+    else:
+        job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
+    resume_requested = bool(resume_flag or resume_run_id)
+    missing_resume = False
+    if resume_requested:
+        ckpt_path = rdir_active / f"{label}.pt"
+        if ckpt_path.is_file():
+            job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
         else:
-            job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
-        resume_requested = bool(resume_flag or resume_run_id)
-        if resume_requested:
-            ckpt_path = rdir_active / f"{label}.pt"
-            if ckpt_path.is_file():
-                job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
-            else:
-                server_state.event(
-                    name,
-                    f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
-                    "WARN",
-                )
-        job_payload = {
-            "job_id": job_id,
-            "run_id": rid,
-            "type": typ,
-            "slot": slot,
-            "steps": steps,
-            "resume": bool("resume" in job_artifacts),
-            "arch_hash": run_ah,
-            "training": run_training,
-            "precision": server_state.settings["hardware"].get("precision", "auto"),
-            "shard": {"index": slot, "count": len(run_training["experts"])} if typ == "expert" else None,
-            "artifacts": job_artifacts,
-        }
-        if dataset_manifest is not None:
-            job_payload["dataset_manifest"] = dataset_manifest
+            missing_resume = True
+    job_payload = {
+        "job_id": job_id,
+        "run_id": rid,
+        "type": typ,
+        "slot": slot,
+        "steps": steps,
+        "resume": bool("resume" in job_artifacts),
+        "arch_hash": run_ah,
+        "training": run_training_copy,
+        "precision": precision_val,
+        "shard": {"index": slot, "count": len(run_training_copy["experts"])} if typ == "expert" else None,
+        "artifacts": job_artifacts,
+    }
+    if dataset_manifest is not None:
+        job_payload["dataset_manifest"] = dataset_manifest
+    with server_state.lock:
+        if name in server_state.active or name in server_state.jobs or server_state.merge_running:
+            return {"error": "Worker or merge is busy"}, 409
+        if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
+            return {"error": "This part of the model is already training"}, 409
         server_state.jobs[name] = job_payload
+    if missing_resume:
+        server_state.event(
+            name,
+            f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
+            "WARN",
+        )
         server_state.worker_errors.pop(name, None)
         server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")
     return start_run_info, 200
@@ -1038,22 +1057,23 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
     eval_bs = hp["eval_batch_size"]
     seed = hp["seed"]
 
-    for v in targets:
-        trunk, experts, router, _ = inference.load_variant(rdir, v, training=training)
-        trunk = trunk.eval().to(mdev)
-        experts = [e.eval().to(mdev) for e in experts]
-        router = router.eval().to(mdev) if router is not None else None
-        loss = core.evaluate(
-            lambda x, _t=trunk, _e=experts, _r=router: core.logits(_t, x, _e, _r),
-            val,
-            mdev,
-            n=eval_rounds,
-            batch_size=eval_bs,
-            ctx_len=ctx_len,
-            seed=seed,
-        )
-        val_losses[v] = round(float(loss), 6)
-        perplexities[v] = _perplexity(loss)
+    with server_state.inference_lock:
+        for v in targets:
+            trunk, experts, router, _ = inference.load_variant(rdir, v, training=training)
+            trunk = trunk.eval().to(mdev)
+            experts = [e.eval().to(mdev) for e in experts]
+            router = router.eval().to(mdev) if router is not None else None
+            loss = core.evaluate(
+                lambda x, _t=trunk, _e=experts, _r=router: core.logits(_t, x, _e, _r),
+                val,
+                mdev,
+                n=eval_rounds,
+                batch_size=eval_bs,
+                ctx_len=ctx_len,
+                seed=seed,
+            )
+            val_losses[v] = round(float(loss), 6)
+            perplexities[v] = _perplexity(loss)
 
     doc = {
         "run_id": run_id,

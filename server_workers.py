@@ -181,7 +181,8 @@ def _sync_radar_peer_worker(peer):
                 config.save({**server_state.settings, "workers": workers})
                 server_state.settings["workers"] = workers
             caps = clean_capabilities(peer.get("capabilities"))
-            cur_node = dict(server_state.nodes.get(wname) or {})
+            existing_node = server_state.nodes.get(wname)
+            cur_node = dict(existing_node or {})
             if not cur_node.get("device"):
                 dev = (caps or {}).get("device_name") or (caps or {}).get("backend") or "auto"
                 cur_node["device"] = str(dev)[:80]
@@ -190,7 +191,8 @@ def _sync_radar_peer_worker(peer):
             cur_node["peer_id"] = inst_id
             if caps and not cur_node.get("capabilities"):
                 cur_node["capabilities"] = caps
-            server_state.nodes[wname] = cur_node
+            if existing_node != cur_node:
+                server_state.nodes[wname] = cur_node
         elif status in ("revoked", "banned", "rejected") and existing_name is not None:
             if existing_name in server_state.active:
                 prev = dict(workers[existing_name])

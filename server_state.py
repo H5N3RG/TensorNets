@@ -5,6 +5,7 @@ import os
 import re
 import socket
 import threading
+import time
 from pathlib import Path
 
 import broker
@@ -29,6 +30,10 @@ _job_seq = itertools.count(1)
 
 _persist_lock = threading.Lock()
 _persist_state = {"log_run_id": None, "hydrated": False}
+_last_fsync_at = {}
+_FSYNC_INTERVAL_S = 2.0
+_curves_cache_lock = threading.Lock()
+curves_cache = {}
 METRICS_FILE = "metrics.jsonl"
 LOGS_FILE = "logs.jsonl"
 _JSONL_MAX_BYTES = 8_000_000
@@ -46,18 +51,22 @@ def _persist_dir_for(run_id):
         return None
 
 
-def _append_jsonl(path, record):
-    """Append one JSON object as a line, flushing to disk; cap the file when it grows huge."""
+def _append_jsonl(path, record, *, force_fsync=False):
+    """Append one JSON object as a line, flushing to disk; throttle fsyncs and cap huge files."""
     line = json.dumps(record, ensure_ascii=False) + chr(10)
+    path_key = str(path)
     with _persist_lock:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(line)
             f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                pass
+            now = time.monotonic()
+            if force_fsync or (now - _last_fsync_at.get(path_key, 0.0)) >= _FSYNC_INTERVAL_S:
+                try:
+                    os.fsync(f.fileno())
+                    _last_fsync_at[path_key] = now
+                except OSError:
+                    pass
         try:
             if path.stat().st_size > _JSONL_MAX_BYTES:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
@@ -136,7 +145,7 @@ def event(source, message, level="INFO"):
         rdir = _persist_dir_for(rid)
         if rdir is not None and rdir.is_dir():
             _persist_state["log_run_id"] = rid
-            _append_jsonl(rdir / LOGS_FILE, {**entry, "run_id": rid})
+            _append_jsonl(rdir / LOGS_FILE, {**entry, "run_id": rid}, force_fsync=str(level).upper() in ("ERROR", "WARN"))
     except Exception:
         pass
     return entry
@@ -173,6 +182,31 @@ def load_run_metrics(run_id):
     rdir = _persist_dir_for(run_id)
     records = read_jsonl(rdir / METRICS_FILE) if rdir is not None else []
     return records, curves_from_metrics(records)
+
+
+def load_cached_run_curves(run_id):
+    """Return curves for run_id from metrics.jsonl, cached by (path, mtime_ns, size)."""
+    if not run_id:
+        return {}
+    rdir = _persist_dir_for(run_id)
+    if rdir is None:
+        return {}
+    path = rdir / METRICS_FILE
+    try:
+        st = path.stat()
+    except OSError:
+        with _curves_cache_lock:
+            curves_cache.pop(run_id, None)
+        return {}
+    cache_key = (str(path), st.st_mtime_ns, st.st_size)
+    with _curves_cache_lock:
+        entry = curves_cache.get(run_id)
+        if entry is not None and entry["key"] == cache_key:
+            return entry["curves"]
+    _, loaded = load_run_metrics(run_id)
+    with _curves_cache_lock:
+        curves_cache[run_id] = {"key": cache_key, "curves": loaded}
+    return loaded
 
 
 def restore_persisted_history():
