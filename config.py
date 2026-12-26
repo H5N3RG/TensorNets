@@ -646,6 +646,7 @@ def defaults():
     local = lan_ip()
     return {
         'schema_version': SCHEMA_VERSION,
+        'setup_completed': False,
         'roles': {
             'coordinator': True,
             'worker': True,
@@ -756,6 +757,10 @@ def load():
     cfg['firewall'] = validate_firewall(cfg.get('firewall', {}))
     cfg['providers'] = validate_providers(_migrate_legacy_providers(cfg.get('providers', [])))
     cfg['agent'] = validate_agent(cfg.get('agent', {}))
+    if 'setup_completed' in raw:
+        cfg['setup_completed'] = bool(raw['setup_completed'])
+    else:
+        cfg['setup_completed'] = bool(raw.get('workers') or raw.get('providers'))
     return cfg
 
 
@@ -776,6 +781,7 @@ def save(cfg):
     out['firewall'] = validate_firewall(out.get('firewall', {}))
     out['providers'] = validate_providers(out.get('providers', []))
     out['agent'] = validate_agent(out.get('agent', {}))
+    out['setup_completed'] = bool(cfg.get('setup_completed', out.get('setup_completed', False)))
     write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
 
 
@@ -1230,6 +1236,11 @@ def schema_fields():
         _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
         _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
         _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
+        _field('setup_completed', 'boolean', 'Setup completed', 'Whether the first-run setup wizard has been completed.', 'advanced', False, 'instance'),
+        _field('instance.name', 'string', 'Instance name', 'Human-readable name of this TensorNets instance.', 'beginner', '', 'instance', max_length=64),
+        _field('roles.coordinator', 'boolean', 'Coordinator role', 'Run the Coordinator / Master control plane on this instance.', 'beginner', True, 'roles'),
+        _field('roles.worker', 'boolean', 'Worker role', 'Run a local worker process on this instance.', 'beginner', True, 'roles'),
+        _field('roles.worker_target', 'choice', 'Worker target', 'Connect the local worker to the local coordinator or a remote coordinator.', 'advanced', 'local', 'roles', choices=['local', 'remote']),
         _field('roles.broker', 'boolean', 'Broker role', 'Enable the Federation Broker control plane on this instance.', 'advanced', False, 'broker'),
         _field('broker.enabled', 'boolean', 'Connect to broker', 'Register this coordinator with the active broker for federation.', 'advanced', False, 'broker'),
         _field('broker.urls', 'string_list', 'Broker servers', 'Broker URLs for optional federation (formerly master servers). CLI accepts comma-separated URLs or a JSON list.', 'advanced', [], 'broker', max_items=32),
@@ -1498,9 +1509,19 @@ def set_value(cfg, key, text):
             raise ValueError(f"Unknown hardware key: {key}.")
         new['hardware'] = validate_hardware({field: value}, base=cfg.get('hardware'))
     elif section == 'roles':
-        if key != 'roles.broker':
+        field = key.split('.', 1)[1] if '.' in key else ''
+        if field in ('coordinator', 'worker', 'broker'):
+            new['roles'][field] = bool(value)
+        elif field == 'worker_target':
+            if value not in ('local', 'remote'):
+                raise ValueError('roles.worker_target must be local or remote.')
+            new['roles']['worker_target'] = value
+        else:
             raise ValueError(f"Unknown roles key: {key}.")
-        new['roles']['broker'] = bool(value)
+    elif section == 'instance':
+        new['instance'] = validate_instance(new.get('instance'), base=cfg.get('instance'))
+    elif key == 'setup_completed':
+        new['setup_completed'] = bool(value)
     elif section == 'broker':
         new['broker'] = validate_broker(new['broker'])
     return new

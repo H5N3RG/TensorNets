@@ -475,11 +475,586 @@ def cmd_firewall_set(args):
     return 0
 
 
+
+# ── Phase 9: OpenClaw-style tns lifecycle, doctor, wizard & management ──────
+
+SERVICE_PID_FILE = config.STATE / "service.pid"
+SERVICE_LOG_FILE = config.STATE / "service.log"
+
+
+def _pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _read_service_pid():
+    if not SERVICE_PID_FILE.is_file():
+        return None
+    try:
+        data = json.loads(SERVICE_PID_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and _pid_alive(int(data.get("pid", 0))):
+            return data
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _systemd_user_available() -> bool:
+    import shutil
+    import subprocess
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, timeout=3, check=False)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _systemd_unit_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd" / "user" / "tensornets.service"
+
+
+def _systemd_is_active() -> bool:
+    import subprocess
+    if not _systemd_user_available():
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", "tensornets.service"], capture_output=True, text=True, timeout=3, check=False)
+        return r.returncode == 0 and r.stdout.strip() == "active"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def cmd_get(args):
+    cfg = config.load()
+    key = config.canonical_key(args.key)
+    val = config._get_path(cfg, key)
+    if val is None and key not in {f["key"] for f in config.schema_fields()}:
+        raise ValueError(f"Unknown configuration key: {args.key}")
+    if getattr(args, "json", False):
+        print(json.dumps({key: val}, indent=2, ensure_ascii=False))
+    else:
+        print(_fmt(val))
+    return 0
+
+
+def cmd_hardware(args):
+    import hardware
+    report = hardware.audit_hardware(prefix=getattr(args, "prefix", None) or str(config.ROOT))
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+    print(hardware.format_audit_table(report))
+    return 0
+
+
+def cmd_doctor(args):
+    import importlib.util
+    import socket
+    import hardware
+
+    hw = hardware.audit_hardware(prefix=str(config.ROOT))
+    checks = []
+
+    def add_check(name, status, detail):
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    # 1. Python version
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    add_check("python", "ok" if sys.version_info >= (3, 10) else "fail", f"Python {py_ver} ({sys.executable})")
+
+    # 2. Virtual environment
+    in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+    add_check("venv", "ok" if in_venv else "warn", f"Active venv: {sys.prefix}" if in_venv else "Running outside a virtualenv")
+
+    # 3. PyTorch & backend
+    if importlib.util.find_spec("torch") is not None:
+        try:
+            import torch
+            cuda_ok = bool(torch.cuda.is_available())
+            mps_ok = bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
+            b_txt = "cuda" if cuda_ok else ("mps" if mps_ok else "cpu")
+            add_check("torch", "ok", f"PyTorch {torch.__version__} (active backend: {b_txt})")
+        except Exception as e:
+            add_check("torch", "fail", f"PyTorch import failed: {e}")
+    else:
+        add_check("torch", "warn", "PyTorch not installed in this Python environment")
+
+    # 4. Core dependencies
+    missing_deps = [m for m in ("flask", "waitress", "safetensors", "numpy") if importlib.util.find_spec(m) is None]
+    if not missing_deps:
+        add_check("dependencies", "ok", "flask, waitress, safetensors, numpy available")
+    else:
+        add_check("dependencies", "warn", f"Missing packages: {', '.join(missing_deps)}")
+
+    # 5. Disk space
+    free_gib = float(hw.get("disk", {}).get("free_gib") or 0.0)
+    add_check("disk", "ok" if free_gib >= 2.0 else "warn", f"{free_gib:.1f} GB free at {hw['disk'].get('checked_path')}")
+
+    # 6. Config validity
+    cfg = None
+    try:
+        cfg = config.load()
+        add_check(
+            "config",
+            "ok",
+            f"Valid schema v{cfg.get('schema_version')} (preset={cfg['training']['preset']}, setup_completed={cfg.get('setup_completed')})",
+        )
+    except Exception as e:
+        add_check("config", "fail", f"Invalid config.json: {e}")
+
+    # 7. State & secret file permissions
+    if config.STATE.exists():
+        st_mode = config.STATE.stat().st_mode & 0o777
+        add_check("state_dir_perms", "ok" if st_mode == 0o700 else "warn", f"{config.STATE} mode {oct(st_mode)} (recommended 0o700)")
+        for sec in (config.TOKEN_FILE, config.BROKER_TOKEN_FILE, config.AGENT_AUTH_FILE, config.PEERS_FILE):
+            if sec.exists():
+                m = sec.stat().st_mode & 0o777
+                add_check(f"perms:{sec.name}", "ok" if (m & 0o077) == 0 else "warn", f"{sec.name} mode {oct(m)} (recommended 0o600)")
+    else:
+        add_check("state_dir_perms", "warn", f"{config.STATE} not initialized yet (run 'tns init')")
+
+    # 8. Port & service check
+    if cfg is not None:
+        port = int(cfg["network"]["port"])
+        host = cfg["network"]["bind_host"]
+        pid_info = _read_service_pid()
+        sysd_active = _systemd_is_active()
+        if sysd_active or pid_info:
+            add_check("service", "ok", f"Running ({'systemd' if sysd_active else 'pid ' + str(pid_info['pid'])}) on port {port}")
+        else:
+            in_use = False
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.5)
+                    in_use = s.connect_ex(("127.0.0.1", port)) == 0
+            except OSError:
+                pass
+            add_check("port", "warn" if in_use else "ok", f"Port {port} ({host}) is {'in use' if in_use else 'available'}")
+
+    overall = "fail" if any(c["status"] == "fail" for c in checks) else ("warn" if any(c["status"] == "warn" for c in checks) else "ok")
+    payload = {"status": overall, "checks": checks, "hardware": hw}
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0 if overall != "fail" else 1
+
+    print(hardware.format_audit_table(hw))
+    print("")
+    print("Health & Environment Checks")
+    print("=" * 60)
+    icons = {"ok": "[OK]  ", "warn": "[WARN]", "fail": "[FAIL]"}
+    for c in checks:
+        print(f"  {icons[c['status']]} {c['name']:<18} {c['detail']}")
+    print("=" * 60)
+    print(f"Overall status: {overall.upper()}")
+    return 0 if overall != "fail" else 1
+
+
+def cmd_init(args):
+    import hardware
+
+    hw = hardware.audit_hardware(prefix=str(config.ROOT))
+    rec = hw["recommendation"]
+    cfg = config.load()
+    interactive = (not getattr(args, "non_interactive", False)) and (not getattr(args, "yes", False)) and sys.stdin.isatty()
+
+    def ask(prompt_txt, default_val):
+        if not interactive:
+            return default_val
+        raw = input(f"{prompt_txt} [{default_val}]: ").strip()
+        return raw if raw else default_val
+
+    if interactive and not getattr(args, "json", False):
+        print(hardware.format_audit_table(hw))
+        print("")
+        print("TensorNets First-Run Setup Wizard")
+        print("=" * 60)
+
+    default_name = getattr(args, "name", None) or cfg.get("instance", {}).get("name") or config.default_instance()["name"]
+    inst_name = ask("1/5 Instance name", default_name)
+
+    default_role = getattr(args, "role", None) or rec.get("role", "coordinator")
+    role = ask("2/5 Instance role (coordinator / worker / broker)", default_role).lower()
+    if role not in ("coordinator", "worker", "broker"):
+        raise ValueError("role must be one of: coordinator, worker, broker")
+
+    avail_presets = list(config.PRESETS.keys())
+    default_preset = getattr(args, "preset", None) or rec.get("preset", "laptop-cpu")
+    preset = ask(f"3/5 Training preset ({', '.join(avail_presets)})", default_preset)
+
+    default_fw = getattr(args, "firewall", None) or cfg.get("firewall", {}).get("mode", "manual")
+    fw_mode = ask(f"4/5 Firewall mode ({', '.join(config.FIREWALL_MODES)})", default_fw)
+    if fw_mode not in config.FIREWALL_MODES:
+        raise ValueError(f"firewall mode must be one of: {', '.join(config.FIREWALL_MODES)}")
+
+    default_max_peers = getattr(args, "max_peers", None)
+    if default_max_peers is None:
+        default_max_peers = cfg.get("firewall", {}).get("max_peers", 32)
+    max_peers = int(ask("5/5 Max approved peers", str(default_max_peers)))
+
+    cfg["instance"] = config.validate_instance({"name": inst_name}, base=cfg.get("instance"))
+    if role == "coordinator":
+        cfg["roles"] = {"coordinator": True, "worker": True, "broker": False, "worker_target": "local"}
+    elif role == "worker":
+        cfg["roles"] = {"coordinator": False, "worker": True, "broker": False, "worker_target": "remote"}
+    elif role == "broker":
+        cfg["roles"] = {"coordinator": False, "worker": False, "broker": True, "worker_target": "local"}
+
+    cfg = config.apply_preset(cfg, preset)
+    device_pref = getattr(args, "device", None) or rec.get("device_pref", "auto")
+    cfg["hardware"] = config.validate_hardware({"device": device_pref}, base=cfg.get("hardware"))
+    cfg["firewall"] = config.validate_firewall({"mode": fw_mode, "max_peers": max_peers}, base=cfg.get("firewall"))
+
+    if getattr(args, "host", None):
+        cfg["network"]["bind_host"] = args.host
+        cfg["network"]["advertise_host"] = args.host
+    if getattr(args, "port", None):
+        cfg["network"]["port"] = int(args.port)
+
+    cfg["setup_completed"] = True
+    config.save(cfg)
+    tok = config.token()
+
+    summary = {
+        "setup_completed": True,
+        "instance": cfg["instance"],
+        "role": role,
+        "roles": cfg["roles"],
+        "preset": cfg["training"]["preset"],
+        "hardware": cfg["hardware"],
+        "firewall": {"mode": cfg["firewall"]["mode"], "max_peers": cfg["firewall"]["max_peers"]},
+        "panel_url": config.panel_url(cfg),
+        "config_path": str(config.CONFIG),
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
+    print("")
+    print("TensorNets setup complete!")
+    print(f"  Instance : {cfg['instance']['name']} ({cfg['instance']['id']})")
+    print(f"  Role     : {role}")
+    print(f"  Preset   : {cfg['training']['preset']} ({config.arch_summary(cfg['training'])})")
+    print(f"  Firewall : mode={cfg['firewall']['mode']}, max_peers={cfg['firewall']['max_peers']}")
+    print(f"  Panel    : {config.panel_url(cfg)}")
+    print(f"  Token    : {tok}")
+    print("  Next     : run 'tns start' to launch the server.")
+    return 0
+
+
+def cmd_start(args):
+    import subprocess
+    cfg = config.load()
+    role = getattr(args, "role", None)
+    if not role:
+        if cfg["roles"].get("broker") and not cfg["roles"].get("coordinator"):
+            role = "broker"
+        elif cfg["roles"].get("worker") and not cfg["roles"].get("coordinator"):
+            role = "worker"
+        else:
+            role = "coordinator"
+
+    port = getattr(args, "port", None)
+    host = getattr(args, "host", None)
+    if port is not None or host is not None:
+        if host:
+            cfg["network"]["bind_host"] = host
+            cfg["network"]["advertise_host"] = host
+        if port is not None:
+            cfg["network"]["port"] = int(port)
+        config.save(cfg)
+
+    foreground = bool(getattr(args, "foreground", False))
+    if not foreground and role == "coordinator" and _systemd_unit_path().is_file() and _systemd_user_available():
+        r = subprocess.run(["systemctl", "--user", "start", "tensornets.service"], capture_output=True, text=True, check=False)
+        if r.returncode == 0:
+            print(f"Started tensornets.service via systemd ({config.panel_url(cfg)}).")
+            return 0
+
+    if role == "broker":
+        script = str(config.ROOT / "broker.py")
+        cmd = [sys.executable, "-u", script]
+        if port is not None:
+            cmd += ["--port", str(port)]
+    elif role == "worker":
+        script = str(config.ROOT / "node.py")
+        bind = f"{host or cfg['network']['bind_host']}:{port or cfg['network']['port']}"
+        cmd = [sys.executable, "-u", script, "--listen", bind]
+    else:
+        script = str(config.ROOT / "server.py")
+        cmd = [sys.executable, "-u", script]
+
+    if foreground:
+        os.execv(sys.executable, cmd)
+
+    existing = _read_service_pid()
+    if existing:
+        print(f"TensorNets is already running (pid {existing['pid']}, role={existing.get('role')}).")
+        return 0
+
+    config.ensure_state()
+    log_fh = open(SERVICE_LOG_FILE, "a", encoding="utf-8")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(config.ROOT),
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    meta = {
+        "pid": proc.pid,
+        "role": role,
+        "host": cfg["network"]["bind_host"],
+        "port": cfg["network"]["port"],
+        "started_at": time.time(),
+        "log_file": str(SERVICE_LOG_FILE),
+    }
+    SERVICE_PID_FILE.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    print(f"Started TensorNets ({role}) in background (pid {proc.pid}).")
+    print(f"  Panel : {config.panel_url(cfg)}")
+    print(f"  Logs  : {SERVICE_LOG_FILE}")
+    return 0
+
+
+def cmd_stop(args):
+    import signal
+    import subprocess
+
+    stopped = False
+    if _systemd_is_active():
+        r = subprocess.run(["systemctl", "--user", "stop", "tensornets.service"], capture_output=True, text=True, check=False)
+        if r.returncode == 0:
+            print("Stopped tensornets.service via systemd.")
+            stopped = True
+
+    meta = _read_service_pid()
+    if meta:
+        pid = int(meta["pid"])
+        try:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(50):
+                if not _pid_alive(pid):
+                    break
+                time.sleep(0.1)
+            if _pid_alive(pid):
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            SERVICE_PID_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+        print(f"Stopped TensorNets process (pid {pid}).")
+        stopped = True
+
+    if not stopped:
+        print("TensorNets is not running.")
+    return 0
+
+
+def cmd_restart(args):
+    cmd_stop(args)
+    return cmd_start(args)
+
+
+def cmd_status(args):
+    import hardware
+    cfg = config.load()
+    sysd_active = _systemd_is_active()
+    meta = _read_service_pid()
+    running = sysd_active or (meta is not None)
+    url = config.panel_url(cfg)
+
+    live_state = None
+    try:
+        tok = config.token()
+        live_state = _cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}", tok, "GET", "/api/state")
+        running = True
+    except Exception:
+        pass
+
+    hw = hardware.audit_hardware(prefix=str(config.ROOT))
+    payload = {
+        "running": running,
+        "manager": "systemd" if sysd_active else ("pidfile" if meta else ("external" if live_state else "stopped")),
+        "pid": meta["pid"] if meta else None,
+        "instance": cfg.get("instance"),
+        "roles": cfg.get("roles"),
+        "preset": cfg["training"]["preset"],
+        "panel_url": url,
+        "setup_completed": bool(cfg.get("setup_completed", False)),
+        "recommended_backend": hw["recommendation"]["backend"],
+        "live_workers": len(live_state.get("nodes", {})) if isinstance(live_state, dict) else None,
+        "live_corpus_ready": live_state.get("corpus_ready") if isinstance(live_state, dict) else None,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Status   : {'RUNNING' if running else 'STOPPED'} ({payload['manager']}{', pid ' + str(payload['pid']) if payload['pid'] else ''})")
+    print(f"Instance : {cfg['instance']['name']} ({cfg['instance']['id']})")
+    print(f"Panel    : {url}")
+    print(f"Preset   : {cfg['training']['preset']}  |  Backend rec: {payload['recommended_backend']}")
+    print(f"Setup    : {'completed' if payload['setup_completed'] else 'pending (run tns init)'}")
+    if live_state is not None:
+        print(f"Live API : reachable ({payload['live_workers']} worker(s), corpus_ready={payload['live_corpus_ready']})")
+    return 0
+
+
+def cmd_logs(args):
+    n = max(1, int(getattr(args, "lines", 50) or 50))
+    run_id = getattr(args, "run_id", None)
+    if getattr(args, "service", False):
+        if not SERVICE_LOG_FILE.is_file():
+            print("No service log file found yet.")
+            return 0
+        lines = SERVICE_LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+        if getattr(args, "json", False):
+            print(json.dumps({"log_file": str(SERVICE_LOG_FILE), "lines": lines}, indent=2))
+        else:
+            print("\n".join(lines))
+        return 0
+
+    if run_id:
+        log_path = config.ROOT / "run" / run_id / "logs.jsonl"
+        if not log_path.is_file():
+            raise ValueError(f"No persisted logs found for run_id={run_id!r}")
+        events = []
+        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]:
+            if line.strip():
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    pass
+        if getattr(args, "json", False):
+            print(json.dumps({"run_id": run_id, "events": events}, indent=2, ensure_ascii=False))
+        else:
+            for e in events:
+                print(f"[{e.get('ts', '')}] {e.get('level', 'INFO'):<5} {e.get('source', ''):<12} {e.get('message', '')}")
+        return 0
+
+    # Try live API first, then fallback to service log
+    cfg = config.load()
+    try:
+        tok = config.token()
+        res = _cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}", tok, "GET", "/api/logs")
+        events = (res.get("events") or [])[-n:]
+        if getattr(args, "json", False):
+            print(json.dumps({"events": events}, indent=2, ensure_ascii=False))
+        else:
+            for e in events:
+                print(f"[{e.get('ts', '')}] {e.get('level', 'INFO'):<5} {e.get('source', ''):<12} {e.get('message', '')}")
+        return 0
+    except Exception:
+        if SERVICE_LOG_FILE.is_file():
+            lines = SERVICE_LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+            print("\n".join(lines))
+            return 0
+        print("No live server or service log found. Start TensorNets with 'tns start' or pass --run-id.")
+        return 0
+
+
+def cmd_train(args):
+    cfg = config.load()
+    tok = config.token()
+    base_url = getattr(args, "url", None) or f"http://127.0.0.1:{cfg['network']['port']}"
+    act = args.action
+    if act == "status":
+        st = _cli_coord_request(base_url, tok, "GET", "/api/state")
+        if getattr(args, "json", False):
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+        else:
+            print(f"Run ID       : {st.get('run_id') or '-'}")
+            print(f"Corpus ready : {st.get('corpus_ready')}")
+            print(f"Workers      : {len(st.get('nodes', {}))}")
+            print(f"Artifacts    : {', '.join(st.get('files', {}).keys()) or 'none'}")
+        return 0
+    if act == "preflight":
+        st = _cli_coord_request(base_url, tok, "GET", "/api/state")
+        issues = []
+        if not st.get("corpus_ready"):
+            issues.append("No training corpus loaded.")
+        nodes = st.get("nodes", {})
+        enabled = [n for n, v in nodes.items() if v.get("enabled")]
+        if not enabled:
+            issues.append("No workers are enabled.")
+        out = {"ready": len(issues) == 0, "issues": issues, "enabled_workers": enabled, "corpus_ready": bool(st.get("corpus_ready"))}
+        if getattr(args, "json", False):
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+        else:
+            print("Preflight:", "READY" if out["ready"] else "BLOCKED")
+            for i in issues:
+                print(f"  - {i}")
+        return 0 if out["ready"] else 1
+    if act == "start":
+        payload = {"type": args.job_type}
+        if getattr(args, "node", None):
+            payload["node"] = args.node
+        if getattr(args, "steps", None):
+            payload["steps"] = args.steps
+        res = _cli_coord_request(base_url, tok, "POST", "/api/start", payload)
+        print(json.dumps(res, indent=2, ensure_ascii=False) if getattr(args, "json", False) else f"Started {args.job_type}: {res}")
+        return 0
+    return 1
+
+
+def cmd_update(args):
+    import subprocess
+    if (config.ROOT / ".git").exists():
+        r = subprocess.run(["git", "pull", "--ff-only"], cwd=str(config.ROOT), capture_output=True, text=True, check=False)
+        print(r.stdout.strip() or r.stderr.strip())
+        return r.returncode
+    print(f"TensorNets is installed at {config.ROOT} (not a git checkout). Re-run setup.sh from a newer release to update.")
+    return 0
+
+
+def cmd_uninstall(args):
+    import shutil
+    import subprocess
+
+    bin_dir = Path(getattr(args, "bin_dir", None) or os.environ.get("XDG_BIN_HOME", str(Path.home() / ".local" / "bin")))
+    shim = bin_dir / "tns"
+    unit = _systemd_unit_path()
+
+    if shim.exists() or shim.is_symlink():
+        shim.unlink()
+        print(f"Removed CLI shim: {shim}")
+    if unit.exists():
+        if _systemd_user_available():
+            subprocess.run(["systemctl", "--user", "disable", "--now", "tensornets.service"], capture_output=True, check=False)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+        unit.unlink()
+        print(f"Removed user systemd unit: {unit}")
+    if getattr(args, "purge", False):
+        prefix = getattr(args, "prefix", None)
+        if prefix and Path(prefix).exists():
+            shutil.rmtree(prefix)
+            print(f"Removed install prefix: {prefix}")
+        if config.STATE.exists() and getattr(args, "yes", False):
+            shutil.rmtree(config.STATE)
+            print(f"Removed state dir: {config.STATE}")
+    print("Uninstall complete.")
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="cli.py", description="Inspect and change TensorNets configuration.")
     sub = ap.add_subparsers(dest="command", required=True)
     cfg = sub.add_parser("config", help="Show or change .tensornets/config.json")
-    csub = cfg.add_subparsers(dest="action", required=True)
+    cfg.set_defaults(func=cmd_show, json=False)
+    csub = cfg.add_subparsers(dest="action", required=False)
+
+    gt = csub.add_parser("get", help="Get one dotted key, e.g. training.preset")
+    gt.add_argument("key", help="Dotted configuration key")
+    gt.add_argument("--json", action="store_true", help="Print as JSON")
+    gt.set_defaults(func=cmd_get)
+
+    prs = csub.add_parser("presets", help="List available training presets")
+    prs.set_defaults(func=cmd_preset, name=None, list=True)
 
     show = csub.add_parser("show", help="Show the current configuration")
     show.add_argument("--json", action="store_true", help="Print the full config.json document")
@@ -595,6 +1170,85 @@ def build_parser():
     fw_set.add_argument("--deny-remove", action="append", default=None, help="Remove entry from denylist")
     fw_set.add_argument("--json", action="store_true", help="Print saved firewall config as JSON")
     fw_set.set_defaults(func=cmd_firewall_set)
+
+    # Phase 9: tns lifecycle, hardware, doctor, wizard & management
+    for wiz_name in ("init", "wizard"):
+        wz = sub.add_parser(wiz_name, help="Run the interactive First-Run Setup Wizard")
+        wz.add_argument("--non-interactive", action="store_true", help="Run without interactive prompts")
+        wz.add_argument("-y", "--yes", action="store_true", help="Accept recommended defaults")
+        wz.add_argument("--role", choices=("coordinator", "worker", "broker"), default=None, help="Instance role")
+        wz.add_argument("--name", default=None, help="Instance name")
+        wz.add_argument("--preset", default=None, help="Training preset name")
+        wz.add_argument("--firewall", choices=list(config.FIREWALL_MODES), default=None, help="Firewall mode")
+        wz.add_argument("--max-peers", type=int, default=None, help="Maximum approved peers")
+        wz.add_argument("--host", default=None, help="Bind host IPv4")
+        wz.add_argument("--port", type=int, default=None, help="Bind port")
+        wz.add_argument("--device", default=None, help="Preferred compute device (auto/cpu/cuda/xpu/mps)")
+        wz.add_argument("--json", action="store_true", help="Print saved summary as JSON")
+        wz.set_defaults(func=cmd_init)
+
+    hw_p = sub.add_parser("hardware", help="Run the meticulous hardware & PyTorch backend audit")
+    hw_p.add_argument("--prefix", default=None, help="Path for free disk space check")
+    hw_p.add_argument("--json", action="store_true", help="Print audit report as JSON")
+    hw_p.set_defaults(func=cmd_hardware)
+
+    doc_p = sub.add_parser("doctor", help="Run full hardware, environment, config, and permissions health audit")
+    doc_p.add_argument("--json", action="store_true", help="Print doctor report as JSON")
+    doc_p.set_defaults(func=cmd_doctor)
+
+    st_p = sub.add_parser("start", help="Start TensorNets (systemd user service, daemon, or foreground)")
+    st_p.add_argument("--role", choices=("coordinator", "worker", "broker"), default=None, help="Role to start")
+    st_p.add_argument("--host", default=None, help="Override bind host")
+    st_p.add_argument("--port", type=int, default=None, help="Override bind port")
+    st_p.add_argument("--daemon", action="store_true", help="Run in background (default)")
+    st_p.add_argument("--foreground", action="store_true", help="Run in foreground")
+    st_p.set_defaults(func=cmd_start)
+
+    stp = sub.add_parser("stop", help="Stop the running managed TensorNets service")
+    stp.set_defaults(func=cmd_stop)
+
+    rst = sub.add_parser("restart", help="Restart the managed TensorNets service")
+    rst.add_argument("--role", choices=("coordinator", "worker", "broker"), default=None, help="Role to start")
+    rst.add_argument("--host", default=None, help="Override bind host")
+    rst.add_argument("--port", type=int, default=None, help="Override bind port")
+    rst.add_argument("--foreground", action="store_true", help="Run in foreground")
+    rst.set_defaults(func=cmd_restart)
+
+    sta = sub.add_parser("status", help="Show service running state, PID, role, URL, and live API status")
+    sta.add_argument("--json", action="store_true", help="Print status as JSON")
+    sta.set_defaults(func=cmd_status)
+
+    lgs = sub.add_parser("logs", help="Show recent run or service logs")
+    lgs.add_argument("-n", "--lines", type=int, default=50, help="Number of lines/events to display")
+    lgs.add_argument("--run-id", default=None, help="Inspect persisted logs for a specific run_id")
+    lgs.add_argument("--service", action="store_true", help="Show managed background service stdout/stderr log")
+    lgs.add_argument("--json", action="store_true", help="Print logs as JSON")
+    lgs.set_defaults(func=cmd_logs)
+
+    trn = sub.add_parser("train", help="Inspect preflight, status, or start training jobs")
+    tsub = trn.add_subparsers(dest="action", required=True)
+    for t_act in ("status", "preflight"):
+        tp = tsub.add_parser(t_act, help=f"Show training {t_act}")
+        tp.add_argument("--url", default="", help="Coordinator URL")
+        tp.add_argument("--json", action="store_true", help="Print as JSON")
+        tp.set_defaults(func=cmd_train)
+    tstart = tsub.add_parser("start", help="Start a training or merge job")
+    tstart.add_argument("job_type", choices=("trunk", "expert", "baseline", "merge"), help="Job type")
+    tstart.add_argument("--node", default=None, help="Target worker name")
+    tstart.add_argument("--steps", type=int, default=None, help="Optional step override")
+    tstart.add_argument("--url", default="", help="Coordinator URL")
+    tstart.add_argument("--json", action="store_true", help="Print as JSON")
+    tstart.set_defaults(func=cmd_train)
+
+    upd = sub.add_parser("update", help="Pull updates (if git checkout) or show update instructions")
+    upd.set_defaults(func=cmd_update)
+
+    uni = sub.add_parser("uninstall", help="Remove ~/.local/bin/tns, user systemd unit, and optionally install/config dirs")
+    uni.add_argument("--purge", action="store_true", help="Also delete install prefix and state directory")
+    uni.add_argument("--prefix", default=None, help="Install prefix to remove with --purge")
+    uni.add_argument("--bin-dir", default=None, help="CLI shim directory")
+    uni.add_argument("-y", "--yes", action="store_true", help="Confirm destructive purge without prompt")
+    uni.set_defaults(func=cmd_uninstall)
 
     return ap
 

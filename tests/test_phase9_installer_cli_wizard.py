@@ -1,0 +1,408 @@
+"""Phase 9 tests: stdlib hardware audit, rootless setup.sh installer, tns CLI, and First-Run Wizard + UI parity."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = sys.executable
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import config
+import hardware
+
+
+def _base_probes(
+    *,
+    system="Linux",
+    arch="x86_64",
+    cores=8,
+    ram_gib=16.0,
+    disk_free_gib=50.0,
+    nvidia=None,
+    amd=None,
+    intel_vulkan=None,
+    apple_mps=None,
+):
+    return {
+        "os": {"system": system, "distro": "Test Linux", "arch": arch, "python_version": "3.12.0"},
+        "cpu": {"model": "Test CPU", "logical_cores": cores, "physical_cores": max(1, cores // 2), "avx2": True, "avx512": False, "neon": arch == "arm64"},
+        "ram": {"total_mib": int(ram_gib * 1024), "available_mib": int(ram_gib * 768), "total_gib": ram_gib, "available_gib": ram_gib * 0.75},
+        "disk": {"path": "/tmp/tn", "checked_path": "/tmp", "total_gib": 200.0, "free_gib": disk_free_gib},
+        "nvidia": nvidia or {"present": False, "driver_usable": False, "cuda_version": None, "gpus": []},
+        "amd": amd or {"present": False, "kfd_exists": False, "kfd_accessible": False, "rocm_installed": False, "rocm_version": None, "gpus": []},
+        "intel_vulkan": intel_vulkan or {"vulkan_available": False, "vulkan_devices": [], "intel_xpu_capable": False, "intel_gpus": []},
+        "apple_mps": apple_mps or {"available": False},
+    }
+
+
+class HardwareAuditDecisionMatrixTest(unittest.TestCase):
+    def test_rtx_2070_super_8gb_recommends_cuda(self):
+        probes = _base_probes(
+            disk_free_gib=40.0,
+            nvidia={
+                "present": True,
+                "driver_usable": True,
+                "cuda_version": "12.4",
+                "gpus": [{"name": "GeForce RTX 2070 SUPER", "vram_mib": 8192, "compute_cap": 7.5, "driver_version": "550.54"}],
+            },
+        )
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "cuda")
+        self.assertEqual(rec["preset"], "desktop-gpu")
+        self.assertEqual(rec["device_pref"], "cuda")
+        self.assertFalse(rec["warnings"])
+
+    def test_low_vram_2gb_nvidia_falls_back_to_cpu(self):
+        probes = _base_probes(
+            disk_free_gib=40.0,
+            nvidia={
+                "present": True,
+                "driver_usable": True,
+                "cuda_version": "12.2",
+                "gpus": [{"name": "GeForce MX250", "vram_mib": 2048, "compute_cap": 6.1, "driver_version": "535.10"}],
+            },
+        )
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "cpu")
+        self.assertTrue(any("VRAM" in r for r in rec["reasons"]), rec["reasons"])
+
+    def test_low_disk_nvidia_falls_back_to_cpu(self):
+        probes = _base_probes(
+            disk_free_gib=4.5,
+            nvidia={
+                "present": True,
+                "driver_usable": True,
+                "cuda_version": "12.4",
+                "gpus": [{"name": "GeForce RTX 3080", "vram_mib": 10240, "compute_cap": 8.6, "driver_version": "550.54"}],
+            },
+        )
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "cpu")
+        self.assertTrue(any("disk" in r.lower() for r in rec["reasons"]), rec["reasons"])
+
+    def test_amd_rocm_ready_recommends_rocm(self):
+        probes = _base_probes(
+            disk_free_gib=50.0,
+            amd={
+                "present": True,
+                "kfd_exists": True,
+                "kfd_accessible": True,
+                "rocm_installed": True,
+                "rocm_version": "6.3.0",
+                "gpus": [{"name": "Radeon RX 7900 XTX", "vram_mib": 24576, "arch": "gfx1100"}],
+            },
+        )
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "rocm")
+        self.assertEqual(rec["preset"], "modern-200m")
+
+    def test_amd_without_kfd_or_rocm_falls_back_to_cpu(self):
+        probes = _base_probes(
+            disk_free_gib=50.0,
+            amd={
+                "present": True,
+                "kfd_exists": False,
+                "kfd_accessible": False,
+                "rocm_installed": False,
+                "rocm_version": None,
+                "gpus": [{"name": "Radeon Vega 8", "vram_mib": 2048, "arch": None}],
+            },
+        )
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "cpu")
+        self.assertTrue(any("/dev/kfd" in r for r in rec["reasons"]), rec["reasons"])
+
+    def test_intel_laptop_8gb_ram_cpu_only(self):
+        probes = _base_probes(cores=4, ram_gib=8.0, disk_free_gib=25.0)
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "cpu")
+        self.assertEqual(rec["preset"], "laptop-cpu")
+        self.assertEqual(rec["role"], "coordinator")
+
+    def test_vulkan_igpu_notes_vulkan_with_cpu_wheel(self):
+        probes = _base_probes(
+            cores=8,
+            ram_gib=16.0,
+            disk_free_gib=40.0,
+            intel_vulkan={
+                "vulkan_available": True,
+                "vulkan_devices": ["Intel(R) Iris(R) Xe Graphics"],
+                "intel_xpu_capable": False,
+                "intel_gpus": ["Intel Iris Xe Graphics"],
+            },
+        )
+        rep = hardware.audit_hardware(probes=probes)
+        rec = rep["recommendation"]
+        self.assertEqual(rec["backend"], "cpu")
+        self.assertTrue(rec["vulkan_available"])
+        self.assertTrue(any("Vulkan" in r for r in rec["reasons"]), rec["reasons"])
+
+    def test_hardware_cli_stdlib_only(self):
+        r = subprocess.run([PY, "-S", str(ROOT / "hardware.py"), "--json"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertIn("recommendation", data)
+        self.assertIn(data["recommendation"]["backend"], ("cpu", "cuda", "rocm", "xpu", "mps"))
+
+
+class SetupShRootlessInstallerTest(unittest.TestCase):
+    def test_syntax_and_help(self):
+        for script in ("setup.sh", "tns"):
+            r = subprocess.run(["bash", "-n", script], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"{script}: {r.stderr}")
+        h = subprocess.run(["bash", "setup.sh", "--help"], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(h.returncode, 0)
+        for flag in ("--prefix", "--bin-dir", "--backend", "--torch-backend", "--dev", "--dry-run", "--uninstall", "--skip-wizard", "--no-systemd"):
+            self.assertIn(flag, h.stdout)
+
+    def test_dry_run_has_zero_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "app"
+            bin_dir = Path(tmp) / "bin"
+            cfg_dir = Path(tmp) / "cfg"
+            r = subprocess.run(
+                ["bash", "setup.sh", "--dry-run", "--prefix", str(prefix), "--bin-dir", str(bin_dir), "--config-dir", str(cfg_dir)],
+                cwd=ROOT,
+                env={**os.environ, "PYTHON": PY},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("DRY RUN", r.stdout)
+            self.assertIn("TensorNets Hardware Audit", r.stdout)
+            self.assertFalse(prefix.exists())
+            self.assertFalse(bin_dir.exists())
+            self.assertFalse(cfg_dir.exists())
+
+    def test_rootless_prefix_shim_install_and_uninstall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "install_prefix"
+            bin_dir = Path(tmp) / "local_bin"
+            cfg_dir = Path(tmp) / "config_dir"
+            env = {**os.environ, "PYTHON": PY, "XDG_CONFIG_HOME": str(Path(tmp) / "xdg")}
+            r = subprocess.run(
+                [
+                    "bash", "setup.sh",
+                    "--prefix", str(prefix),
+                    "--bin-dir", str(bin_dir),
+                    "--config-dir", str(cfg_dir),
+                    "--no-install",
+                    "--no-systemd",
+                    "--non-interactive",
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            shim = bin_dir / "tns"
+            self.assertTrue(shim.is_file())
+            self.assertTrue(os.access(shim, os.X_OK))
+            self.assertTrue((prefix / "cli.py").is_file())
+            self.assertTrue((prefix / "hardware.py").is_file())
+
+            # Run installed tns shim
+            hw_r = subprocess.run([str(shim), "hardware", "--json"], env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(hw_r.returncode, 0, hw_r.stderr)
+            hw_data = json.loads(hw_r.stdout)
+            self.assertIn("recommendation", hw_data)
+
+            # Uninstall cleanly
+            un_r = subprocess.run(
+                ["bash", "setup.sh", "--uninstall", "--prefix", str(prefix), "--bin-dir", str(bin_dir)],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(un_r.returncode, 0, un_r.stderr)
+            self.assertFalse(shim.exists())
+            self.assertFalse(prefix.exists())
+
+
+class TnsCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "tn_cli"
+        self.root.mkdir()
+        for name in ("cli.py", "config.py", "hardware.py", "tns"):
+            shutil.copy2(ROOT / name, self.root / name)
+        self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_tns(self, *args):
+        return subprocess.run([str(self.root / "tns"), *args], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_tns_help_hardware_doctor_init_config_status(self):
+        r = self.run_tns("--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for cmd in ("init", "wizard", "hardware", "doctor", "start", "stop", "restart", "status", "logs", "config", "radar", "firewall", "agent", "train", "update", "uninstall"):
+            self.assertIn(cmd, r.stdout)
+
+        hw = self.run_tns("hardware", "--json")
+        self.assertEqual(hw.returncode, 0, hw.stderr)
+        self.assertIn("recommendation", json.loads(hw.stdout))
+
+        init = self.run_tns(
+            "init",
+            "--non-interactive",
+            "--name", "cli-test-rig",
+            "--role", "coordinator",
+            "--preset", "laptop-cpu",
+            "--firewall", "auto_lan",
+            "--max-peers", "12",
+            "--json",
+        )
+        self.assertEqual(init.returncode, 0, init.stderr)
+        summary = json.loads(init.stdout)
+        self.assertTrue(summary["setup_completed"])
+        self.assertEqual(summary["instance"]["name"], "cli-test-rig")
+        self.assertEqual(summary["preset"], "laptop-cpu")
+        self.assertEqual(summary["firewall"]["mode"], "auto_lan")
+        self.assertEqual(summary["firewall"]["max_peers"], 12)
+
+        doc = self.run_tns("doctor", "--json")
+        self.assertEqual(doc.returncode, 0, doc.stderr)
+        doc_data = json.loads(doc.stdout)
+        self.assertIn(doc_data["status"], ("ok", "warn"))
+        self.assertTrue(any(c["name"] == "config" and c["status"] == "ok" for c in doc_data["checks"]))
+
+        get_p = self.run_tns("config", "get", "training.preset")
+        self.assertEqual(get_p.returncode, 0, get_p.stderr)
+        self.assertEqual(get_p.stdout.strip(), "laptop-cpu")
+
+        st = self.run_tns("status", "--json")
+        self.assertEqual(st.returncode, 0, st.stderr)
+        st_data = json.loads(st.stdout)
+        self.assertTrue(st_data["setup_completed"])
+        self.assertEqual(st_data["instance"]["name"], "cli-test-rig")
+
+
+class WizardApiAndUiParityTest(unittest.TestCase):
+    def test_wizard_and_hardware_audit_api(self):
+        import server
+        orig_state = (config.STATE, config.CONFIG, config.TOKEN_FILE)
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Path(tmp) / ".tensornets"
+            config.STATE = st
+            config.CONFIG = st / "config.json"
+            config.TOKEN_FILE = st / "token"
+            try:
+                tok = config.token()
+                server.TOKEN = tok
+                fresh = config.defaults()
+                config.save(fresh)
+                with server.lock:
+                    server.settings.clear()
+                    server.settings.update(config.load())
+
+                client = server.app.test_client()
+                hdr = {"X-Token": tok}
+
+                # Unauthenticated rejected
+                self.assertEqual(client.get("/api/hardware/audit").status_code, 403)
+                self.assertEqual(client.get("/api/wizard").status_code, 403)
+
+                # Hardware audit
+                r_hw = client.get("/api/hardware/audit", headers=hdr)
+                self.assertEqual(r_hw.status_code, 200)
+                hw = r_hw.get_json()
+                self.assertIn("recommendation", hw)
+
+                # Initial wizard state
+                r_w = client.get("/api/wizard", headers=hdr)
+                self.assertEqual(r_w.status_code, 200)
+                w = r_w.get_json()
+                self.assertFalse(w["setup_completed"])
+                self.assertIn("presets", w)
+                self.assertIn("hardware_audit", w)
+
+                # Complete wizard
+                r_done = client.post(
+                    "/api/wizard/complete",
+                    headers=hdr,
+                    json={
+                        "instance_name": "wizard-rig",
+                        "role": "coordinator",
+                        "preset": "laptop-cpu",
+                        "device": "cpu",
+                        "firewall": {"mode": "auto_lan", "max_peers": 16, "lan_discovery": True},
+                    },
+                )
+                self.assertEqual(r_done.status_code, 200, r_done.get_json())
+                done = r_done.get_json()
+                self.assertTrue(done["setup_completed"])
+                self.assertEqual(done["instance"]["name"], "wizard-rig")
+                self.assertEqual(done["preset"], "laptop-cpu")
+                self.assertEqual(done["firewall"]["mode"], "auto_lan")
+
+                # Persisted on disk
+                saved = config.load()
+                self.assertTrue(saved["setup_completed"])
+                self.assertEqual(saved["instance"]["name"], "wizard-rig")
+                self.assertEqual(saved["training"]["preset"], "laptop-cpu")
+            finally:
+                config.STATE, config.CONFIG, config.TOKEN_FILE = orig_state
+                with server.lock:
+                    server.settings.clear()
+                    server.settings.update(config.load())
+
+    def test_ui_wizard_parity_and_js_syntax(self):
+        html = (ROOT / "ui.html").read_text(encoding="utf-8")
+        for needle in (
+            'id="wizard-modal"',
+            'id="wiz-step-1"',
+            'id="wiz-step-2"',
+            'id="wiz-step-3"',
+            'id="wiz-step-4"',
+            'id="wiz-step-5"',
+            'id="open-wizard-btn"',
+            'id="hardware-audit-card"',
+            'id="instance-name"',
+            'id="instance-id-pill"',
+            "/api/hardware/audit",
+            "/api/wizard",
+            "/api/wizard/complete",
+        ):
+            self.assertIn(needle, html)
+        # Ensure Network & Federation remain unified in the sidebar
+        self.assertIn('data-page="network"', html)
+        self.assertNotIn('data-page="federation"', html)
+
+        # Verify JS syntax with node --check
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+        self.assertGreaterEqual(len(scripts), 1)
+        if shutil.which("node"):
+            for i, s in enumerate(scripts):
+                with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+                    f.write(s)
+                    path = f.name
+                try:
+                    r = subprocess.run(["node", "--check", path], capture_output=True, text=True, timeout=20)
+                    self.assertEqual(r.returncode, 0, f"ui.html script[{i}] syntax error: {r.stderr}")
+                finally:
+                    os.unlink(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

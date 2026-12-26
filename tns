@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="${TENSORNETS_HOME:-$SCRIPT_DIR}"
+if [[ -n "${TENSORNETS_PYTHON:-}" && -x "${TENSORNETS_PYTHON}" ]]; then
+  PY_BIN="${TENSORNETS_PYTHON}"
+elif [[ -x "$APP_DIR/.venv/bin/python" ]]; then
+  PY_BIN="$APP_DIR/.venv/bin/python"
+else
+  PY_BIN="$(command -v python3)"
+fi
+exec "$PY_BIN" "$APP_DIR/cli.py" "$@"

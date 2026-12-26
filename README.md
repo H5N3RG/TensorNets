@@ -14,47 +14,53 @@ Every machine runs the same installation. Roles are independent toggles under **
 - **Coordinator:** Owns a local/private network of Workers, manages training runs (`run/<run_id>/`), corpus, checkpoints, merging, inference, and the control panel. **Fully autonomous** — solo and LAN users never need a Broker.
 - **Broker:** Optional federation control plane. Autonomous Coordinators register aggregate capacity, request federated runs using declarative training specs, and match leases across networks. Bulk weights and corpora always transfer **directly** between Coordinators using lease-scoped tokens and sha256 verification — never through the Broker.
 
-## Setup
+## Rootless Setup & Hardware Audit
+
+TensorNets installs into user space without `sudo`:
 
 ```sh
-./setup.sh
-# Quick beginner run on CPU/laptop with the bundled starter corpus:
-./setup.sh --preset laptop-cpu --sample-corpus
-# Explicit PyTorch backend or persistent systemd user service:
-./setup.sh --torch-backend auto --systemd
+./setup.sh                        # Hardware audit -> isolated venv -> ~/.local/bin/tns -> wizard
+./setup.sh --dry-run              # Audit hardware & print exact install plan without modifying disk
+./setup.sh --dev --yes            # Link directly to this git checkout (developer mode)
+./setup.sh --backend cpu --yes    # Force lightweight CPU PyTorch (~250 MB)
+./setup.sh --uninstall            # Remove ~/.local/bin/tns and user systemd service
 ```
 
-`setup.sh` detects NVIDIA CUDA, AMD ROCm, Intel XPU, Apple Silicon (MPS), or CPU and installs a matching PyTorch wheel unless an existing `.venv` already contains PyTorch. Supported options:
+Before installing PyTorch, `setup.sh` runs the stdlib-only hardware audit (`hardware.py`) to inspect CPU/SIMD, RAM, free disk space, NVIDIA CUDA (VRAM & compute capability), AMD ROCm (`/dev/kfd`, runtime, VRAM), Intel XPU / Vulkan, and Apple Silicon MPS. Heavy CUDA/ROCm wheels are only recommended when VRAM and free disk space meet minimum thresholds; otherwise lightweight CPU PyTorch is selected automatically.
 
-- `--preset <name>` — apply a built-in (`default`, `laptop-cpu`, `desktop-gpu`, `datacenter-h200`) or custom preset.
-- `--torch-backend auto|cpu|cuda|rocm|xpu|mps` — override hardware backend detection.
-- `--sample-corpus` — load the bundled public-domain starter corpus (`samples/starter_corpus.txt`).
-- `--corpus /path/to/file.txt` — copy a custom UTF-8 corpus.
-- `--host <IPv4>`, `--port <port>`, `--init-only`, `--no-install`, `--systemd`.
+Key installer flags:
+- `--prefix DIR` — app & venv location (default: `${XDG_DATA_HOME:-~/.local/share}/tensornets`)
+- `--bin-dir DIR` — CLI shim directory (default: `${XDG_BIN_HOME:-~/.local/bin}`)
+- `--backend auto|cuda|rocm|vulkan|cpu|xpu|mps` (alias: `--torch-backend`)
+- `--dev`, `--yes`, `--non-interactive`, `--dry-run`, `--no-systemd`, `--skip-wizard`, `--uninstall`
 
-Systemd user service commands (no root required):
+Legacy local-checkout flags (`--init-only`, `--no-install`, `--systemd`, `--worker`, `--preset`, `--sample-corpus`, `--detect-torch-backend`) remain supported.
+
+## `tns` CLI & First-Run Wizard
+
+After installation (or directly via `./tns` in the repo), manage TensorNets with the `tns` CLI:
 
 ```sh
-systemctl --user status tensornets.service
-systemctl --user restart tensornets.service
-journalctl --user -u tensornets.service -f
-systemctl --user disable --now tensornets.service
+tns init                          # Interactive First-Run Setup Wizard (--non-interactive supported)
+tns doctor                        # Full hardware, venv, PyTorch, config & permissions health check
+tns hardware --json               # Stdlib hardware audit & backend/preset recommendation
+tns start                         # Start via user systemd or managed background daemon (--foreground)
+tns status                        # Service state, PID, panel URL & live API check
+tns logs -n 50                    # Recent run or service logs (--run-id <id>, --service)
+tns stop && tns restart           # Stop or restart the managed instance
+tns config show                   # Inspect .tensornets/config.json
+tns config get training.preset    # Read a single dotted key
+tns config set training.experts 128,256,512,1024
+tns config presets                # List built-in and custom presets
+tns radar status                  # Instance Radar & Firewall peers
+tns firewall show                 # Inspect Firewall admission policy
+tns agent status                  # Inspect Training Agent providers & tools
+tns train preflight               # Run training preflight check
+tns update                        # Pull updates (git checkout)
+tns uninstall [--purge]           # Remove CLI shim, systemd unit, and optionally data
 ```
 
-## Configuration & CLI
-
-`.tensornets/config.json` (schema v2) is the single source of truth shared by the GUI, HTTP API (`/api/schema`, `/api/training`, `/api/presets`), and `cli.py`:
-
-```sh
-python cli.py config show
-python cli.py config preset --list
-python cli.py config preset laptop-cpu
-python cli.py config set training.experts 128,256,512,1024
-python cli.py config set hardware.precision fp16
-python cli.py config set roles.broker true
-```
-
-Built-in presets cover `default` (classic d=256, 4 layers, 3 experts), `laptop-cpu`, `desktop-gpu`, and `datacenter-h200`. Custom presets can be placed in `.tensornets/presets/`.
+On first visit to the Web UI (when `setup_completed` is false), the **First-Run Setup Wizard** opens automatically to walk through Hardware Audit, Instance Name & Role, Training Preset, Network & Firewall, and optional Agent setup. It can be skipped or re-opened anytime from the sidebar or **Instance identity & roles**.
 
 ## Control panel & inference
 

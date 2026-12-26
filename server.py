@@ -1223,9 +1223,13 @@ class H:
                         ):
                             return s.send({"error": "Local worker still has a job"}, code=409)
                         updated_hw = config.validate_hardware({"device": device, **hw_extra}, base=settings["hardware"])
-                        config.save({**settings, "roles": updated_roles, "hardware": updated_hw})
+                        updated_instance = dict(settings.get("instance", {}))
+                        if isinstance(d.get("instance_name"), str) and d["instance_name"].strip():
+                            updated_instance = config.validate_instance({"name": d["instance_name"].strip()}, base=updated_instance)
+                        config.save({**settings, "roles": updated_roles, "hardware": updated_hw, "instance": updated_instance})
                         settings["roles"] = updated_roles
                         settings["hardware"] = updated_hw
+                        settings["instance"] = updated_instance
                         if old_roles != updated_roles or old_dev != device:
                             event("Instance", f"Roles: Coordinator={coordinator}, Worker={worker}, Target={target}, Device={device}")
                     if not worker or target != "remote":
@@ -1901,6 +1905,8 @@ def role_status():
         "worker_name": (paired or {}).get("name") or socket.gethostname(),
         "hardware": dict(settings["hardware"]),
         "capabilities": own_capabilities(),
+        "instance": dict(settings.get("instance", {})),
+        "setup_completed": bool(settings.get("setup_completed", False)),
     }
 
 
@@ -3387,6 +3393,146 @@ def api_run_logs(run_id):
         return H().send({"error": f"Unknown run: {run_id}"}, code=404)
     entries = read_run_logs(run_id)
     return H().send({"run_id": run_id, "events": entries, "entries": entries, "total": len(entries)})
+
+
+
+@app.route("/api/hardware/audit", methods=["GET"])
+def api_hardware_audit():
+    err = _require_api_token()
+    if err:
+        return err
+    import hardware
+    report = hardware.audit_hardware(prefix=str(config.ROOT))
+    return H().send(report)
+
+
+@app.route("/api/wizard", methods=["GET"])
+def api_wizard_state():
+    err = _require_api_token()
+    if err:
+        return err
+    import hardware
+    with lock:
+        cfg_snap = {
+            "setup_completed": bool(settings.get("setup_completed", False)),
+            "instance": dict(settings.get("instance", {})),
+            "roles": dict(settings.get("roles", {})),
+            "hardware": dict(settings.get("hardware", {})),
+            "preset": settings["training"].get("preset", "default"),
+            "firewall": dict(settings.get("firewall", {})),
+            "agent": {
+                "default_provider": settings.get("agent", {}).get("default_provider", ""),
+                "autonomy_mode": settings.get("agent", {}).get("autonomy_mode", "ask"),
+                "providers": [p.get("name") for p in settings.get("providers", [])],
+            },
+        }
+    return H().send({
+        **cfg_snap,
+        "presets": config.presets_info(),
+        "hardware_audit": hardware.audit_hardware(prefix=str(config.ROOT)),
+    })
+
+
+@app.route("/api/wizard/complete", methods=["POST"])
+def api_wizard_complete():
+    global active_run_id
+    err = _require_api_token()
+    if err:
+        return err
+    try:
+        raw = request.get_data() or b"{}"
+        d = json.loads(raw)
+        if not isinstance(d, dict):
+            raise ValueError("Wizard payload must be a JSON object")
+        with lock:
+            updated = copy.deepcopy(settings)
+            if not d.get("skip"):
+                # 1. Instance name
+                if isinstance(d.get("instance_name"), str) and d["instance_name"].strip():
+                    updated["instance"] = config.validate_instance(
+                        {"name": d["instance_name"].strip()},
+                        base=updated.get("instance"),
+                    )
+                # 2. Role
+                if isinstance(d.get("roles"), dict):
+                    r = d["roles"]
+                    updated["roles"] = {
+                        "coordinator": bool(r.get("coordinator", True)),
+                        "worker": bool(r.get("worker", True)),
+                        "broker": bool(r.get("broker", False)),
+                        "worker_target": r.get("worker_target", "local") if r.get("worker_target") in ("local", "remote") else "local",
+                    }
+                elif isinstance(d.get("role"), str) and d["role"].strip():
+                    role = d["role"].strip().lower()
+                    if role == "coordinator":
+                        updated["roles"] = {"coordinator": True, "worker": True, "broker": False, "worker_target": "local"}
+                    elif role == "worker":
+                        updated["roles"] = {"coordinator": False, "worker": True, "broker": False, "worker_target": "remote"}
+                    elif role == "broker":
+                        updated["roles"] = {"coordinator": False, "worker": False, "broker": True, "worker_target": "local"}
+                    else:
+                        raise ValueError("role must be one of: coordinator, worker, broker")
+                # 3. Preset
+                old_hash = config.arch_hash(settings["training"])
+                if isinstance(d.get("preset"), str) and d["preset"].strip():
+                    if active or jobs or merge_running:
+                        return H().send({"error": "Cannot change preset while training or merge is active"}, code=409)
+                    config.apply_preset(updated, d["preset"].strip())
+                # 4. Hardware
+                hw_patch = {}
+                for k in ("device", "precision", "merge_device"):
+                    if k in d and d[k] is not None:
+                        hw_patch[k] = d[k]
+                if hw_patch:
+                    updated["hardware"] = config.validate_hardware(hw_patch, base=updated.get("hardware"))
+                # 5. Firewall
+                if isinstance(d.get("firewall"), dict):
+                    updated["firewall"] = config.validate_firewall(d["firewall"], base=updated.get("firewall"))
+                # 6. Optional Agent provider
+                ag_in = d.get("agent")
+                if isinstance(ag_in, dict) and not ag_in.get("skip"):
+                    pname = str(ag_in.get("provider_name") or "").strip()
+                    pmodel = str(ag_in.get("model") or "").strip()
+                    ptype = str(ag_in.get("provider_type") or "openai_compatible").strip()
+                    if pname and pmodel:
+                        entry = {
+                            "name": pname,
+                            "type": ptype,
+                            "base_url": str(ag_in.get("base_url") or "").strip(),
+                            "model": pmodel,
+                            "api_key_env": str(ag_in.get("api_key_env") or "").strip(),
+                            "enabled": True,
+                        }
+                        if ag_in.get("auth_mode"):
+                            entry["auth_mode"] = str(ag_in["auth_mode"]).strip()
+                        updated = config.add_provider(updated, entry)
+                        updated["agent"]["default_provider"] = pname
+                    if ag_in.get("autonomy_mode") in config.AGENT_AUTONOMY_MODES:
+                        updated["agent"]["autonomy_mode"] = ag_in["autonomy_mode"]
+
+            updated["setup_completed"] = True
+            config.save(updated)
+            settings.clear()
+            settings.update(updated)
+            new_hash = config.arch_hash(settings["training"])
+            if not d.get("skip") and new_hash != old_hash:
+                active_run_id = None
+                curves.clear()
+                result.clear()
+                result["status"] = "Not merged yet."
+            event("Wizard", "First-run setup skipped" if d.get("skip") else f"First-run setup completed (instance={settings['instance']['name']}, preset={settings['training']['preset']})")
+            return H().send({
+                "ok": True,
+                "setup_completed": True,
+                "instance": dict(settings["instance"]),
+                "roles": dict(settings["roles"]),
+                "hardware": dict(settings["hardware"]),
+                "preset": settings["training"]["preset"],
+                "firewall": dict(settings["firewall"]),
+                "agent": dict(settings["agent"]),
+            })
+    except (ValueError, KeyError, TypeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
 
 
 @app.route("/", methods=["GET"])

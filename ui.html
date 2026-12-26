@@ -65,6 +65,25 @@
 .pill-ok{background:var(--accent-soft);color:var(--accent)}
 .pill-warn{background:#f1bf6933;color:var(--warn)}
 .pill-err{background:#ab343422;color:var(--error)}
+
+.wizard-backdrop{position:fixed;inset:0;background:rgba(9,16,13,.68);backdrop-filter:blur(4px);z-index:200;display:flex;align-items:center;justify-content:center;padding:18px}
+.wizard-backdrop[hidden]{display:none}
+.wizard-modal{background:var(--surface,#fff);color:var(--ink,#172f25);border:1px solid var(--line,#d8e4dc);border-radius:16px;width:min(760px,100%);max-height:90vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,.32);overflow:hidden}
+.wizard-head{padding:18px 22px 14px;border-bottom:1px solid var(--line,#d8e4dc);display:flex;justify-content:space-between;align-items:center;gap:12px}
+.wizard-head h2{margin:0;font-size:1.15rem}
+.wizard-steps{display:flex;gap:6px;padding:10px 22px;border-bottom:1px solid var(--line,#d8e4dc);flex-wrap:wrap;background:var(--bg,#f5f8f6)}
+.wizard-step-pill{font-size:.78rem;padding:4px 10px;border-radius:999px;border:1px solid var(--line,#d8e4dc);opacity:.65}
+.wizard-step-pill.active{opacity:1;font-weight:600;border-color:var(--accent,#1f7a53);background:#1f7a5318;color:var(--accent,#1f7a53)}
+.wizard-step-pill.done{opacity:.9;border-color:var(--accent,#1f7a53)}
+.wizard-body{padding:18px 22px;overflow-y:auto;flex:1}
+.wizard-foot{padding:14px 22px;border-top:1px solid var(--line,#d8e4dc);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bg,#f5f8f6)}
+.audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:10px 0}
+.audit-kv{border:1px solid var(--line,#d8e4dc);border-radius:10px;padding:10px 12px;background:var(--bg,#f5f8f6)}
+.audit-kv .k{font-size:.74rem;text-transform:uppercase;letter-spacing:.04em;opacity:.7;margin-bottom:4px}
+.audit-kv .v{font-weight:600;font-size:.92rem;word-break:break-word}
+.wiz-preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:10px}
+.wiz-preset-card{border:1px solid var(--line,#d8e4dc);border-radius:10px;padding:12px;cursor:pointer;text-align:left;background:var(--surface,#fff);color:inherit}
+.wiz-preset-card.selected{border-color:var(--accent,#1f7a53);box-shadow:0 0 0 2px #1f7a5330}
 </style></head>
 <body><div class="layout"><aside class="sidebar">
 <div class="brand"><div class="logo"><svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
@@ -95,7 +114,7 @@
   </g>
 </svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
 <nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
-<div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><button data-page="instance" class="subtle">Edit roles</button></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
+<div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><button data-page="instance" class="subtle">Edit roles</button></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="open-wizard-btn" class="subtle" style="width:100%;margin-top:10px">✦ Setup Wizard</button><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
 </aside><main><header><div><span class="eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><p class="muted" id="status">Connecting …</p></div><div class="header-tools"><span id="server-pill" class="pill">Coordinator</span><button id="agent-toggle" class="log-toggle" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div></header>
 <section class="page" id="page-overview">
 <div class="metrics"><div class="metric"><div class="eyebrow">Workers online</div><strong id="metric-online">–</strong><span class="small muted" id="metric-total">– registered</span></div><div class="metric"><div class="eyebrow">Selected</div><strong id="metric-selected">–</strong><span class="small muted">Enabled workers</span></div><div class="metric"><div class="eyebrow">Jobs</div><strong id="metric-jobs">–</strong><span class="small muted">Queued / active</span></div><div class="metric"><div class="eyebrow">Corpus</div><strong id="metric-corpus">–</strong><span class="small muted">Training data</span></div></div>
@@ -104,7 +123,8 @@
 <div class="card"><div class="cardhead"><h2>Worker overview</h2><button class="subtle" data-page="workers">All workers</button></div><div id="quick-workers" class="muted">No workers yet.</div></div>
 </section>
 <section class="page" id="page-instance" hidden>
-<div class="card"><h2>Instance roles</h2><p class="muted">Coordinator and worker roles can be enabled independently. The web server remains available; changes do not require a service restart.</p><form id="roles-form"><div class="grid"><label class="field"><span><input id="role-coordinator" type="checkbox"> Coordinator / Master server</span><span class="small">Manages workers, corpus and training jobs.</span></label><label class="field"><span><input id="role-worker" type="checkbox"> Worker</span><span class="small">Provides local computing resources.</span></label><label class="field"><span><input id="role-broker" type="checkbox"> Broker</span><span class="small">Optional federation control plane for connecting Coordinator networks.</span></label><label class="field">Worker target<select id="role-target"><option value="local">Local coordinator</option><option value="remote">Remote coordinator</option></select></label><label class="field">Compute device<select id="role-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field">Training precision<select id="role-precision"><option value="auto">Automatic (fp32)</option><option value="fp32">fp32</option><option value="bf16">bf16</option><option value="fp16">fp16</option></select><span class="small">auto keeps fp32; bf16/fp16 use mixed precision where supported.</span></label><label class="field">Merge / evaluation device<select id="role-merge-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select><span class="small">Falls back to CPU if the chosen accelerator is unavailable.</span></label></div><p id="coordinator-hardware" class="small muted"></p><p class="small muted">Role changes do not interrupt running jobs. The coordinator can be disabled once jobs finish; a remote worker completes its current job before switching.</p><button class="primary" type="submit">Apply roles</button> <span id="role-message" class="status-text"></span></form><p id="runtime-state" class="muted"></p></div>
+<div class="card"><div class="cardhead"><h2>Instance identity &amp; roles</h2><span id="instance-id-pill" class="pill">ID …</span></div><p class="muted">Coordinator and worker roles can be enabled independently. The web server remains available; changes do not require a service restart.</p><form id="roles-form"><div class="grid"><label class="field span2">Instance name<input id="instance-name" type="text" maxlength="64" placeholder="e.g. my-homelab-node"><span class="small">Visible on Radar, Federation, and cluster status.</span></label><label class="field"><span><input id="role-coordinator" type="checkbox"> Coordinator / Master server</span><span class="small">Manages workers, corpus and training jobs.</span></label><label class="field"><span><input id="role-worker" type="checkbox"> Worker</span><span class="small">Provides local computing resources.</span></label><label class="field"><span><input id="role-broker" type="checkbox"> Broker</span><span class="small">Optional federation control plane for connecting Coordinator networks.</span></label><label class="field">Worker target<select id="role-target"><option value="local">Local coordinator</option><option value="remote">Remote coordinator</option></select></label><label class="field">Compute device<select id="role-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field">Training precision<select id="role-precision"><option value="auto">Automatic (fp32)</option><option value="fp32">fp32</option><option value="bf16">bf16</option><option value="fp16">fp16</option></select><span class="small">auto keeps fp32; bf16/fp16 use mixed precision where supported.</span></label><label class="field">Merge / evaluation device<select id="role-merge-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select><span class="small">Falls back to CPU if the chosen accelerator is unavailable.</span></label></div><p id="coordinator-hardware" class="small muted"></p><p class="small muted">Role changes do not interrupt running jobs. The coordinator can be disabled once jobs finish; a remote worker completes its current job before switching.</p><button class="primary" type="submit">Apply roles</button> <span id="role-message" class="status-text"></span></form><p id="runtime-state" class="muted"></p></div>
+<div class="card" id="hardware-audit-card"><div class="cardhead"><h2>Hardware Audit &amp; Recommendations</h2><div class="controls"><button id="hw-audit-refresh" type="button" class="subtle">Refresh audit</button><button id="hw-open-wizard" type="button" class="primary">Run Setup Wizard</button></div></div><p class="muted">Live system probe and backend/preset recommendations (same engine as <code>setup.sh</code> and <code>tns doctor</code>).</p><div id="hw-audit-grid" class="audit-grid"><div class="muted small">Running hardware audit …</div></div><div id="hw-audit-reasons" class="small muted"></div></div>
 <div class="card" id="remote-coordinator-card"><h2>Remote coordinator</h2><p class="muted">Enter the coordinator address and its cluster token when joining for the first time. The worker registers automatically and retains the connection settings.</p><form id="remote-form"><div class="grid"><label class="field">Coordinator IP:port<input id="remote-address" placeholder="192.168.8.100:8700" required autocomplete="off"></label><label class="field">Cluster token (first join only)<input id="remote-token" type="password" placeholder="Coordinator token" autocomplete="off"></label></div><p><button class="primary" type="submit">Connect to coordinator</button></p></form><p id="remote-status" class="status-text"></p><p id="remote-message" role="status" class="status-text"></p><p id="own-address" class="muted"></p><p class="small muted">Prefer tokenless IP:port pairing? <button type="button" class="subtle" data-page="network" data-net-tab-jump="radar">Open Network · Radar &amp; Firewall</button></p></div>
 </section>
 <section class="page" id="page-workers" hidden><div class="card"><div class="cardhead"><h2>Registered workers</h2><span id="worker-count" class="pill">0 workers</span></div><p class="muted">The coordinator automatically appears as a local worker. Assign a slot and enable the worker before starting a training job.</p><label class="inline-field">Steps override<input id="steps-override-workers" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label><div id="nodes" class="worker-list"></div></div></section>
@@ -409,6 +429,95 @@
     </div>
   </div>
 </aside>
+
+<div id="wizard-modal" class="wizard-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="wizard-title">
+  <div class="wizard-modal">
+    <div class="wizard-head">
+      <div><span class="eyebrow">First-Run Setup</span><h2 id="wizard-title">Welcome to TensorNets</h2></div>
+      <button id="wiz-close-x" type="button" class="subtle" aria-label="Close wizard">✕</button>
+    </div>
+    <div class="wizard-steps" id="wiz-steps-bar">
+      <span class="wizard-step-pill active" data-wiz-pill="1">1. Hardware</span>
+      <span class="wizard-step-pill" data-wiz-pill="2">2. Instance &amp; Role</span>
+      <span class="wizard-step-pill" data-wiz-pill="3">3. Training Preset</span>
+      <span class="wizard-step-pill" data-wiz-pill="4">4. Network &amp; Firewall</span>
+      <span class="wizard-step-pill" data-wiz-pill="5">5. Agent (Optional)</span>
+    </div>
+    <div class="wizard-body">
+      <div id="wiz-step-1">
+        <p class="muted">We audited this machine so TensorNets can pick the best PyTorch backend and beginner training preset for your hardware.</p>
+        <div id="wiz-hw-grid" class="audit-grid"><div class="muted small">Probing hardware …</div></div>
+        <div id="wiz-hw-reasons" class="small muted"></div>
+      </div>
+      <div id="wiz-step-2" hidden>
+        <p class="muted">Give this instance a friendly name and choose its primary role.</p>
+        <div class="grid">
+          <label class="field span2">Instance name<input id="wiz-instance-name" type="text" maxlength="64" placeholder="e.g. my-laptop"></label>
+          <label class="field span2">Primary role
+            <select id="wiz-role">
+              <option value="coordinator">Coordinator + Local Worker (recommended for beginners &amp; single-node)</option>
+              <option value="worker">Worker only (join an existing remote Coordinator)</option>
+              <option value="broker">Broker (Federation control plane connecting multiple networks)</option>
+            </select>
+          </label>
+          <label class="field span2">Compute device
+            <select id="wiz-device">
+              <option value="auto">Automatic (recommended)</option>
+              <option value="cpu">CPU</option>
+              <option value="cuda">CUDA / ROCm GPU</option>
+              <option value="xpu">Intel XPU</option>
+              <option value="mps">Apple MPS</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="wiz-step-3" hidden>
+        <p class="muted">Choose a training preset. You can always customize layers, experts, and hyperparameters later.</p>
+        <div id="wiz-preset-grid" class="wiz-preset-grid"></div>
+      </div>
+      <div id="wiz-step-4" hidden>
+        <p class="muted">Configure how other TensorNets instances on your LAN or Tailnet may connect to this node.</p>
+        <div class="grid">
+          <label class="field span2">Radar &amp; Firewall mode
+            <select id="wiz-fw-mode">
+              <option value="manual">Manual approval (safest — approve every incoming knock)</option>
+              <option value="auto_lan">Auto-approve LAN / Tailnet peers</option>
+              <option value="closed">Closed (reject all incoming knocks)</option>
+            </select>
+          </label>
+          <label class="field">Max approved peers<input id="wiz-fw-max-peers" type="number" min="0" max="10000" value="32"></label>
+          <label class="field"><span><input id="wiz-fw-lan" type="checkbox" checked> Enable LAN UDP Radar discovery</span><span class="small">Discover peers automatically on your local network.</span></label>
+        </div>
+      </div>
+      <div id="wiz-step-5" hidden>
+        <p class="muted">Optional: connect an LLM provider for the built-in TensorNets Training Agent, or leave it disabled for now.</p>
+        <div class="grid">
+          <label class="field span2">Agent provider setup
+            <select id="wiz-agent-mode">
+              <option value="skip">Keep disabled for now (configure later under Agent)</option>
+              <option value="openai_compatible">OpenAI-compatible endpoint (OpenAI, Ollama, Open WebUI, vLLM, OpenRouter)</option>
+              <option value="anthropic">Anthropic API (API key env var)</option>
+              <option value="chatgpt_oauth">Sign in with ChatGPT (configure OAuth under Agent)</option>
+            </select>
+          </label>
+          <label class="field" id="wiz-ag-f1" hidden>Provider name<input id="wiz-agent-name" type="text" placeholder="e.g. ollama-local"></label>
+          <label class="field" id="wiz-ag-f2" hidden>Model ID<input id="wiz-agent-model" type="text" placeholder="e.g. gpt-4o-mini or llama3.2"></label>
+          <label class="field span2" id="wiz-ag-f3" hidden>Base URL<input id="wiz-agent-url" type="url" placeholder="http://127.0.0.1:11434/v1"></label>
+          <label class="field span2" id="wiz-ag-f4" hidden>API key environment variable (optional)<input id="wiz-agent-key-env" type="text" placeholder="e.g. OPENAI_API_KEY"></label>
+        </div>
+      </div>
+    </div>
+    <div class="wizard-foot">
+      <button id="wiz-skip" type="button" class="subtle">Skip for now</button>
+      <span id="wiz-status" class="status-text"></span>
+      <div class="controls">
+        <button id="wiz-back" type="button" class="subtle" hidden>Back</button>
+        <button id="wiz-next" type="button" class="primary">Next</button>
+        <button id="wiz-finish" type="button" class="primary" hidden>Finish &amp; Save</button>
+      </div>
+    </div>
+  </div>
+</div>
 <script>
 let token=localStorage.tn||prompt('Token printed in the server terminal')||'';localStorage.tn=token;
 const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -425,9 +534,9 @@ function updateRoleFields(){const active=$('role-worker').checked;$('role-target
 $('role-coordinator').onchange=updateRoleFields;$('role-worker').onchange=updateRoleFields;
 function ensureOption(sel,value){if(value&&![...sel.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;sel.appendChild(o)}}
 function hardwareLine(c){if(!c)return'';const mem=[c.vram_gb!=null?`VRAM ${c.vram_gb} GB`:null,c.ram_gb!=null?`RAM ${c.ram_gb} GB`:null].filter(Boolean).join(' · ');return `This coordinator: ${String(c.backend||'?').toUpperCase()} · ${c.device_name||c.device||'?'}${mem?' · '+mem:''} · precision ${(c.precision_supported||[]).join('/')||'fp32'} · torch ${c.torch_version||'?'}`}
-async function loadRoles(){const c=await api('/api/roles'),r=c.roles,w=c.worker_runtime,hw=c.hardware||{};if(!rolesLoaded){$('role-coordinator').checked=r.coordinator;$('role-worker').checked=r.worker;$('role-broker').checked=!!r.broker;$('role-target').value=r.target;ensureOption($('role-device'),r.device);$('role-device').value=r.device;if(hw.precision){$('role-precision').value=hw.precision}if(hw.merge_device){ensureOption($('role-merge-device'),hw.merge_device);$('role-merge-device').value=hw.merge_device}updateRoleFields();rolesLoaded=true}$('coordinator-hardware').textContent=hardwareLine(c.capabilities)
+async function loadRoles(){const c=await api('/api/roles'),r=c.roles,w=c.worker_runtime,hw=c.hardware||{};if(c.instance){if($('instance-id-pill'))$('instance-id-pill').textContent=c.instance.id||'instance';if(!rolesLoaded&&$('instance-name'))$('instance-name').value=c.instance.name||'';}if(!rolesLoaded){$('role-coordinator').checked=r.coordinator;$('role-worker').checked=r.worker;$('role-broker').checked=!!r.broker;$('role-target').value=r.target;ensureOption($('role-device'),r.device);$('role-device').value=r.device;if(hw.precision){$('role-precision').value=hw.precision}if(hw.merge_device){ensureOption($('role-merge-device'),hw.merge_device);$('role-merge-device').value=hw.merge_device}updateRoleFields();rolesLoaded=true}$('coordinator-hardware').textContent=hardwareLine(c.capabilities)
 $('role-summary').textContent=[r.coordinator?'Coordinator':null,r.worker?'Worker':null,r.broker?'Broker':null].filter(Boolean).join(' + ')||'Panel only';$('runtime-state').textContent='Worker process: '+({running:'running',draining:'finishing current job before switching',waiting_pair:'waiting for connection',disabled:'disabled',starting:'starting',error:'Startup error'}[w.phase]||w.phase)+(w.target?' · '+w.target:'');$('remote-coordinator-card').hidden=!r.worker||r.target!=='remote';if(!remoteLoaded){$('remote-address').value=c.remote_address||'';remoteLoaded=true}currentRemoteServer=c.remote_server;$('remote-status').textContent=c.remote_server?'Saved connection: '+c.remote_server:c.remote_address?'Registration not yet confirmed':'No coordinator selected';$('own-address').textContent='This instance: '+location.host;}
-$('roles-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/roles',{coordinator:$('role-coordinator').checked,worker:$('role-worker').checked,broker:$('role-broker').checked,target:$('role-target').value,device:$('role-device').value,precision:$('role-precision').value,merge_device:$('role-merge-device').value});$('role-message').textContent='Applied';rolesLoaded=false;await loadRoles();tick()}catch(e){$('role-message').textContent=e.message}};
+$('roles-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/roles',{instance_name:$('instance-name')?$('instance-name').value.trim():'',coordinator:$('role-coordinator').checked,worker:$('role-worker').checked,broker:$('role-broker').checked,target:$('role-target').value,device:$('role-device').value,precision:$('role-precision').value,merge_device:$('role-merge-device').value});$('role-message').textContent='Applied';rolesLoaded=false;await loadRoles();tick()}catch(e){$('role-message').textContent=e.message}};
 $('remote-form').onsubmit=async e=>{e.preventDefault();const token=$('remote-token').value,address=$('remote-address').value.trim();if(!token&&currentRemoteServer!=='http://'+address){$('remote-message').textContent='Enter the coordinator cluster token to join for the first time.';return}$('remote-message').textContent='Connecting …';try{await api('/api/remote',{address,token});$('remote-token').value='';remoteLoaded=false;await loadRoles();$('remote-message').textContent='Registration confirmed.'}catch(e){$('remote-message').textContent=e.message;$('remote-token').value=''}};
 function masterOptions(selected){const values=$('masters').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);$('master-index').innerHTML='<option value="">No broker server</option>'+values.map((v,i)=>`<option value="${i}">${i}: ${esc(v)}</option>`).join('');$('master-index').value=selected!==null&&selected!==undefined&&Number(selected)<values.length?String(selected):''}
 $('masters').addEventListener('input',()=>masterOptions($('master-index').value===''?null:Number($('master-index').value)));
@@ -1243,4 +1352,169 @@ $('net-panel-radar').addEventListener('click',async e=>{
     $('radar-connect-form').requestSubmit();
   }
 });
+
+// ── Phase 9: Hardware Audit & First-Run Setup Wizard ────────────────────────
+let wizardData=null,wizardStep=1,wizardSelectedPreset='laptop-cpu',wizardCheckedOnce=false;
+
+function renderAuditInto(audit,gridEl,reasonsEl){
+  if(!audit||!gridEl)return;
+  const cpu=audit.cpu||{},ram=audit.ram||{},disk=audit.disk||{},rec=audit.recommendation||{},gpus=audit.gpus||{};
+  const gpuNames=[];
+  (gpus.nvidia&&gpus.nvidia.gpus||[]).forEach(g=>gpuNames.push('NVIDIA '+g.name+(g.vram_mib?' ('+(g.vram_mib/1024).toFixed(1)+' GB)':'')));
+  (gpus.amd&&gpus.amd.gpus||[]).forEach(g=>gpuNames.push('AMD '+g.name+(g.vram_mib?' ('+(g.vram_mib/1024).toFixed(1)+' GB)':'')));
+  if(gpus.apple_mps&&gpus.apple_mps.available)gpuNames.push('Apple Silicon MPS');
+  (gpus.intel_vulkan&&gpus.intel_vulkan.intel_gpus||[]).forEach(n=>gpuNames.push('Intel '+n));
+  const items=[
+    ['OS / Arch',(audit.os&&audit.os.distro||'Unknown')+' ('+(audit.os&&audit.os.arch||'?')+')'],
+    ['CPU',(cpu.model||'Unknown')+' · '+(cpu.logical_cores||'?')+' threads'],
+    ['RAM',(ram.total_gib||0).toFixed(1)+' GB total ('+(ram.available_gib||0).toFixed(1)+' GB free)'],
+    ['Disk Free',(disk.free_gib||0).toFixed(1)+' GB free'],
+    ['GPU(s)',gpuNames.length?gpuNames.join('; '):'None detected (CPU only)'],
+    ['Recommended Backend',(rec.backend||'cpu').toUpperCase()+' (~'+(rec.wheel_size_mb||250)+' MB)'+(rec.vulkan_available?' · Vulkan':'')],
+    ['Recommended Preset',(rec.preset||'laptop-cpu')+' (role: '+(rec.role||'coordinator')+')'],
+  ];
+  gridEl.innerHTML=items.map(([k,v])=>'<div class="audit-kv"><div class="k">'+esc(k)+'</div><div class="v">'+esc(v)+'</div></div>').join('');
+  if(reasonsEl){
+    const lines=[...(rec.reasons||[]).map(r=>'• '+r),...(rec.warnings||[]).map(w=>'⚠ '+w)];
+    reasonsEl.innerHTML=lines.map(l=>'<div>'+esc(l)+'</div>').join('');
+  }
+}
+
+async function loadHardwareAudit(){
+  try{
+    const audit=await api('/api/hardware/audit');
+    renderAuditInto(audit,$('hw-audit-grid'),$('hw-audit-reasons'));
+  }catch(e){
+    if($('hw-audit-grid'))$('hw-audit-grid').textContent='Hardware audit unavailable: '+e.message;
+  }
+}
+
+function updateWizardStepUI(){
+  for(let i=1;i<=5;i++){
+    const el=$('wiz-step-'+i);
+    if(el)el.hidden=(i!==wizardStep);
+    const pill=document.querySelector('[data-wiz-pill="'+i+'"]');
+    if(pill){
+      pill.classList.toggle('active',i===wizardStep);
+      pill.classList.toggle('done',i<wizardStep);
+    }
+  }
+  $('wiz-back').hidden=(wizardStep===1);
+  $('wiz-next').hidden=(wizardStep===5);
+  $('wiz-finish').hidden=(wizardStep!==5);
+}
+
+function renderWizardPresets(presets,recommended){
+  const grid=$('wiz-preset-grid');
+  if(!grid)return;
+  const list=Array.isArray(presets)?presets:[];
+  grid.innerHTML=list.map(p=>{
+    const name=p.name||p.id||'';
+    const isRec=(name===recommended);
+    const sel=(name===wizardSelectedPreset);
+    const desc=p.description||'';
+    const params=p.summary&&p.summary.total_params?((p.summary.total_params/1e6).toFixed(2)+'M params'):'';
+    const mem=p.summary&&p.summary.est_ram_mb?('~'+Math.round(p.summary.est_ram_mb)+' MB'):'';
+    return '<button type="button" class="wiz-preset-card'+(sel?' selected':'')+'" data-wiz-preset="'+esc(name)+'">'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>'+esc(name)+'</b>'+(isRec?'<span class="pill">Recommended</span>':'')+'</div>'
+      +'<div class="small muted" style="margin-top:4px">'+esc(desc)+'</div>'
+      +(params||mem?'<div class="small" style="margin-top:6px;opacity:.85">'+esc([params,mem].filter(Boolean).join(' · '))+'</div>':'')
+      +'</button>';
+  }).join('');
+}
+
+async function openWizard(force=false){
+  try{
+    wizardData=await api('/api/wizard');
+  }catch(e){return}
+  if(!force&&wizardData.setup_completed)return;
+  const rec=(wizardData.hardware_audit&&wizardData.hardware_audit.recommendation)||{};
+  wizardStep=1;
+  wizardSelectedPreset=wizardData.preset||rec.preset||'laptop-cpu';
+  renderAuditInto(wizardData.hardware_audit,$('wiz-hw-grid'),$('wiz-hw-reasons'));
+  $('wiz-instance-name').value=(wizardData.instance&&wizardData.instance.name)||'';
+  const r=wizardData.roles||{};
+  $('wiz-role').value=(r.broker&&!r.coordinator)?'broker':((r.worker&&!r.coordinator)?'worker':'coordinator');
+  $('wiz-device').value=(wizardData.hardware&&wizardData.hardware.device)||rec.device_pref||'auto';
+  renderWizardPresets(wizardData.presets,rec.preset);
+  const fw=wizardData.firewall||{};
+  $('wiz-fw-mode').value=fw.mode||'manual';
+  $('wiz-fw-max-peers').value=fw.max_peers!=null?fw.max_peers:32;
+  $('wiz-fw-lan').checked=fw.lan_discovery!==false;
+  $('wiz-agent-mode').value='skip';
+  updateWizardAgentFields();
+  $('wiz-status').textContent='';
+  updateWizardStepUI();
+  $('wizard-modal').hidden=false;
+}
+
+function closeWizard(){if($('wizard-modal'))$('wizard-modal').hidden=true}
+
+function updateWizardAgentFields(){
+  const m=$('wiz-agent-mode').value;
+  const show=(m==='openai_compatible'||m==='anthropic');
+  ['wiz-ag-f1','wiz-ag-f2','wiz-ag-f3','wiz-ag-f4'].forEach(id=>{if($(id))$(id).hidden=!show});
+  if($('wiz-ag-f3'))$('wiz-ag-f3').hidden=(m!=='openai_compatible');
+}
+
+if($('wiz-agent-mode'))$('wiz-agent-mode').onchange=updateWizardAgentFields;
+if($('wiz-preset-grid'))$('wiz-preset-grid').addEventListener('click',e=>{
+  const card=e.target.closest('[data-wiz-preset]');
+  if(!card)return;
+  wizardSelectedPreset=card.dataset.wizPreset;
+  const rec=(wizardData&&wizardData.hardware_audit&&wizardData.hardware_audit.recommendation&&wizardData.hardware_audit.recommendation.preset)||'';
+  renderWizardPresets(wizardData?wizardData.presets:[],rec);
+});
+if($('wiz-back'))$('wiz-back').onclick=()=>{if(wizardStep>1){wizardStep--;updateWizardStepUI()}};
+if($('wiz-next'))$('wiz-next').onclick=()=>{if(wizardStep<5){wizardStep++;updateWizardStepUI()}};
+if($('wiz-close-x'))$('wiz-close-x').onclick=closeWizard;
+if($('open-wizard-btn'))$('open-wizard-btn').onclick=()=>openWizard(true);
+if($('hw-open-wizard'))$('hw-open-wizard').onclick=()=>openWizard(true);
+if($('hw-audit-refresh'))$('hw-audit-refresh').onclick=()=>loadHardwareAudit();
+
+if($('wiz-skip'))$('wiz-skip').onclick=async()=>{
+  $('wiz-status').textContent='Skipping …';
+  try{await api('/api/wizard/complete',{skip:true});closeWizard()}catch(e){$('wiz-status').textContent=e.message}
+};
+
+if($('wiz-finish'))$('wiz-finish').onclick=async()=>{
+  $('wiz-status').textContent='Saving setup …';
+  const agMode=$('wiz-agent-mode').value;
+  const payload={
+    instance_name:$('wiz-instance-name').value.trim(),
+    role:$('wiz-role').value,
+    device:$('wiz-device').value,
+    preset:wizardSelectedPreset,
+    firewall:{
+      mode:$('wiz-fw-mode').value,
+      max_peers:Number($('wiz-fw-max-peers').value)||32,
+      lan_discovery:$('wiz-fw-lan').checked,
+    },
+    agent:agMode==='skip'||agMode==='chatgpt_oauth'?{skip:true}:{
+      provider_type:agMode,
+      provider_name:$('wiz-agent-name').value.trim(),
+      model:$('wiz-agent-model').value.trim(),
+      base_url:$('wiz-agent-url').value.trim(),
+      api_key_env:$('wiz-agent-key-env').value.trim(),
+    },
+  };
+  try{
+    await api('/api/wizard/complete',payload);
+    closeWizard();
+    rolesLoaded=false;
+    loadRoles().catch(()=>{});
+    loadHardwareAudit().catch(()=>{});
+    if(typeof loadTraining==='function')loadTraining().catch(()=>{});
+    if(typeof tick==='function')tick();
+  }catch(e){$('wiz-status').textContent=e.message}
+};
+
+// Trigger hardware audit & first-run wizard check once authenticated
+setTimeout(()=>{
+  if(!wizardCheckedOnce){
+    wizardCheckedOnce=true;
+    loadHardwareAudit().catch(()=>{});
+    openWizard(false).catch(()=>{});
+  }
+},600);
 </script></body></html>
