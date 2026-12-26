@@ -152,7 +152,8 @@
     </form>
     <h3 style="margin-top:18px">Outbound connections</h3>
     <div id="radar-outbound-list" class="muted small">No outbound peer connections yet.</div>
-    <h3 style="margin-top:18px">LAN Radar (discovered peers)</h3>
+    <h3 style="margin-top:18px">LAN Radar (discovered peers) <span id="radar-lan-status" class="pill" style="margin-left:6px">Checking …</span></h3>
+    <p id="radar-loopback-warn" class="small" style="color:var(--warn,#d29a35);margin:6px 0" hidden>This instance is bound to <code>127.0.0.1</code> (loopback only). Remote LAN peers cannot reach it — bind to <code>0.0.0.0</code> in <b>Bind &amp; Ports</b> or start with <code>--host 0.0.0.0</code>.</p>
     <div id="radar-discovered-list" class="muted small">No LAN peers discovered yet.</div>
   </div>
 
@@ -561,8 +562,8 @@ function setLog(open){if(open&&typeof setAgentDrawer==='function'&&agentOpen)set
 $('log-toggle').onclick=()=>setLog(!logOpen);$('log-close').onclick=()=>setLog(false);$('log-overlay').onclick=()=>setLog(false);document.addEventListener('keydown',e=>{if(e.key==='Escape'&&logOpen)setLog(false)});$('log-filter').onchange=redrawLog;$('log-pause').onclick=()=>{logPaused=!logPaused;$('log-pause').textContent=logPaused?'Resume':'Pause';$('log-state').textContent=logPaused?'Display paused – training continues':'Live';if(!logPaused)readLog()};$('log-clear').onclick=()=>{logEntries=[];logDropped=0;redrawLog()};$('log-save').onclick=()=>{const text=logEntries.filter(logVisible).map(e=>`${e.time} ${e.level} [${workerLabel(e.source)}] ${e.message}`).join('\n');const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='tensornets-log.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};setInterval(readLog,1500);
 function draw(cur){const x=$('c').getContext('2d'),names=Object.keys(cur),all=names.flatMap(n=>cur[n]);x.clearRect(0,0,800,240);if(!all.length){$('leg').textContent='No measurements yet. Train the trunk first.';return}const X=Math.max(1,...all.map(p=>p[0])),lo=Math.min(...all.map(p=>p[1])),hi=Math.max(...all.map(p=>p[1]))+.01;const cols=['#19a36a','#d29a35','#3b7dd8','#b4519a','#d45a4a','#7a8a84'];names.forEach((n,i)=>{x.strokeStyle=cols[i%6];x.lineWidth=2.5;x.beginPath();cur[n].forEach((p,k)=>x[k?'lineTo':'moveTo'](10+780*p[0]/X,225-210*(p[1]-lo)/(hi-lo)));x.stroke()});$('leg').innerHTML=names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join('')}
 function render(s){modelControls(s);const list=Object.entries(s.nodes);$('status').textContent=s.result.status;$('connection-dot').classList.add('online');$('connection-status').textContent='Coordinator reachable';$('metric-online').textContent=list.filter(([,v])=>v.online).length;$('metric-total').textContent=list.length+' registered';$('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;$('metric-jobs').textContent=Object.keys(s.queued).length+list.filter(([,v])=>v.busy).length+(s.merge_running?1:0);$('metric-corpus').textContent=s.corpus_ready?'Ready':'Missing';$('corpus-info').textContent=s.corpus_ready?'UTF-8 corpus ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB.';$('worker-count').textContent=list.length+' workers';$('merge').disabled=!s.roles?.coordinator||!s.corpus_ready||!s.files.includes('trunk')||s.merge_running||Object.keys(s.queued).length>0||list.some(([,v])=>v.busy);renderArchitecture(s);trainingFromState(s);draw(s.curves);
-$('quick-workers').innerHTML=list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':''}">${v.online?'Online':'Offline'} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.';
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')$('nodes').innerHTML=list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(v.local_worker?'Local · Coordinator':v.endpoint||'Manually connected')} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':''}">${v.online?'Online':'Offline'}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>';
+$('quick-workers').innerHTML=list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.';
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')$('nodes').innerHTML=list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>';
 const r=s.result;$('res').innerHTML=(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.';
 }
 function workerHardware(v){const c=v&&v.capabilities;if(!c)return `<span class="small muted">Hardware: ${esc(v&&v.device||'not reported')}</span>`;
@@ -1280,6 +1281,13 @@ function renderRadar(d){
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(l.target_name||l.target_address)+'</b> <span class="small muted">'+esc(l.target_address)+'</span> '+_statusPill(l.status)+'</div><div class="small muted">Role: '+esc(l.resolved_role)+(l.last_error?' · '+esc(l.last_error):'')+'</div></div><div class="radar-actions">'+pollBtn+'</div></div>';
   }).join(''):'No outbound peer connections yet.';
 
+  const lr=d.lan_radar||{};
+  if($('radar-lan-status')){
+    $('radar-lan-status').textContent=lr.running?('UDP :'+lr.port+' active'):(lr.error?('UDP error: '+lr.error):'UDP stopped');
+    $('radar-lan-status').className='pill '+(lr.running?'good':(lr.error?'warn':''));
+  }
+  if($('radar-loopback-warn'))$('radar-loopback-warn').hidden=!d.loopback_only;
+
   const disc=d.discovered||[];
   $('radar-discovered-list').innerHTML=disc.length?disc.map(p=>{
     const caps=_fmtCaps(p.capabilities);
@@ -1289,12 +1297,19 @@ function renderRadar(d){
 
 async function loadRadar(force){
   if(force)radarFwLoaded=false;
-  const d=await api('/api/radar/state');
+  const d=await api(force?'/api/radar/state?scan=1':'/api/radar/state');
   renderRadar(d);
   return d;
 }
 
-$('radar-refresh-btn').onclick=()=>loadRadar(true).catch(err=>$('radar-connect-msg').textContent=err.message);
+$('radar-refresh-btn').onclick=async()=>{
+  $('radar-connect-msg').textContent='Scanning LAN …';
+  try{
+    const d=await loadRadar(true);
+    const disc=(d.discovered||[]).length,appr=(d.approved||[]).length;
+    $('radar-connect-msg').textContent='Radar refreshed ('+disc+' LAN peer'+(disc===1?'':'s')+', '+appr+' approved)';
+  }catch(err){$('radar-connect-msg').textContent=err.message}
+};
 
 $('radar-connect-form').onsubmit=async e=>{
   e.preventDefault();
@@ -1335,6 +1350,7 @@ $('net-panel-radar').addEventListener('click',async e=>{
     try{
       const res=await api('/api/radar/peers/'+encodeURIComponent(actBtn.dataset.peerId)+'/'+actBtn.dataset.radarAct,{});
       if(res.state)renderRadar(res.state);
+      tick();
     }catch(err){alert(err.message)}
     return;
   }

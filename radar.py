@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -189,6 +190,35 @@ def _clean_capabilities(caps):
     return out
 
 
+def _discover_broadcast_targets():
+    """Return deduplicated IPv4 broadcast targets (subnet broadcasts + 255.255.255.255)."""
+    targets = []
+    try:
+        out = subprocess.check_output(
+            ["ip", "-4", "-o", "addr", "show", "up"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        )
+        for line in out.splitlines():
+            parts = line.split()
+            if "brd" in parts:
+                idx = parts.index("brd")
+                if idx + 1 < len(parts):
+                    brd = parts[idx + 1]
+                    try:
+                        ip = ipaddress.IPv4Address(brd)
+                        if not ip.is_loopback and str(ip) not in targets:
+                            targets.append(str(ip))
+                    except ValueError:
+                        pass
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if "255.255.255.255" not in targets:
+        targets.append("255.255.255.255")
+    return targets
+
+
 class LanRadar:
     """Optional fail-soft UDP beacon for local-network TensorNets peer discovery."""
 
@@ -203,6 +233,9 @@ class LanRadar:
         self._sock = None
         self._peers = {}  # instance_id -> {instance_id, name, address, ip, port, roles, capabilities, last_seen}
         self._running = False
+        self._last_error = ""
+        self._tx_count = 0
+        self._rx_count = 0
 
     def start(self, port=None):
         with self._lock:
@@ -224,9 +257,11 @@ class LanRadar:
                 sock.settimeout(1.0)
                 self._sock = sock
             except OSError as ex:
+                self._last_error = f"UDP bind on port {self._port} failed: {ex}"
                 self._on_event(f"LAN radar UDP bind on port {self._port} skipped: {ex}", "INFO")
                 self._sock = None
                 return False
+            self._last_error = ""
             self._running = True
             t_rx = threading.Thread(target=self._rx_loop, name="tns-lan-radar-rx", daemon=True)
             t_tx = threading.Thread(target=self._tx_loop, name="tns-lan-radar-tx", daemon=True)
@@ -295,22 +330,56 @@ class LanRadar:
             "last_seen": now,
         }
         with self._lock:
+            self._rx_count += 1
             if len(self._peers) < 256 or inst_id in self._peers:
                 self._peers[inst_id] = entry
 
+    def _send_beacon(self):
+        sock = self._sock
+        if sock is None:
+            return False
+        payload = dict(self._get_payload() or {})
+        payload["proto"] = _LAN_BEACON_PROTO
+        encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > 2048:
+            return False
+        sent_any = False
+        last_err = ""
+        for target in _discover_broadcast_targets():
+            try:
+                sock.sendto(encoded, (target, self._port))
+                sent_any = True
+            except OSError as ex:
+                last_err = str(ex)
+        with self._lock:
+            if sent_any:
+                self._tx_count += 1
+                self._last_error = ""
+            elif last_err:
+                self._last_error = f"Broadcast error: {last_err}"
+        return sent_any
+
+    def broadcast_now(self):
+        """Immediately emit a LAN discovery beacon if running."""
+        if not self.is_running():
+            return False
+        return self._send_beacon()
+
+    def status(self):
+        with self._lock:
+            return {
+                "running": self._running,
+                "port": self._port,
+                "error": self._last_error,
+                "tx_count": self._tx_count,
+                "rx_count": self._rx_count,
+            }
+
     def _tx_loop(self):
         while not self._stop.is_set():
-            sock = self._sock
-            if sock is None:
+            if self._sock is None:
                 break
-            try:
-                payload = dict(self._get_payload() or {})
-                payload["proto"] = _LAN_BEACON_PROTO
-                encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-                if len(encoded) <= 2048:
-                    sock.sendto(encoded, ("255.255.255.255", self._port))
-            except OSError:
-                pass
+            self._send_beacon()
             self._stop.wait(_LAN_BEACON_INTERVAL_S)
 
     def discovered_peers(self):
@@ -336,6 +405,7 @@ class RadarManager:
         save_config=None,
         on_event=None,
         on_outbound_approved=None,
+        on_inbound_changed=None,
         http_fn=None,
         clock=None,
         rate_limit_enabled=True,
@@ -345,6 +415,7 @@ class RadarManager:
         self._save_config = save_config or config.save
         self._on_event = on_event or (lambda _msg, _lvl="INFO": None)
         self._on_outbound_approved = on_outbound_approved
+        self._on_inbound_changed = on_inbound_changed
         self._http = http_fn or _default_http_json
         self._clock = clock or time.time
         self._rate_limit_enabled = bool(rate_limit_enabled)
@@ -543,8 +614,10 @@ class RadarManager:
                     "approved_at": now,
                 }
                 self._save_store()
+                pub_peer = self._public_peer(self._data["inbound_peers"][inst_id])
                 reason = "allowlist" if allow_match else fw["mode"]
                 self._on_event(f"Auto-approved peer {name} ({inst_id}) from {remote_ip} via {reason}")
+                self._notify_inbound_changed(pub_peer)
                 return 200, {
                     "status": "approved",
                     "peer_secret": peer_secret,
@@ -656,8 +729,10 @@ class RadarManager:
             peer["approved_at"] = self._now()
             peer["last_seen"] = self._now()
             self._save_store()
+            pub = self._public_peer(peer)
             self._on_event(f"Approved peer {peer['name']} ({instance_id})")
-            return self._public_peer(peer)
+        self._notify_inbound_changed(pub)
+        return pub
 
     def reject_peer(self, instance_id):
         with self._lock:
@@ -668,8 +743,10 @@ class RadarManager:
             peer["peer_secret"] = ""
             peer["secret_claimed"] = False
             self._save_store()
+            pub = self._public_peer(peer)
             self._on_event(f"Rejected peer {peer['name']} ({instance_id})")
-            return self._public_peer(peer)
+        self._notify_inbound_changed(pub)
+        return pub
 
     def revoke_peer(self, instance_id):
         with self._lock:
@@ -681,8 +758,10 @@ class RadarManager:
             peer["knock_poll_secret"] = ""
             peer["secret_claimed"] = False
             self._save_store()
+            pub = self._public_peer(peer)
             self._on_event(f"Revoked peer {peer['name']} ({instance_id})")
-            return self._public_peer(peer)
+        self._notify_inbound_changed(pub)
+        return pub
 
     def ban_peer(self, instance_id):
         with self._lock:
@@ -694,8 +773,10 @@ class RadarManager:
             peer["knock_poll_secret"] = ""
             peer["secret_claimed"] = False
             self._save_store()
+            pub = self._public_peer(peer)
             self._on_event(f"Banned peer {peer['name']} ({instance_id})", "WARN")
-            return self._public_peer(peer)
+        self._notify_inbound_changed(pub)
+        return pub
 
     def unban_peer(self, instance_id):
         with self._lock:
@@ -707,8 +788,25 @@ class RadarManager:
             peer["knock_poll_secret"] = ""
             peer["secret_claimed"] = False
             self._save_store()
+            pub = self._public_peer(peer)
             self._on_event(f"Unbanned peer {peer['name']} ({instance_id})")
-            return self._public_peer(peer)
+        self._notify_inbound_changed(pub)
+        return pub
+
+    def _notify_inbound_changed(self, pub_peer):
+        if callable(self._on_inbound_changed):
+            try:
+                self._on_inbound_changed(copy.deepcopy(pub_peer))
+            except Exception as ex:
+                self._on_event(f"Inbound peer sync hook failed for {pub_peer.get('instance_id')}: {ex}", "ERROR")
+
+    def list_approved_inbound_peers(self):
+        with self._lock:
+            return [
+                self._public_peer(p)
+                for p in self._data["inbound_peers"].values()
+                if p.get("status") == "approved"
+            ]
 
     def verify_peer_request(self, peer_id, peer_secret, required_role=None):
         """Constant-time verification of X-Peer-Id + X-Peer-Secret for approved inbound peers."""

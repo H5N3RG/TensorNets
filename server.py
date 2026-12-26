@@ -667,10 +667,132 @@ def _on_radar_outbound_approved(link):
     elif resolved == "coordinator":
         addr = target_url.removeprefix("http://").removeprefix("https://")
         with lock:
-            updated = {**settings, "remote_address": addr}
+            roles = dict(settings["roles"])
+            if roles.get("worker") and (not roles.get("coordinator") or link.get("target_role") == "coordinator"):
+                roles["worker_target"] = "remote"
+            updated = {**settings, "remote_address": addr, "roles": roles}
             config.save(updated)
             settings["remote_address"] = addr
+            settings["roles"] = roles
         event("Radar", f"Linked remote Coordinator {addr} via peer credentials (no manual token required)")
+
+
+def ensure_local_worker_registered():
+    """Ensure the local machine appears in the worker roster whenever local worker mode is active."""
+    caps = own_capabilities()
+    with lock:
+        roles = settings.get("roles") or {}
+        if not (roles.get("coordinator") and roles.get("worker") and roles.get("worker_target") == "local"):
+            return False
+        changed = False
+        if local_worker_name not in settings["workers"]:
+            workers = {**settings["workers"], local_worker_name: {"slot": None, "enabled": False}}
+            config.save({**settings, "workers": workers})
+            settings["workers"] = workers
+            changed = True
+        existing = nodes.get(local_worker_name)
+        if existing is None:
+            nodes[local_worker_name] = {
+                "device": settings["hardware"]["device"],
+                "seen": 0,
+                "protocol": 3,
+                "local_worker": True,
+                "capabilities": caps,
+            }
+        else:
+            existing.setdefault("device", settings["hardware"]["device"])
+            existing.setdefault("protocol", 3)
+            existing["local_worker"] = True
+            if not existing.get("capabilities"):
+                existing["capabilities"] = caps
+        return changed
+
+
+def _peer_is_worker(peer):
+    if not isinstance(peer, dict):
+        return False
+    if peer.get("requested_role") == "worker":
+        return True
+    roles = peer.get("roles") or {}
+    return bool(roles.get("worker"))
+
+
+def _clean_peer_worker_name(peer):
+    raw = str(peer.get("name") or peer.get("instance_id") or "worker").strip()
+    raw = "".join(ch if (32 <= ord(ch) < 127) else " " for ch in raw).strip()
+    return (raw[:64] or str(peer.get("instance_id") or "worker")[:64])
+
+
+def _sync_radar_peer_worker(peer):
+    """Sync an inbound Radar peer's approval state into the Coordinator's worker roster."""
+    if not isinstance(peer, dict):
+        return
+    inst_id = str(peer.get("instance_id") or "").strip()
+    if not inst_id:
+        return
+    status = str(peer.get("status") or "")
+    with lock:
+        workers = dict(settings["workers"])
+        existing_name = next((n for n, pref in workers.items() if pref.get("peer_id") == inst_id), None)
+
+        if status == "approved" and _peer_is_worker(peer):
+            addr = str(peer.get("address") or "").strip()
+            endpoint = addr.removeprefix("http://").removeprefix("https://").rstrip("/")
+            if not endpoint and peer.get("remote_ip"):
+                endpoint = str(peer["remote_ip"])
+            wname = existing_name
+            if wname is None:
+                base = _clean_peer_worker_name(peer)
+                if base == local_worker_name or (base in workers and workers[base].get("peer_id") not in (None, inst_id)):
+                    suffix = f" ({inst_id[-6:]})"
+                    wname = f"{base[:64 - len(suffix)]}{suffix}"
+                else:
+                    wname = base
+            prev = dict(workers.get(wname) or {"slot": None, "enabled": False})
+            new_pref = {
+                **prev,
+                "slot": prev.get("slot"),
+                "enabled": bool(prev.get("enabled", False)),
+                "peer_id": inst_id,
+                "radar_approved": True,
+            }
+            if endpoint:
+                new_pref["endpoint"] = endpoint
+            if workers.get(wname) != new_pref:
+                workers[wname] = new_pref
+                config.save({**settings, "workers": workers})
+                settings["workers"] = workers
+            caps = clean_capabilities(peer.get("capabilities"))
+            cur_node = dict(nodes.get(wname) or {})
+            if not cur_node.get("device"):
+                dev = (caps or {}).get("device_name") or (caps or {}).get("backend") or "auto"
+                cur_node["device"] = str(dev)[:80]
+            cur_node.setdefault("seen", 0)
+            cur_node.setdefault("protocol", 3)
+            cur_node["peer_id"] = inst_id
+            if caps and not cur_node.get("capabilities"):
+                cur_node["capabilities"] = caps
+            nodes[wname] = cur_node
+        elif status in ("revoked", "banned", "rejected") and existing_name is not None:
+            if existing_name in active:
+                prev = dict(workers[existing_name])
+                prev["enabled"] = False
+                prev["radar_approved"] = False
+                workers[existing_name] = prev
+                config.save({**settings, "workers": workers})
+                settings["workers"] = workers
+                jobs.pop(existing_name, None)
+            else:
+                workers.pop(existing_name, None)
+                config.save({**settings, "workers": workers})
+                settings["workers"] = workers
+                nodes.pop(existing_name, None)
+                jobs.pop(existing_name, None)
+
+
+def _sync_all_approved_radar_workers():
+    for peer in radar_manager.list_approved_inbound_peers():
+        _sync_radar_peer_worker(peer)
 
 
 radar_manager = radar.RadarManager(
@@ -678,7 +800,9 @@ radar_manager = radar.RadarManager(
     save_config=config.save,
     on_event=lambda msg, lvl="INFO": event("Radar", msg, lvl),
     on_outbound_approved=_on_radar_outbound_approved,
+    on_inbound_changed=_sync_radar_peer_worker,
 )
+_sync_all_approved_radar_workers()
 
 
 def _lan_beacon_payload():
@@ -1235,6 +1359,8 @@ class H:
                     if not worker or target != "remote":
                         with pair_lock:
                             pair_window.clear()
+                    if coordinator and worker and target == "local":
+                        ensure_local_worker_registered()
                 return s.send(role_status())
             if u.path == "/api/remote":
                 d = json.loads(raw)
@@ -1492,6 +1618,7 @@ class H:
                         "active_run_id": active_run_id,
                     })
             if u.path == "/api/state":
+                _sync_all_approved_radar_workers()
                 with lock:
                     roster = {}
                     for n, pref in settings["workers"].items():
@@ -1665,12 +1792,17 @@ class H:
             if u.path == "/api/poll":
                 d = json.loads(raw)
                 name = valid_name(d["name"])
+                req_peer_id = request.headers.get("X-Peer-Id", "").strip()
                 slot = d.get("slot")
                 proto = d.get("protocol", 1)
                 n_exp = num_experts()
                 if slot is not None and (type(slot) is not int or not 0 <= slot < n_exp):
                     raise ValueError(f"Invalid slot (expected 0..{n_exp - 1})")
                 with lock:
+                    if req_peer_id and name not in settings["workers"]:
+                        matched = next((wn for wn, wp in settings["workers"].items() if wp.get("peer_id") == req_peer_id), None)
+                        if matched is not None:
+                            name = matched
                     if name not in settings["workers"]:
                         # Legacy clients which deliberately set --slot are preselected;
                         # new clients without a slot wait for the operator's panel assignment.
@@ -1713,7 +1845,12 @@ class H:
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)
                 name = valid_name(d["name"])
+                req_peer_id = request.headers.get("X-Peer-Id", "").strip()
                 with lock:
+                    if req_peer_id and name not in nodes:
+                        matched = next((wn for wn, wp in settings["workers"].items() if wp.get("peer_id") == req_peer_id), None)
+                        if matched is not None:
+                            name = matched
                     if name in nodes:
                         nodes[name]["seen"] = time.time()
                         store_capabilities(name, d)
@@ -3232,12 +3369,25 @@ def api_radar_knock_poll(knock_id):
     return H().send(body, code=code)
 
 
+def _radar_public_state(scan=False):
+    if scan and lan_radar.is_running():
+        lan_radar.broadcast_now()
+    st = radar_manager.public_state(discovered=lan_radar.discovered_peers())
+    with lock:
+        bhost = str(active_address.get("bind_host") or settings["network"]["bind_host"] or "")
+    st["lan_radar"] = lan_radar.status()
+    st["bind_host"] = bhost
+    st["loopback_only"] = bhost in ("127.0.0.1", "localhost", "::1")
+    return st
+
+
 @app.route("/api/radar/state", methods=["GET"])
 def api_radar_state():
     err = _require_api_token()
     if err:
         return err
-    return H().send(radar_manager.public_state(discovered=lan_radar.discovered_peers()))
+    scan = str(request.args.get("scan", "")).strip().lower() in ("1", "true", "yes")
+    return H().send(_radar_public_state(scan=scan))
 
 
 @app.route("/api/radar/firewall", methods=["POST"])
@@ -3264,7 +3414,7 @@ def api_radar_firewall():
             elif not new_fw["lan_discovery"] and lan_radar.is_running():
                 lan_radar.stop()
         event("Radar", f"Firewall updated: mode={new_fw['mode']}, max_peers={new_fw['max_peers']}")
-        return H().send(radar_manager.public_state(discovered=lan_radar.discovered_peers()))
+        return H().send(_radar_public_state())
     except (ValueError, KeyError, TypeError) as ex:
         return H().send({"error": str(ex)}, code=400)
 
@@ -3292,7 +3442,7 @@ def api_radar_connect():
             local_roles=local_roles,
             local_capabilities=own_capabilities(),
         )
-        return H().send({"link": link, "state": radar_manager.public_state(discovered=lan_radar.discovered_peers())})
+        return H().send({"link": link, "state": _radar_public_state()})
     except (ValueError, RuntimeError) as ex:
         return H().send({"error": str(ex)}, code=400)
 
@@ -3305,7 +3455,7 @@ def api_radar_outbound_poll(key):
     fixed_key = re.sub(r"^(https?):/([^/])", r"\1://\2", key)
     try:
         link = radar_manager.poll_outbound_link(fixed_key)
-        return H().send({"link": link, "state": radar_manager.public_state(discovered=lan_radar.discovered_peers())})
+        return H().send({"link": link, "state": _radar_public_state()})
     except KeyError as ex:
         return H().send({"error": str(ex)}, code=404)
     except (ValueError, RuntimeError) as ex:
@@ -3329,7 +3479,7 @@ def api_radar_peer_action(instance_id, action):
         return H().send({"error": f"Unknown radar peer action: {action}"}, code=404)
     try:
         peer = fn(instance_id)
-        return H().send({"peer": peer, "state": radar_manager.public_state(discovered=lan_radar.discovered_peers())})
+        return H().send({"peer": peer, "state": _radar_public_state()})
     except KeyError as ex:
         return H().send({"error": str(ex)}, code=404)
     except ValueError as ex:
@@ -3521,7 +3671,7 @@ def api_wizard_complete():
                 result.clear()
                 result["status"] = "Not merged yet."
             event("Wizard", "First-run setup skipped" if d.get("skip") else f"First-run setup completed (instance={settings['instance']['name']}, preset={settings['training']['preset']})")
-            return H().send({
+            resp_payload = {
                 "ok": True,
                 "setup_completed": True,
                 "instance": dict(settings["instance"]),
@@ -3530,7 +3680,10 @@ def api_wizard_complete():
                 "preset": settings["training"]["preset"],
                 "firewall": dict(settings["firewall"]),
                 "agent": dict(settings["agent"]),
-            })
+            }
+        if settings["roles"].get("coordinator") and settings["roles"].get("worker") and settings["roles"].get("worker_target") == "local":
+            ensure_local_worker_registered()
+        return H().send(resp_payload)
     except (ValueError, KeyError, TypeError) as ex:
         return H().send({"error": str(ex)}, code=400)
 
@@ -3548,7 +3701,7 @@ def too_large(_):
 
 def run_local_worker(stop, host, port, name, device):
     """Reconcile runtime roles with one supervised child. Drain on role changes."""
-    address = "127.0.0.1" if host == "0.0.0.0" else host
+    address = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
     stopfile = config.STATE / f"worker-stop-{os.getpid()}"
     proc = None
     current = None
@@ -3597,6 +3750,7 @@ def run_local_worker(stop, host, port, name, device):
                 url, worker_name, dev, tok, peer_auth, local = want
                 command = [sys.executable, "-u", str(ROOT / "node.py"), url, "--name", worker_name, "--device", dev, "--stop-file", str(stopfile)]
                 if local:
+                    ensure_local_worker_registered()
                     command.append("--local-worker")
                 child_env = dict(os.environ)
                 child_env.pop("TN_TOKEN", None)

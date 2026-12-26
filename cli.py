@@ -819,6 +819,20 @@ def cmd_start(args):
         else:
             role = "coordinator"
 
+    explicit_role = getattr(args, "role", None)
+    cfg_changed = False
+    if explicit_role == "coordinator":
+        if not cfg["roles"].get("coordinator"):
+            cfg["roles"]["coordinator"] = True
+            cfg_changed = True
+        if (
+            cfg["roles"].get("worker", True)
+            and cfg["roles"].get("worker_target") == "remote"
+            and not cfg.get("remote_address")
+        ):
+            cfg["roles"]["worker_target"] = "local"
+            cfg_changed = True
+
     port = getattr(args, "port", None)
     host = getattr(args, "host", None)
     if port is not None or host is not None:
@@ -827,6 +841,8 @@ def cmd_start(args):
             cfg["network"]["advertise_host"] = host
         if port is not None:
             cfg["network"]["port"] = int(port)
+        cfg_changed = True
+    if cfg_changed:
         config.save(cfg)
 
     foreground = bool(getattr(args, "foreground", False))
