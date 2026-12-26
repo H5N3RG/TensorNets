@@ -19,6 +19,7 @@ import config
 import radar
 import server
 import server_state
+import server_workers
 
 
 @pytest.fixture()
@@ -47,7 +48,7 @@ def isolated_env(tmp_path, monkeypatch):
         peers_file=state / "peers.json",
         get_config=lambda: server_state.settings,
         save_config=config.save,
-        on_outbound_approved=server._on_radar_outbound_approved,
+        on_outbound_approved=server_workers._on_radar_outbound_approved,
         rate_limit_enabled=False,
     )
     monkeypatch.setattr(server_state, "radar_manager", mgr)

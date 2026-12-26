@@ -19,6 +19,7 @@ import config
 import radar
 import server
 import server_state
+import server_workers
 
 
 class TestLocalWorkerAndRadarPanel(unittest.TestCase):
@@ -66,8 +67,8 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
             get_config=lambda: dict(server_state.settings),
             save_config=config.save,
             on_event=lambda *_a, **_k: None,
-            on_outbound_approved=server._on_radar_outbound_approved,
-            on_inbound_changed=server._sync_radar_peer_worker,
+            on_outbound_approved=server_workers._on_radar_outbound_approved,
+            on_inbound_changed=server_workers._sync_radar_peer_worker,
             rate_limit_enabled=False,
         )
         self.client = server.app.test_client()
