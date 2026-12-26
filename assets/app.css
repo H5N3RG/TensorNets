@@ -1494,3 +1494,132 @@ details.advanced h3 {
   background:var(--surface2);
   cursor:pointer
 }
+
+/* --- Expanding-Grid Collapsible Cards --- */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: start;
+  margin: 0 0 16px;
+}
+
+.card-grid > .card {
+  margin: 0;
+}
+
+.collapsible-card {
+  padding: 0;
+  overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.collapsible-card:hover {
+  border-color: var(--accent);
+}
+
+.collapsible-card.is-expanded {
+  grid-column: 1 / -1;
+  border-color: var(--accent);
+}
+
+.collapsible-card > .card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 15px 18px;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+  transition: background .15s ease;
+}
+
+.collapsible-card > .card-header:hover {
+  background: var(--surface2);
+}
+
+.collapsible-card > .card-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.collapsible-card.is-expanded > .card-header {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface2);
+}
+
+.card-header-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.card-header-main h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.card-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--surface2);
+  color: var(--muted);
+  font-size: 12px;
+  flex-shrink: 0;
+  transition: transform .16s ease, color .15s ease, background .15s ease;
+}
+
+.collapsible-card.is-expanded .card-chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.card-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.collapsible-card > .card-body {
+  display: none;
+  padding: 18px 20px 20px;
+}
+
+.collapsible-card.is-expanded > .card-body {
+  display: block;
+  animation: cardReveal .16s ease-out;
+}
+
+@keyframes cardReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 640px) {
+  .card-grid {
+    grid-template-columns: 1fr;
+  }
+  .collapsible-card > .card-header {
+    padding: 13px 14px;
+  }
+  .collapsible-card > .card-body {
+    padding: 14px 15px 16px;
+  }
+}

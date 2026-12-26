@@ -402,6 +402,15 @@ $('quick-workers').innerHTML=list.map(([n,v])=>`<div style="display:flex;justify
 if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')$('nodes').innerHTML=list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>';
 const r=s.result;
 $('res').innerHTML=(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.';
+  const onlineCount=list.filter(([,v])=>v.online).length;
+  $('overview-workers-pill').textContent=onlineCount+'/'+list.length+' online';
+  $('overview-workers-pill').className='pill '+(onlineCount>0?'good':'');
+  const curveNames=Object.keys(s.curves||{}).filter(k=>(s.curves[k]||[]).length);
+  const lastCurve=curveNames.length?s.curves[curveNames[0]].at(-1):null;
+  $('overview-loss-pill').textContent=lastCurve?(curveNames[0]+' '+lastCurve[1]):'No curves';
+  const hasRes=Boolean((r.gate&&r.gate.length)||r.merged!==undefined||r.stamm!==undefined||r.baseline!==undefined);
+  $('overview-res-pill').textContent=r.merged!==undefined?('Merged '+r.merged.toFixed(3)):(hasRes?'Ready':'Pending');
+  $('overview-res-pill').className='pill '+(hasRes?'good':'');
 }
 function workerHardware(v){const c=v&&v.capabilities;if(!c)return `<span class="small muted">Hardware: ${esc(v&&v.device||'not reported')}</span>`;
 const mem=[c.vram_gb!=null?`VRAM ${esc(c.vram_gb)} GB`:null,c.ram_gb!=null?`RAM ${esc(c.ram_gb)} GB`:null].filter(Boolean).join(' · ');
@@ -585,7 +594,7 @@ catch(e) {
 
 
 let bidxData=null,bidxLoading=false;
-function brokerIndexVisible(){const pg=$('page-network'),pnl=$('net-panel-index');return !!pg&&!pg.hidden&&currentNetTab==='index'&&!!pnl&&!pnl.hidden&&!document.hidden}
+function brokerIndexVisible(){const pg=$('page-network'),pnl=$('net-panel-index'),card=$('bidx-card');return !!pg&&!pg.hidden&&currentNetTab==='index'&&!!pnl&&!pnl.hidden&&(!card||card.classList.contains('is-expanded'))&&!document.hidden}
 function bidxTime(ts){const n=Number(ts);if(!n)return '–';const d=new Date(n*1000),age=Math.max(0,Math.round(Date.now()/1000-n));const rel=age<60?age+' s ago':(age<3600?Math.round(age/60)+' min ago':Math.round(age/3600)+' h ago');return d.toLocaleString()+' ('+rel+')'}
 function bidxHardware(n){const h=n.hardware||{},parts=[];const b=(h.backends||[]).map(x=>String(x).toUpperCase());if(b.length)parts.push(b.join('/'));if(h.total_vram_gb)parts.push(h.total_vram_gb+' GB VRAM');if(h.total_ram_gb)parts.push(h.total_ram_gb+' GB RAM');if((h.precisions||[]).length)parts.push((h.precisions||[]).join(', '));return parts.join(' · ')||'–'}
 function bidxRunsText(n){return (n.runs||[]).map(r=>[r.label,r.run_id,r.status,r.model_size,r.slots_occupied+'/'+r.slots_total].join(' ')).join(' ')}
@@ -785,6 +794,12 @@ function renderProviderSelects(){
 
 function renderProvidersList(){
   const box=$('agent-provider-list');
+  const pill=$('agent-providers-pill');
+  if(pill){
+    const n=agentProviders.length;
+    pill.textContent=n+(n===1?' provider':' providers');
+    pill.className='pill '+(n>0?'good':'');
+  }
   if(!agentProviders.length){
     box.innerHTML='<div class="empty">No providers configured yet. Add an OpenAI-compatible endpoint, Anthropic API (API key), or Sign in with ChatGPT below.</div>';
     return;
@@ -1837,3 +1852,37 @@ if($('hf-save-btn'))$('hf-save-btn').onclick=async()=>{
     if(st)st.textContent='Save failed: '+err.message;
   }
 };
+
+// --- Expanding-Grid Collapsible Cards ---
+function toggleCollapsibleCard(card, force) {
+  if (!card) return;
+  const expand = typeof force === 'boolean' ? force : !card.classList.contains('is-expanded');
+  card.classList.toggle('is-expanded', expand);
+  const hdr = card.querySelector(':scope > .card-header');
+  if (hdr) hdr.setAttribute('aria-expanded', String(expand));
+  if (expand) {
+    const key = card.dataset.collapsible || '';
+    if (key === 'overview-loss' && lastState) {
+      draw(lastState.curves || {});
+    } else if (key === 'net-index') {
+      loadBrokerIndex().catch(() => {});
+    } else if (key.startsWith('agent-') && !agentConfig) {
+      loadAgentConfig().catch(() => {});
+    }
+  }
+}
+
+document.addEventListener('click', e => {
+  const hdr = e.target.closest('.collapsible-card > .card-header');
+  if (!hdr) return;
+  if (e.target.closest('button, a, input, select, textarea, label')) return;
+  toggleCollapsibleCard(hdr.closest('.collapsible-card'));
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const hdr = e.target.closest('.collapsible-card > .card-header');
+  if (!hdr || e.target !== hdr) return;
+  e.preventDefault();
+  toggleCollapsibleCard(hdr.closest('.collapsible-card'));
+});

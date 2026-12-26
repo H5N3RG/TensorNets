@@ -34,16 +34,21 @@
 </aside><main><header><div><span class="eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><p class="muted" id="status">Connecting …</p></div><div class="header-tools"><span id="server-pill" class="pill">Coordinator</span><button id="agent-toggle" class="log-toggle" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div></header>
 <section class="page" id="page-overview">
 <div class="metrics"><div class="metric"><div class="eyebrow">Workers online</div><strong id="metric-online">–</strong><span class="small muted" id="metric-total">– registered</span></div><div class="metric"><div class="eyebrow">Selected</div><strong id="metric-selected">–</strong><span class="small muted">Enabled workers</span></div><div class="metric"><div class="eyebrow">Jobs</div><strong id="metric-jobs">–</strong><span class="small muted">Queued / active</span></div><div class="metric"><div class="eyebrow">Corpus</div><strong id="metric-corpus">–</strong><span class="small muted">Training data</span></div></div>
-<div class="split"><div class="card"><div class="cardhead"><h2>Model architecture</h2><span class="pill" id="model-count">– weights</span></div><svg id="arch-diagram" viewBox="0 0 400 196" aria-label="Trunk and experts"><path id="trunk" class="br" stroke-width="22" d="M200 176V112"/><g id="arch-experts"></g><text id="arch-trunk-label" x="200" y="192" fill="currentColor" font-size="11" text-anchor="middle">Trunk</text></svg><div class="controls"><button id="merge" class="primary">Evaluate &amp; merge experts</button><label class="inline-field">Steps override<input id="steps-override" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label></div><p class="small muted" id="arch-summary"></p></div><div class="card"><h2>Training · Loss</h2><canvas id="c" width="800" height="240"></canvas><div id="leg" class="small muted"></div></div></div>
-<div class="card"><h2>Results</h2><div id="res" class="muted">Available after merging.</div></div>
-<div class="card"><div class="cardhead"><h2>Worker overview</h2><button class="subtle" data-page="workers">All workers</button></div><div id="quick-workers" class="muted">No workers yet.</div></div>
+<div class="card-grid">
+<div class="card collapsible-card" data-collapsible="overview-arch"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Model architecture</h2></div><div class="card-header-meta"><span class="pill" id="model-count">– weights</span></div></div><div class="card-body"><svg id="arch-diagram" viewBox="0 0 400 196" aria-label="Trunk and experts"><path id="trunk" class="br" stroke-width="22" d="M200 176V112"/><g id="arch-experts"></g><text id="arch-trunk-label" x="200" y="192" fill="currentColor" font-size="11" text-anchor="middle">Trunk</text></svg><div class="controls"><button id="merge" class="primary">Evaluate &amp; merge experts</button><label class="inline-field">Steps override<input id="steps-override" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label></div><p class="small muted" id="arch-summary"></p></div></div>
+<div class="card collapsible-card" data-collapsible="overview-loss"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training · Loss</h2></div><div class="card-header-meta"><span class="pill" id="overview-loss-pill">No curves</span></div></div><div class="card-body"><canvas id="c" width="800" height="240"></canvas><div id="leg" class="small muted"></div></div></div>
+<div class="card collapsible-card" data-collapsible="overview-results"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Results</h2></div><div class="card-header-meta"><span class="pill" id="overview-res-pill">Pending</span></div></div><div class="card-body"><div id="res" class="muted">Available after merging.</div></div></div>
+<div class="card collapsible-card" data-collapsible="overview-workers"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Worker overview</h2></div><div class="card-header-meta"><span class="pill" id="overview-workers-pill">0 online</span><button class="subtle" data-page="workers">All workers</button></div></div><div class="card-body"><div id="quick-workers" class="muted">No workers yet.</div></div></div>
+</div>
 </section>
 <section class="page" id="page-instance" hidden>
-<div class="card"><div class="cardhead"><h2>Instance identity &amp; roles</h2><span id="instance-id-pill" class="pill">ID …</span></div><p class="muted">Coordinator and worker roles can be enabled independently. The web server remains available; changes do not require a service restart.</p><form id="roles-form"><div class="grid"><label class="field span2">Instance name<input id="instance-name" type="text" maxlength="64" placeholder="e.g. my-homelab-node"><span class="small">Visible on Radar, Federation, and cluster status.</span></label><label class="field"><span><input id="role-coordinator" type="checkbox"> Coordinator / Master server</span><span class="small">Manages workers, corpus and training jobs.</span></label><label class="field"><span><input id="role-worker" type="checkbox"> Worker</span><span class="small">Provides local computing resources.</span></label><label class="field"><span><input id="role-broker" type="checkbox"> Broker</span><span class="small">Optional federation control plane for connecting Coordinator networks.</span></label><label class="field">Worker target<select id="role-target"><option value="local">Local coordinator</option><option value="remote">Remote coordinator</option></select></label><label class="field">Compute device<select id="role-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field">Training precision<select id="role-precision"><option value="auto">Automatic (fp32)</option><option value="fp32">fp32</option><option value="bf16">bf16</option><option value="fp16">fp16</option></select><span class="small">auto keeps fp32; bf16/fp16 use mixed precision where supported.</span></label><label class="field">Merge / evaluation device<select id="role-merge-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select><span class="small">Falls back to CPU if the chosen accelerator is unavailable.</span></label></div><p id="coordinator-hardware" class="small muted"></p><p class="small muted">Role changes do not interrupt running jobs. The coordinator can be disabled once jobs finish; a remote worker completes its current job before switching.</p><button class="primary" type="submit">Apply roles</button> <span id="role-message" class="status-text"></span></form><p id="runtime-state" class="muted"></p></div>
-<div class="card" id="hardware-audit-card"><div class="cardhead"><h2>Hardware Audit &amp; Recommendations</h2><div class="controls"><button id="hw-audit-refresh" type="button" class="subtle">Refresh audit</button><button id="hw-open-wizard" type="button" class="primary">Run Setup Wizard</button></div></div><p class="muted">Live system probe and backend/preset recommendations (same engine as <code>setup.sh</code> and <code>tns doctor</code>).</p><div id="hw-audit-grid" class="audit-grid"><div class="muted small">Running hardware audit …</div></div><div id="hw-audit-reasons" class="small muted"></div></div>
-<div class="card" id="remote-coordinator-card"><h2>Remote coordinator</h2><p class="muted">Enter the coordinator address and its cluster token when joining for the first time. The worker registers automatically and retains the connection settings.</p><form id="remote-form"><div class="grid"><label class="field">Coordinator IP:port<input id="remote-address" placeholder="192.168.8.100:8700" required autocomplete="off"></label><label class="field">Cluster token (first join only)<input id="remote-token" type="password" placeholder="Coordinator token" autocomplete="off"></label></div><p><button class="primary" type="submit">Connect to coordinator</button></p></form><p id="remote-status" class="status-text"></p><p id="remote-message" role="status" class="status-text"></p><p id="own-address" class="muted"></p><p class="small muted">Prefer tokenless IP:port pairing? <button type="button" class="subtle" data-page="network" data-net-tab-jump="radar">Open Network · Radar &amp; Firewall</button></p></div>
+<div class="card-grid">
+<div class="card collapsible-card" data-collapsible="instance-roles"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Instance identity &amp; roles</h2></div><div class="card-header-meta"><span id="instance-id-pill" class="pill">ID …</span></div></div><div class="card-body"><p class="muted">Coordinator and worker roles can be enabled independently. The web server remains available; changes do not require a service restart.</p><form id="roles-form"><div class="grid"><label class="field span2">Instance name<input id="instance-name" type="text" maxlength="64" placeholder="e.g. my-homelab-node"><span class="small">Visible on Radar, Federation, and cluster status.</span></label><label class="field"><span><input id="role-coordinator" type="checkbox"> Coordinator / Master server</span><span class="small">Manages workers, corpus and training jobs.</span></label><label class="field"><span><input id="role-worker" type="checkbox"> Worker</span><span class="small">Provides local computing resources.</span></label><label class="field"><span><input id="role-broker" type="checkbox"> Broker</span><span class="small">Optional federation control plane for connecting Coordinator networks.</span></label><label class="field">Worker target<select id="role-target"><option value="local">Local coordinator</option><option value="remote">Remote coordinator</option></select></label><label class="field">Compute device<select id="role-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field">Training precision<select id="role-precision"><option value="auto">Automatic (fp32)</option><option value="fp32">fp32</option><option value="bf16">bf16</option><option value="fp16">fp16</option></select><span class="small">auto keeps fp32; bf16/fp16 use mixed precision where supported.</span></label><label class="field">Merge / evaluation device<select id="role-merge-device"><option value="auto">Automatic (best available)</option><option value="cuda">CUDA / ROCm GPU</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select><span class="small">Falls back to CPU if the chosen accelerator is unavailable.</span></label></div><p id="coordinator-hardware" class="small muted"></p><p class="small muted">Role changes do not interrupt running jobs. The coordinator can be disabled once jobs finish; a remote worker completes its current job before switching.</p><button class="primary" type="submit">Apply roles</button> <span id="role-message" class="status-text"></span></form><p id="runtime-state" class="muted"></p></div></div>
+<div class="card collapsible-card" id="hardware-audit-card" data-collapsible="instance-hw"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Hardware Audit &amp; Recommendations</h2></div><div class="card-header-meta"><div class="controls"><button id="hw-audit-refresh" type="button" class="subtle">Refresh audit</button><button id="hw-open-wizard" type="button" class="primary">Run Setup Wizard</button></div></div></div><div class="card-body"><p class="muted">Live system probe and backend/preset recommendations (same engine as <code>setup.sh</code> and <code>tns doctor</code>).</p><div id="hw-audit-grid" class="audit-grid"><div class="muted small">Running hardware audit …</div></div><div id="hw-audit-reasons" class="small muted"></div></div></div>
+<div class="card collapsible-card" id="remote-coordinator-card" data-collapsible="instance-remote"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Remote coordinator</h2></div></div><div class="card-body"><p class="muted">Enter the coordinator address and its cluster token when joining for the first time. The worker registers automatically and retains the connection settings.</p><form id="remote-form"><div class="grid"><label class="field">Coordinator IP:port<input id="remote-address" placeholder="192.168.8.100:8700" required autocomplete="off"></label><label class="field">Cluster token (first join only)<input id="remote-token" type="password" placeholder="Coordinator token" autocomplete="off"></label></div><p><button class="primary" type="submit">Connect to coordinator</button></p></form><p id="remote-status" class="status-text"></p><p id="remote-message" role="status" class="status-text"></p><p id="own-address" class="muted"></p><p class="small muted">Prefer tokenless IP:port pairing? <button type="button" class="subtle" data-page="network" data-net-tab-jump="radar">Open Network · Radar &amp; Firewall</button></p></div></div>
+</div>
 </section>
-<section class="page" id="page-workers" hidden><div class="card"><div class="cardhead"><h2>Registered workers</h2><span id="worker-count" class="pill">0 workers</span></div><p class="muted">The coordinator automatically appears as a local worker. Assign a slot and enable the worker before starting a training job.</p><label class="inline-field">Steps override<input id="steps-override-workers" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label><div id="nodes" class="worker-list"></div></div></section>
+<section class="page" id="page-workers" hidden><div class="card-grid"><div class="card collapsible-card" data-collapsible="workers-list"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Registered workers</h2></div><div class="card-header-meta"><span id="worker-count" class="pill">0 workers</span></div></div><div class="card-body"><p class="muted">The coordinator automatically appears as a local worker. Assign a slot and enable the worker before starting a training job.</p><label class="inline-field">Steps override<input id="steps-override-workers" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label><div id="nodes" class="worker-list"></div></div></div></div></section>
 <section class="page" id="page-network" hidden>
 <div class="subtabs" role="tablist" aria-label="Network sections">
   <button type="button" role="tab" id="net-tab-btn-radar" data-net-tab="radar" aria-selected="true">Radar &amp; Firewall <span id="radar-subtab-badge" class="nav-badge" hidden>0</span></button>
@@ -53,8 +58,10 @@
 </div>
 
 <div id="net-panel-radar">
-  <div class="card">
-    <div class="cardhead"><h2>Direct IP Connect</h2><span id="radar-identity-pill" class="pill">Loading identity …</span></div>
+<div class="card-grid">
+  <div class="card collapsible-card" data-collapsible="radar-connect">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Direct IP Connect</h2></div><div class="card-header-meta"><span id="radar-identity-pill" class="pill">Loading identity …</span></div></div>
+    <div class="card-body">
     <p class="muted">Connect this instance to a <b>Broker</b> or directly to a <b>Coordinator</b> using only its <code>IP:port</code> — no manual token copy-pasting. Per-peer credentials are negotiated automatically once approved by the remote Firewall.</p>
     <form id="radar-connect-form">
       <div class="grid">
@@ -72,26 +79,32 @@
     <h3 style="margin-top:18px">LAN Radar (discovered peers) <span id="radar-lan-status" class="pill" style="margin-left:6px">Checking …</span></h3>
     <p id="radar-loopback-warn" class="small" style="color:var(--warn,#d29a35);margin:6px 0" hidden>This instance is bound to <code>127.0.0.1</code> (loopback only). Remote LAN peers cannot reach it — bind to <code>0.0.0.0</code> in <b>Bind &amp; Ports</b> or start with <code>--host 0.0.0.0</code>.</p>
     <div id="radar-discovered-list" class="muted small">No LAN peers discovered yet.</div>
+    </div>
   </div>
 
-  <div class="card" id="radar-pending-card">
-    <div class="cardhead"><h2>Pending Approvals</h2><span id="radar-pending-count" class="pill">0 pending</span></div>
+  <div class="card collapsible-card" id="radar-pending-card" data-collapsible="radar-pending">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Pending Approvals</h2></div><div class="card-header-meta"><span id="radar-pending-count" class="pill">0 pending</span></div></div>
+    <div class="card-body">
     <p class="muted">Incoming connection requests waiting for your decision. Approving automatically exchanges a unique per-peer secret.</p>
     <div id="radar-pending-list" class="muted small">No pending knocks.</div>
+    </div>
   </div>
 
-  <div class="card">
-    <div class="cardhead"><h2>Approved Peers</h2><span id="radar-approved-count" class="pill">0 approved</span></div>
+  <div class="card collapsible-card" data-collapsible="radar-approved">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Approved Peers</h2></div><div class="card-header-meta"><span id="radar-approved-count" class="pill">0 approved</span></div></div>
+    <div class="card-body">
     <p class="muted">Peers currently authorized to talk to this instance. Revoking or banning invalidates their credentials immediately.</p>
     <div id="radar-approved-list" class="muted small">No approved peers yet.</div>
     <details id="radar-banned-details" style="margin-top:14px">
       <summary class="small muted" style="cursor:pointer">Rejected / Revoked / Banned (<span id="radar-banned-count">0</span>)</summary>
       <div id="radar-banned-list" class="muted small" style="margin-top:10px">None.</div>
     </details>
+    </div>
   </div>
 
-  <div class="card">
-    <div class="cardhead"><h2>Firewall Policy</h2><span id="radar-fw-mode-pill" class="pill">manual</span></div>
+  <div class="card collapsible-card" data-collapsible="radar-fw">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Firewall Policy</h2></div><div class="card-header-meta"><span id="radar-fw-mode-pill" class="pill">manual</span></div></div>
+    <div class="card-body">
     <p class="muted">Control whether and how many other TensorNets instances may connect to this instance.</p>
     <form id="radar-fw-form">
       <div class="grid">
@@ -117,7 +130,9 @@
         <span id="radar-fw-msg" class="status-text"></span>
       </div>
     </form>
+    </div>
   </div>
+</div>
 </div>
 
 <div id="net-panel-federation" hidden>
@@ -127,23 +142,30 @@
       <button type="button" class="subtle" data-net-tab-jump="radar">Open Radar &amp; Firewall</button>
     </div>
   </div>
-<div class="card"><div class="cardhead"><h2>Federation · Coordinator to Broker</h2><span id="fed-reg-pill" class="pill">Standalone</span></div><p class="muted">Optional federation lets autonomous Coordinators register aggregate capacity with a Broker and request multi-network runs. Artifacts always transfer directly between Coordinators, never through the Broker.</p><form id="fed-config-form"><div class="grid"><label class="field"><span><input id="fed-enabled" type="checkbox"> Enable federation client</span><span class="small">Register and send periodic heartbeats to the active Broker.</span></label><label class="field">Broker URL<input id="fed-url" type="url" placeholder="http://192.168.1.10:8710" autocomplete="off"></label><label class="field">Broker token<input id="fed-token" type="password" placeholder="Broker auth token" autocomplete="off"></label><label class="field">Network name<input id="fed-network-name" type="text" maxlength="64" placeholder="e.g. homelab-cluster"></label><label class="field"><span><input id="fed-share-capacity" type="checkbox"> Share capacity</span><span class="small">Allow the Broker to match federated leases to this network.</span></label><label class="field">Max concurrent leases<input id="fed-max-leases" type="number" min="0" max="1000" step="1" value="2"></label><label class="field"><span><input id="fed-auto-accept" type="checkbox"> Auto-accept leases</span><span class="small">Accept matched leases automatically on heartbeat.</span></label></div><div class="controls"><button class="primary" type="submit">Save federation settings</button><button id="fed-register-btn" type="button" class="subtle">Register now</button><span id="fed-config-msg" class="status-text"></span></div></form><p id="fed-client-status" class="small muted"></p></div>
-<div class="card" id="fed-broker-card" hidden><div class="cardhead"><h2>Broker Control Plane</h2><span id="fed-broker-summary" class="pill">0 networks</span></div><p class="small muted">This instance has the <b>Broker</b> role enabled. Coordinators authenticate with the Broker token below (separate from your local worker token).</p><div class="controls"><label class="field" style="flex:1">Broker token<input id="fed-broker-token" type="text" readonly></label><button id="fed-copy-broker-token" type="button" class="subtle">Copy token</button></div><h3>Connected networks</h3><div id="fed-networks-list" class="muted small">No networks registered yet.</div><h3>Broker runs</h3><div id="fed-broker-runs-list" class="muted small">No federated runs yet.</div></div>
-<div class="card"><div class="cardhead"><h2>Request federated run</h2><span class="small muted">Uses current training configuration</span></div><form id="fed-run-form"><div class="grid"><label class="field">Requested slots (blank = all experts)<input id="fed-req-slots" type="number" min="1" max="64" step="1" placeholder="All experts"></label><label class="field">Minimum VRAM (GB, optional)<input id="fed-req-vram" type="number" min="0" step="0.5" placeholder="Any"></label><label class="field">Preferred backend (optional)<select id="fed-req-backend"><option value="">Any backend</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field"><span><input id="fed-req-include-self" type="checkbox"> Allow matching own network</span><span class="small">Include this Coordinator if it shares capacity.</span></label></div><div class="controls"><button class="primary" type="submit">Request federated run</button><span id="fed-run-msg" class="status-text"></span></div></form><div id="fed-requested-runs" class="small muted" style="margin-top:10px"></div></div>
-<div class="card"><div class="cardhead"><h2>Leases</h2><span id="fed-lease-count" class="pill">0 leases</span></div><div id="fed-leases-list" class="muted small">No pending or active leases.</div></div>
+<div class="card-grid">
+<div class="card collapsible-card" data-collapsible="fed-coord"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Federation · Coordinator to Broker</h2></div><div class="card-header-meta"><span id="fed-reg-pill" class="pill">Standalone</span></div></div><div class="card-body"><p class="muted">Optional federation lets autonomous Coordinators register aggregate capacity with a Broker and request multi-network runs. Artifacts always transfer directly between Coordinators, never through the Broker.</p><form id="fed-config-form"><div class="grid"><label class="field"><span><input id="fed-enabled" type="checkbox"> Enable federation client</span><span class="small">Register and send periodic heartbeats to the active Broker.</span></label><label class="field">Broker URL<input id="fed-url" type="url" placeholder="http://192.168.1.10:8710" autocomplete="off"></label><label class="field">Broker token<input id="fed-token" type="password" placeholder="Broker auth token" autocomplete="off"></label><label class="field">Network name<input id="fed-network-name" type="text" maxlength="64" placeholder="e.g. homelab-cluster"></label><label class="field"><span><input id="fed-share-capacity" type="checkbox"> Share capacity</span><span class="small">Allow the Broker to match federated leases to this network.</span></label><label class="field">Max concurrent leases<input id="fed-max-leases" type="number" min="0" max="1000" step="1" value="2"></label><label class="field"><span><input id="fed-auto-accept" type="checkbox"> Auto-accept leases</span><span class="small">Accept matched leases automatically on heartbeat.</span></label></div><div class="controls"><button class="primary" type="submit">Save federation settings</button><button id="fed-register-btn" type="button" class="subtle">Register now</button><span id="fed-config-msg" class="status-text"></span></div></form><p id="fed-client-status" class="small muted"></p></div></div>
+<div class="card collapsible-card" id="fed-broker-card" hidden data-collapsible="fed-broker"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Broker Control Plane</h2></div><div class="card-header-meta"><span id="fed-broker-summary" class="pill">0 networks</span></div></div><div class="card-body"><p class="small muted">This instance has the <b>Broker</b> role enabled. Coordinators authenticate with the Broker token below (separate from your local worker token).</p><div class="controls"><label class="field" style="flex:1">Broker token<input id="fed-broker-token" type="text" readonly></label><button id="fed-copy-broker-token" type="button" class="subtle">Copy token</button></div><h3>Connected networks</h3><div id="fed-networks-list" class="muted small">No networks registered yet.</div><h3>Broker runs</h3><div id="fed-broker-runs-list" class="muted small">No federated runs yet.</div></div></div>
+<div class="card collapsible-card" data-collapsible="fed-req"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Request federated run</h2></div><div class="card-header-meta"><span class="small muted">Uses current training configuration</span></div></div><div class="card-body"><form id="fed-run-form"><div class="grid"><label class="field">Requested slots (blank = all experts)<input id="fed-req-slots" type="number" min="1" max="64" step="1" placeholder="All experts"></label><label class="field">Minimum VRAM (GB, optional)<input id="fed-req-vram" type="number" min="0" step="0.5" placeholder="Any"></label><label class="field">Preferred backend (optional)<select id="fed-req-backend"><option value="">Any backend</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field"><span><input id="fed-req-include-self" type="checkbox"> Allow matching own network</span><span class="small">Include this Coordinator if it shares capacity.</span></label></div><div class="controls"><button class="primary" type="submit">Request federated run</button><span id="fed-run-msg" class="status-text"></span></div></form><div id="fed-requested-runs" class="small muted" style="margin-top:10px"></div></div></div>
+<div class="card collapsible-card" data-collapsible="fed-leases"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Leases</h2></div><div class="card-header-meta"><span id="fed-lease-count" class="pill">0 leases</span></div></div><div class="card-body"><div id="fed-leases-list" class="muted small">No pending or active leases.</div></div></div>
+</div>
 </div>
 
 <div id="net-panel-index" hidden>
-<div class="card"><div class="cardhead"><h2>Broker Index</h2><span id="bidx-state-pill" class="pill">Loading …</span></div>
+<div class="card-grid">
+<div class="card collapsible-card" id="bidx-card" data-collapsible="net-index"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Broker Index</h2></div><div class="card-header-meta"><span id="bidx-state-pill" class="pill">Loading …</span></div></div><div class="card-body">
 <p class="muted">Participating Coordinator networks known to the Broker, like a BitTorrent tracker. Read-only: shows network status, workers, aggregated hardware and open or running runs. Tokens, addresses, paths and corpus contents are never listed.</p>
 <div class="controls"><label class="field bidx-search">Search<input id="bidx-search" type="search" placeholder="Filter by network, status, hardware or run …" autocomplete="off"></label><button id="bidx-refresh" type="button" class="subtle">Refresh</button><span id="bidx-updated" class="small muted"></span></div>
 <p id="bidx-state" role="status" class="status-text"></p>
 <div id="bidx-table" class="bidx-scroll"></div>
-<p class="small muted" id="bidx-auto">Updates automatically while this view is open.</p></div>
+<p class="small muted" id="bidx-auto">Updates automatically while this view is open.</p></div></div>
+</div>
 </div>
 
 <div id="net-panel-bind" hidden>
-<div class="card"><h2>Server and addresses</h2><p id="network-info" class="muted">Loading configuration …</p><form id="network-form"><div class="grid"><label class="field">Bind IP (after restart)<input id="bind-host" required placeholder="192.168.1.10"></label><label class="field">Port (after restart)<input id="port" type="number" min="1" max="65535" required></label><label class="field">Advertised worker address / DNS<input id="advertise-host" required></label><label class="field">WAN IP (optional, for future use)<input id="wan-ip" placeholder="Not configured yet"></label></div><h2 style="margin-top:22px">Broker servers · optional federation</h2><div class="grid"><label class="field span2">Broker server list (one URL per line)<textarea id="masters" placeholder="https://master.example.org"></textarea></label><label class="field span2">Active broker server<select id="master-index"><option value="">No broker server</option></select></label></div><p class="small muted">Persistent settings only; no public registration or port forwarding. Bind address and port changes take effect after restart.</p><button class="primary" type="submit">Save network settings</button> <span id="config-status" class="status-text"></span></form></div><div class="card"><h2>Alternative: manual worker connection</h2><pre class="join" id="join"></pre></div>
+<div class="card-grid">
+<div class="card collapsible-card" data-collapsible="bind-server"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Server and addresses</h2></div></div><div class="card-body"><p id="network-info" class="muted">Loading configuration …</p><form id="network-form"><div class="grid"><label class="field">Bind IP (after restart)<input id="bind-host" required placeholder="192.168.1.10"></label><label class="field">Port (after restart)<input id="port" type="number" min="1" max="65535" required></label><label class="field">Advertised worker address / DNS<input id="advertise-host" required></label><label class="field">WAN IP (optional, for future use)<input id="wan-ip" placeholder="Not configured yet"></label></div><h2 style="margin-top:22px">Broker servers · optional federation</h2><div class="grid"><label class="field span2">Broker server list (one URL per line)<textarea id="masters" placeholder="https://master.example.org"></textarea></label><label class="field span2">Active broker server<select id="master-index"><option value="">No broker server</option></select></label></div><p class="small muted">Persistent settings only; no public registration or port forwarding. Bind address and port changes take effect after restart.</p><button class="primary" type="submit">Save network settings</button> <span id="config-status" class="status-text"></span></form></div></div>
+<div class="card collapsible-card" data-collapsible="bind-manual"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Alternative: manual worker connection</h2></div></div><div class="card-body"><pre class="join" id="join"></pre></div></div>
+</div>
 </div>
 </section>
 <section class="page" id="page-data" hidden>
@@ -160,8 +182,10 @@
 </div>
 
 <div id="data-panel-local">
-  <div class="card">
-    <h2>Training corpus</h2>
+<div class="card-grid">
+  <div class="card collapsible-card" data-collapsible="data-local">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training corpus</h2></div></div>
+    <div class="card-body">
     <p id="corpus-info" class="muted"></p>
     <div class="controls">
       <input id="corpus-file" type="file" accept=".txt,text/plain">
@@ -170,15 +194,16 @@
     </div>
     <p id="sample-info" class="small muted"></p>
     <p id="sample-status" role="status" class="status-text"></p>
+    </div>
   </div>
+</div>
 </div>
 
 <div id="data-panel-hf" hidden>
-  <div class="card">
-    <div class="cardhead">
-      <h2>Hugging Face dataset browser</h2>
-      <span class="small muted">Curated pretraining presets &amp; live Hub search</span>
-    </div>
+<div class="card-grid">
+  <div class="card collapsible-card" data-collapsible="hf-browser">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Hugging Face dataset browser</h2></div><div class="card-header-meta"><span class="small muted">Presets &amp; Hub search</span></div></div>
+    <div class="card-body">
     <div class="controls">
       <input id="hf-search-input" type="search" placeholder="Search Hugging Face datasets..." style="flex:1;min-width:220px">
       <button type="button" id="hf-search-btn" class="primary">Search Hub</button>
@@ -187,20 +212,21 @@
     <div id="hf-search-results" class="hf-results"></div>
     <h3 style="margin-top:16px">Curated pretraining presets</h3>
     <div id="hf-presets" class="hf-preset-grid"></div>
+    </div>
   </div>
 
-  <div class="card">
-    <div class="cardhead">
-      <h2>Corpus mixer</h2>
-      <span class="small muted" id="hf-mixer-summary">No datasets selected</span>
-    </div>
+  <div class="card collapsible-card" data-collapsible="hf-mixer">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Corpus mixer</h2></div><div class="card-header-meta"><span class="small muted" id="hf-mixer-summary">No datasets selected</span></div></div>
+    <div class="card-body">
     <div id="hf-mix-bar" class="hf-mix-bar" aria-label="Normalized dataset mix"></div>
     <div id="hf-mix-list" class="hf-mix-list"></div>
     <p id="hf-gated-warn" class="small status-text" style="color:var(--warn)" hidden></p>
+    </div>
   </div>
 
-  <div class="card">
-    <h2>Token budget &amp; acquisition mode</h2>
+  <div class="card collapsible-card" data-collapsible="hf-budget">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Token budget &amp; acquisition mode</h2></div></div>
+    <div class="card-body">
     <div class="grid">
       <label class="field">Global token budget (millions)
         <div class="controls" style="margin-top:4px">
@@ -224,28 +250,26 @@
       <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="stream"> <span><b>Streaming – On demand</b><br><span class="small muted">Stream directly without keeping a local tokenized shard cache on workers.</span></span></label>
       <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="local"> <span><b>Local cache</b><br><span class="small muted">Materialize and reuse local uint32 tokenized cache files per worker.</span></span></label>
     </div>
+    </div>
   </div>
 
-  <div class="card">
-    <div class="cardhead">
-      <h2>Dataset manifest preview</h2>
-      <div class="controls">
-        <button type="button" id="hf-manifest-refresh">Refresh preview</button>
-        <button type="button" id="hf-manifest-copy">Copy manifest</button>
-        <button type="button" id="hf-save-btn" class="primary">Save data provider</button>
-      </div>
-    </div>
+  <div class="card collapsible-card" data-collapsible="hf-manifest">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Dataset manifest preview</h2></div><div class="card-header-meta"><div class="controls"><button type="button" id="hf-manifest-refresh">Refresh preview</button><button type="button" id="hf-manifest-copy">Copy manifest</button><button type="button" id="hf-save-btn" class="primary">Save data provider</button></div></div></div>
+    <div class="card-body">
     <pre id="hf-manifest-preview" class="join">Add at least one dataset source to generate a manifest.</pre>
     <p id="hf-save-status" role="status" class="status-text"></p>
+    </div>
   </div>
+</div>
 </div>
 </section>
 <section class="page" id="page-training" hidden>
-<div class="card"><div class="cardhead"><h2>Training presets</h2><span class="pill" id="training-preset-pill">default</span></div>
+<div class="card-grid">
+<div class="card collapsible-card" data-collapsible="training-presets"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training presets</h2></div><div class="card-header-meta"><span class="pill" id="training-preset-pill">default</span></div></div><div class="card-body">
 <p class="muted">Pick a preset to fill in the architecture and hyperparameters. <b>default</b> matches the classic TensorNets setup; <b>laptop-cpu</b> is a quick first run for beginners. Fine-tune anything under Advanced.</p>
 <div id="preset-cards" class="preset-grid"><span class="muted">Loading presets …</span></div>
-<p class="small muted">Architecture hash <span class="hash" id="training-arch-hash">–</span> · <span id="training-arch-summary"></span></p></div>
-<div class="card"><div class="cardhead"><h2>Training configuration</h2><span class="pill" id="training-dirty" hidden>Unsaved changes</span></div>
+<p class="small muted">Architecture hash <span class="hash" id="training-arch-hash">–</span> · <span id="training-arch-summary"></span></p></div></div>
+<div class="card collapsible-card" data-collapsible="training-config"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training configuration</h2></div><div class="card-header-meta"><span class="pill" id="training-dirty" hidden>Unsaved changes</span></div></div><div class="card-body">
 <form id="training-form">
 <div class="grid" id="training-beginner"></div>
 <details class="advanced" id="training-advanced"><summary>Advanced · model, experts and hyperparameters</summary>
@@ -256,15 +280,15 @@
 </details>
 <p><button class="primary" type="submit" id="training-save">Save training configuration</button> <button type="button" id="training-reset">Discard changes</button> <span id="training-status" role="status" class="status-text"></span></p>
 <p class="small muted">Changes are rejected while jobs or a merge are running. Changing the architecture starts a new run under <span class="hash">run/&lt;run_id&gt;/</span>.</p>
-</form></div>
+</form></div></div>
+</div>
 </section>
-<section class="page" id="page-inference" hidden><div class="card"><div class="cardhead"><h2>Inference Playground</h2><button id="download-model" class="subtle">Download Safetensors</button></div><p class="muted">Autoregressive text generation using PyTorch on the coordinator. The Nursery model operates on bytes; it is not a chat or instruction model.</p><form id="infer-form"><div class="grid"><label class="field span2">Model variant<select id="infer-model"><option value="">No model trained yet</option></select></label><label class="field span2">Prompt<textarea id="infer-prompt" required placeholder="Once upon a time …"></textarea></label><label class="field">Temperature (0 = deterministic)<input id="infer-temp" type="number" min="0" max="2" step="0.1" value="0.8"></label><label class="field">Output length (bytes)<input id="infer-length" type="number" min="1" max="256" value="64"></label><label class="field">Top-k (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label><label class="field">Seed<input id="infer-seed" type="number" min="0" max="2147483647" value="42"></label></div><p><button id="infer-button" type="submit" class="primary">Generate continuation</button> <button id="compare-button" type="button">Compare trunk and merged model</button></p><p id="infer-status" role="status" class="status-text"></p></form></div><div id="infer-output" class="card" hidden><h2>Generated continuation</h2><div id="infer-results"></div></div></section>
+<section class="page" id="page-inference" hidden><div class="card-grid"><div class="card collapsible-card" data-collapsible="inference-play"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Playground</h2></div><div class="card-header-meta"><button id="download-model" class="subtle">Download Safetensors</button></div></div><div class="card-body"><p class="muted">Autoregressive text generation using PyTorch on the coordinator. The Nursery model operates on bytes; it is not a chat or instruction model.</p><form id="infer-form"><div class="grid"><label class="field span2">Model variant<select id="infer-model"><option value="">No model trained yet</option></select></label><label class="field span2">Prompt<textarea id="infer-prompt" required placeholder="Once upon a time …"></textarea></label><label class="field">Temperature (0 = deterministic)<input id="infer-temp" type="number" min="0" max="2" step="0.1" value="0.8"></label><label class="field">Output length (bytes)<input id="infer-length" type="number" min="1" max="256" value="64"></label><label class="field">Top-k (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label><label class="field">Seed<input id="infer-seed" type="number" min="0" max="2147483647" value="42"></label></div><p><button id="infer-button" type="submit" class="primary">Generate continuation</button> <button id="compare-button" type="button">Compare trunk and merged model</button></p><p id="infer-status" role="status" class="status-text"></p></form></div></div></div><div id="infer-output" class="card" hidden><h2>Generated continuation</h2><div id="infer-results"></div></div></section>
 <section class="page" id="page-agent" hidden>
-<div class="card">
-  <div class="cardhead">
-    <h2>Providers &amp; Endpoints</h2>
-    <button id="agent-open-drawer-from-cfg" type="button" class="primary">Open Agent Chat</button>
-  </div>
+<div class="card-grid">
+<div class="card collapsible-card" data-collapsible="agent-providers">
+  <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Providers &amp; Endpoints</h2></div><div class="card-header-meta"><span class="pill" id="agent-providers-pill">0 providers</span><button id="agent-open-drawer-from-cfg" type="button" class="primary">Open Agent Chat</button></div></div>
+  <div class="card-body">
   <p class="muted">Configure any OpenAI-compatible endpoint (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, or another TensorNets node), Anthropic API (API key), or official Sign in with ChatGPT. Raw API keys and OAuth tokens are never written to <code>config.json</code>.</p>
   <div id="agent-provider-list" class="muted small">Loading providers …</div>
   <div id="agent-auth-panel" class="pair-card" style="margin-top:14px" hidden>
@@ -299,10 +323,12 @@
       </div>
     </form>
   </div>
+  </div>
 </div>
 
-<div class="card">
-  <div class="cardhead"><h2>Add / Edit Provider</h2><span class="small muted">Pick a preset or enter a custom endpoint</span></div>
+<div class="card collapsible-card" data-collapsible="agent-add">
+  <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Add / Edit Provider</h2></div><div class="card-header-meta"><span class="small muted">Preset or custom endpoint</span></div></div>
+  <div class="card-body">
   <form id="agent-provider-form">
     <div class="grid">
       <label class="field">Quick preset
@@ -372,10 +398,12 @@
       <span id="ap-msg" class="status-text"></span>
     </div>
   </form>
+  </div>
 </div>
 
-<div class="card">
-  <div class="cardhead"><h2>Harness &amp; Behavior Settings</h2><span class="small muted">Controls autonomy, safety, and tools</span></div>
+<div class="card collapsible-card" data-collapsible="agent-settings">
+  <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Harness &amp; Behavior Settings</h2></div><div class="card-header-meta"><span class="small muted">Autonomy, safety &amp; tools</span></div></div>
+  <div class="card-body">
   <form id="agent-config-form">
     <div class="grid">
       <label class="field">Default provider
@@ -407,12 +435,16 @@
       <span id="ac-msg" class="status-text"></span>
     </div>
   </form>
+  </div>
 </div>
 
-<div class="card">
-  <div class="cardhead"><h2>External MCP Server</h2><button id="agent-copy-mcp" type="button" class="subtle">Copy JSON</button></div>
+<div class="card collapsible-card" data-collapsible="agent-mcp">
+  <div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>External MCP Server</h2></div><div class="card-header-meta"><button id="agent-copy-mcp" type="button" class="subtle">Copy JSON</button></div></div>
+  <div class="card-body">
   <p class="small muted">Connect external MCP clients (Claude Desktop, Cursor, OpenClaw) directly to this TensorNets coordinator via stdio:</p>
   <pre id="agent-mcp-snippet" class="code-box">Loading …</pre>
+  </div>
+</div>
 </div>
 </section>
 </main></div>
