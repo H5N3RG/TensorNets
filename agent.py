@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 
 import agent_auth
+import agent_tns
 import config
 
 MAX_SESSIONS = 50
@@ -416,181 +417,23 @@ def call_provider(provider: dict, messages: list, tools: list, *, temperature: f
 
 TOOL_SPECS = [
     {
-        "name": "get_status",
-        "mode": "read",
-        "description": "Get coordinator status: online workers, active/queued jobs, corpus readiness, run state, and recent loss metrics.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "get_logs",
-        "mode": "read",
-        "description": "Read recent TensorNets coordinator/worker log entries. Optionally filter by level or source, or pass run_id to read the persisted logs of a specific run. If the in-memory log is empty, persisted logs of the latest run are returned.",
+        "name": "tns",
+        "mode": "dynamic",
+        "description": (
+            "Run a single TensorNets `tns` CLI command in-process (no shell). "
+            "Examples: 'tns status', 'tns preflight', 'tns config get', 'tns config set n_layers=6', "
+            "'tns worker enable local --slots all', 'tns index', 'tns hf presets', 'tns help'. "
+            "READ commands run automatically; WRITE commands require user approval in Ask mode."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Max log lines to return (default 40)."},
-                "level": {"type": "string", "description": "Optional level filter (INFO, TRAIN, WARN, ERROR)."},
-                "source": {"type": "string", "description": "Optional source substring filter."},
-                "run_id": {"type": "string", "description": "Optional run id; read persisted logs from run/<run_id>/logs.jsonl (survives restarts)."},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "list_workers",
-        "mode": "read",
-        "description": "List all registered workers with online state, assigned expert slot, hardware capabilities (GPU/VRAM/backend), and errors.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "get_training_config",
-        "mode": "read",
-        "description": "Get active training configuration (model architecture, tokenizer, experts, hyperparameters, corpus, hardware, and parameter counts).",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "list_presets",
-        "mode": "read",
-        "description": "List built-in and custom TensorNets training presets with architecture summaries.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "get_federation_status",
-        "mode": "read",
-        "description": "Get Federation Broker connection status, shared capacity settings, active leases, and network info.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "list_federated_models",
-        "mode": "read",
-        "description": "List local and federated inference models available via OpenAI-compatible /v1/models.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "run_inference",
-        "mode": "read",
-        "description": "Run text generation on a trained local TensorNets model.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string", "description": "Prompt text to complete."},
-                "model": {"type": "string", "description": "Model variant: merged, stamm, baseline, or OpenAI model ID."},
-                "max_tokens": {"type": "integer", "minimum": 1, "maximum": 512, "description": "Maximum tokens to generate (default 80)."},
-                "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0, "description": "Sampling temperature (default 0.8)."},
-            },
-            "required": ["prompt"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "training_preflight",
-        "mode": "read",
-        "description": "Check whether training can start: required pipeline slots (trunk, baseline, expert0..N-1), assigned and missing slots, enabled/disabled workers, corpus status, device readiness, blockers, and warnings. Call this before start_training.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "list_runs",
-        "mode": "read",
-        "description": "List training runs under run/<run_id>/ (including legacy flat runs) and whether persisted metrics and logs exist for each.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "get_run_metrics",
-        "mode": "read",
-        "description": "Read the persisted loss curves of a run from run/<run_id>/metrics.jsonl. Omit run_id for the active or most recent run.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "run_id": {"type": "string", "description": "Run id to inspect. Defaults to the active or most recent run."},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "apply_preset",
-        "mode": "write",
-        "description": "Apply a named TensorNets training preset (replaces active training architecture/hyperparameters).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "preset": {"type": "string", "description": "Preset name (e.g. default, laptop-cpu, modern-tiny, modern-200m)."},
-            },
-            "required": ["preset"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "update_training_config",
-        "mode": "write",
-        "description": "Update training configuration by setting a dotted key+value (e.g. training.hyperparameters.steps.trunk=500) or passing a training patch object.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "key": {"type": "string", "description": "Dotted config key under training.* or hardware.*."},
-                "value": {"description": "New value for key."},
-                "training": {"type": "object", "description": "Optional partial training config object to merge."},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "start_training",
-        "mode": "write",
-        "description": "Start a TensorNets training or merge job (trunk, expert, baseline, or merge).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "type": {"type": "string", "enum": ["trunk", "expert", "baseline", "merge"], "description": "Job type to start."},
-                "node": {"type": "string", "description": "Target worker name (required for trunk, expert, baseline)."},
-                "steps": {"type": "integer", "minimum": 1, "maximum": 1000000, "description": "Optional step count override."},
-                "resume": {"type": "boolean", "description": "Resume from existing checkpoint if supported."},
-            },
-            "required": ["type"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "set_worker_enabled",
-        "mode": "write",
-        "description": "Enable or disable a registered worker and optionally assign its expert slot. worker_id may be 'local' for the local worker. slots may be a list of slot names (e.g. ['trunk', 'baseline', 'expert0']), a single slot name, an expert index, or 'all'. A worker holds one expert slot; trunk and baseline jobs run on any enabled worker that has a slot. If the worker has no slot and slots is omitted, an unassigned expert slot is assigned automatically. Requires approval in Ask mode.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "worker_id": {"type": "string", "description": "Worker name, or 'local' for the local worker."},
-                "enabled": {"type": "boolean", "description": "True to enable (default), false to disable."},
-                "slots": {
-                    "description": "Slot assignment: list of names such as ['trunk', 'baseline', 'expert1'], one name, an expert index, or 'all'. Omit to keep the current slot (auto-assign if none).",
+                "command": {
+                    "type": "string",
+                    "description": "Single tns command string (no shell metacharacters or chaining), e.g. 'tns status'.",
                 },
             },
-            "required": ["worker_id"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "assign_worker_slots",
-        "mode": "write",
-        "description": "Assign or update the pipeline slots of a worker (enables the worker if it was disabled). Same slot syntax as set_worker_enabled. Requires approval in Ask mode.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "worker_id": {"type": "string", "description": "Worker name, or 'local' for the local worker."},
-                "slots": {"description": "List of slot names, one slot name, an expert index, or 'all'."},
-                "enabled": {"type": "boolean", "description": "Optional enabled state after assignment (default: enable)."},
-            },
-            "required": ["worker_id", "slots"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "stop_training",
-
-        "mode": "write",
-        "description": "Cancel queued training jobs and request stop on active coordinator jobs.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "node": {"type": "string", "description": "Optional worker name to cancel; omit to cancel all queued/active jobs."},
-            },
+            "required": ["command"],
             "additionalProperties": False,
         },
     },
@@ -615,14 +458,17 @@ class AgentHarness:
         all_enabled = "*" in enabled
         out = []
         for spec in TOOL_SPECS:
-            out.append({
+            item = {
                 "name": spec["name"],
                 "mode": spec["mode"],
                 "description": spec["description"],
                 "parameters": spec["parameters"],
                 "enabled": all_enabled or (spec["name"] in enabled),
                 "available": spec["name"] in self._tool_handlers,
-            })
+            }
+            if spec["name"] == "tns":
+                item["commands"] = agent_tns.list_commands()
+            out.append(item)
         return out
 
     def _active_tool_specs(self, agent_cfg: dict) -> list:
@@ -861,7 +707,7 @@ class AgentHarness:
             return _truncate_json(res)
         except Exception as ex:
             dur = int((time.monotonic() - t0) * 1000)
-            err = str(ex)
+            err = agent_tns.sanitize_output(str(ex))
             with self._lock:
                 self._update_trace_entry(sess, call_id, status="error", duration_ms=dur, error=err)
                 sess["updated_at"] = time.time()
@@ -909,6 +755,9 @@ class AgentHarness:
             temperature = float(agent_cfg.get("temperature", 0.3))
             max_tokens = int(agent_cfg.get("max_tokens", 1024))
             system_prompt = str(agent_cfg.get("system_prompt") or config.DEFAULT_AGENT_SYSTEM_PROMPT)
+            manual = agent_tns.build_tns_manual()
+            if "=== TensorNets `tns` CLI Manual ===" not in system_prompt:
+                system_prompt = f"{system_prompt.rstrip()}\n\n{manual}"
             active_tools = self._active_tool_specs(agent_cfg)
 
             if pending_calls:
@@ -947,12 +796,13 @@ class AgentHarness:
                 trace_items = []
                 openai_tc_list = []
                 for tc in tool_calls:
-                    spec = TOOL_SPEC_BY_NAME.get(tc["name"])
-                    mode = spec["mode"] if spec else "read"
+                    info = self._classify_tool_call(tc)
                     trace_items.append({
                         "call_id": tc["id"],
                         "name": tc["name"],
-                        "mode": mode,
+                        "command": info["command"],
+                        "command_id": info["command_id"],
+                        "mode": info["mode"],
                         "args": tc["arguments"],
                         "status": "pending",
                         "duration_ms": None,
@@ -1018,6 +868,29 @@ class AgentHarness:
                     sess["error"] = err
                     sess["updated_at"] = time.time()
 
+    def _classify_tool_call(self, tc: dict) -> dict:
+        name = tc.get("name") or ""
+        args = tc.get("arguments") or {}
+        if name == "tns":
+            raw_cmd = args.get("command", "") if isinstance(args, dict) else ""
+            info = agent_tns.classify_tns_command(raw_cmd)
+            return {
+                "valid": info["valid"],
+                "mode": info["mode"],
+                "command": info["normalized"],
+                "command_id": info["command_id"],
+                "description": info["description"],
+            }
+        spec = TOOL_SPEC_BY_NAME.get(name)
+        mode = spec["mode"] if spec and spec["mode"] in ("read", "write") else "write"
+        return {
+            "valid": spec is not None,
+            "mode": mode,
+            "command": name,
+            "command_id": name,
+            "description": spec["description"] if spec else f"Execute tool {name}",
+        }
+
     def _process_tool_calls(self, sess: dict, provider_entry: dict, step: int, tool_calls: list) -> bool:
         """Execute tool calls sequentially; pause and return True if Ask mode requires approval."""
         stop_ev = sess["_stop_event"]
@@ -1028,21 +901,24 @@ class AgentHarness:
                     sess["updated_at"] = time.time()
                 return True
 
-            spec = TOOL_SPEC_BY_NAME.get(tc["name"])
-            mode = spec["mode"] if spec else "write"
+            info = self._classify_tool_call(tc)
+            mode = info["mode"]
 
             with self._lock:
                 autonomy = sess["autonomy_mode"]
 
-            if mode == "write" and autonomy == "ask":
+            # Never pause for approval on an invalid/rejected tns command; let _execute_tool return the parse error.
+            if info["valid"] and mode == "write" and autonomy == "ask":
                 approval_id = f"apr-{secrets.token_hex(5)}"
-                desc = spec["description"] if spec else f"Execute tool {tc['name']}"
+                desc = info["description"]
                 with self._lock:
                     self._update_trace_entry(sess, tc["id"], status="awaiting_approval")
                     sess["pending_approval"] = {
                         "approval_id": approval_id,
                         "call_id": tc["id"],
                         "tool": tc["name"],
+                        "command": info["command"],
+                        "command_id": info["command_id"],
                         "mode": mode,
                         "args": copy.deepcopy(tc["arguments"]),
                         "description": desc,

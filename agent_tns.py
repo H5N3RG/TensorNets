@@ -1,0 +1,671 @@
+"""Unified in-process `tns` CLI command surface for the built-in TensorNets Agent Harness.
+
+All commands are parsed safely in-process using `shlex.split` and a non-exiting
+`argparse.ArgumentParser` — no shell or external subprocess is ever invoked.
+Every command is explicitly classified as `read` or `write` in a single
+source-of-truth registry that also generates the compact built-in manual.
+"""
+
+import argparse
+import json
+import re
+import shlex
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+
+class TnsParseError(ValueError):
+    """Raised when a tns command is malformed, unsafe, unknown, or uses invalid flags."""
+
+
+# Forbidden shell metacharacters / command-chaining tokens rejected before parsing.
+_FORBIDDEN_SHELL_TOKENS = (";", "&&", "||", "|", "`", "$(", "\n", "\r", "\x00", ">", "<")
+
+_MAX_COMMAND_LEN = 4096
+
+# Secret patterns that must never appear in tns command outputs or error messages.
+_SECRET_VALUE_RE = re.compile(
+    r"(?:"
+    r"hf_[A-Za-z0-9]{10,}"
+    r"|sk-ant-[A-Za-z0-9_-]{10,}"
+    r"|sk-[A-Za-z0-9_-]{12,}"
+    r"|ghp_[A-Za-z0-9]{16,}"
+    r"|Bearer\s+[A-Za-z0-9._-]{12,}"
+    r")"
+)
+
+_SENSITIVE_KEYS = frozenset({
+    "token",
+    "api_key",
+    "secret",
+    "broker_token",
+    "access_token",
+    "refresh_token",
+    "password",
+    "authorization",
+    "x-token",
+})
+
+
+# Single source of truth for every tns subcommand, its read/write mode, and manual text.
+COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
+    # --- READ commands (auto-executed in Ask and Auto modes) ---
+    {
+        "id": "help",
+        "mode": "read",
+        "topic": "core",
+        "aliases": (),
+        "usage": "tns help [topic]",
+        "summary": "Show the compact tns manual or detailed help for one topic.",
+        "details": "Topics: core, config, workers, runs, network, hf, inference.",
+    },
+    {
+        "id": "status",
+        "mode": "read",
+        "topic": "core",
+        "aliases": (),
+        "usage": "tns status",
+        "summary": "Coordinator, worker, active/queued job, corpus, and recent loss status.",
+    },
+    {
+        "id": "preflight",
+        "mode": "read",
+        "topic": "core",
+        "aliases": (),
+        "usage": "tns preflight",
+        "summary": "Check training readiness (workers, slots, corpus/HF, tokenizer, blockers, warnings).",
+    },
+    {
+        "id": "presets",
+        "mode": "read",
+        "topic": "config",
+        "aliases": (),
+        "usage": "tns presets",
+        "summary": "List built-in and custom model/training presets.",
+    },
+    {
+        "id": "config get",
+        "mode": "read",
+        "topic": "config",
+        "aliases": (),
+        "usage": "tns config get",
+        "summary": "Show active training config, architecture summary, param count, and hardware.",
+    },
+    {
+        "id": "workers",
+        "mode": "read",
+        "topic": "workers",
+        "aliases": ("worker list",),
+        "usage": "tns workers",
+        "summary": "List registered, local, and enabled workers with slots and hardware (alias: tns worker list).",
+    },
+    {
+        "id": "runs",
+        "mode": "read",
+        "topic": "runs",
+        "aliases": ("run list",),
+        "usage": "tns runs",
+        "summary": "List active and persisted training runs (alias: tns run list).",
+    },
+    {
+        "id": "metrics",
+        "mode": "read",
+        "topic": "runs",
+        "aliases": (),
+        "usage": "tns metrics [--run <id>] [--limit <n>]",
+        "summary": "Inspect loss curves and summary metrics for active or persisted runs.",
+    },
+    {
+        "id": "logs",
+        "mode": "read",
+        "topic": "runs",
+        "aliases": (),
+        "usage": "tns logs [--run <id>] [--limit <n>] [--level <lvl>] [--source <src>]",
+        "summary": "Read recent coordinator/worker logs (falls back to latest persisted run).",
+    },
+    {
+        "id": "index",
+        "mode": "read",
+        "topic": "network",
+        "aliases": (),
+        "usage": "tns index",
+        "summary": "Query broker participant index (allowlisted fields only; no tokens/IPs/paths).",
+    },
+    {
+        "id": "federation",
+        "mode": "read",
+        "topic": "network",
+        "aliases": (),
+        "usage": "tns federation",
+        "summary": "Show federation broker connection status, shared capacity, and leases.",
+    },
+    {
+        "id": "models",
+        "mode": "read",
+        "topic": "inference",
+        "aliases": (),
+        "usage": "tns models",
+        "summary": "List local and federated inference models.",
+    },
+    {
+        "id": "infer",
+        "mode": "read",
+        "topic": "inference",
+        "aliases": (),
+        "usage": "tns infer <prompt> [--model <name>] [--max-tokens <n>] [--temperature <t>]",
+        "summary": "Generate text from a trained local or federated model.",
+    },
+    {
+        "id": "hf presets",
+        "mode": "read",
+        "topic": "hf",
+        "aliases": (),
+        "usage": "tns hf presets",
+        "summary": "List curated Hugging Face pretraining presets and 20x token budget estimate.",
+    },
+    {
+        "id": "hf search",
+        "mode": "read",
+        "topic": "hf",
+        "aliases": (),
+        "usage": "tns hf search <query> [--limit <n>]",
+        "summary": "Search Hugging Face Hub datasets.",
+    },
+    {
+        "id": "hf manifest",
+        "mode": "read",
+        "topic": "hf",
+        "aliases": (),
+        "usage": "tns hf manifest [--shard-index <i>] [--shard-count <n>]",
+        "summary": "Preview the current Hugging Face dataset manifest and token budget.",
+    },
+    # --- WRITE commands (approval-gated in Ask mode, executed directly in Auto mode) ---
+    {
+        "id": "start",
+        "mode": "write",
+        "topic": "core",
+        "aliases": (),
+        "usage": "tns start [--preset <name>] [--type <trunk|expert|baseline|merge>] [--node <name>] [--steps <n>] [--resume]",
+        "summary": "Start training (optionally applying a preset first; default type: trunk).",
+    },
+    {
+        "id": "stop",
+        "mode": "write",
+        "topic": "core",
+        "aliases": (),
+        "usage": "tns stop [--node <name>]",
+        "summary": "Stop active and queued training jobs (all or one worker).",
+    },
+    {
+        "id": "config set",
+        "mode": "write",
+        "topic": "config",
+        "aliases": (),
+        "usage": "tns config set [<key>=<value> ...] [--preset <name>] [--json '<json>']",
+        "summary": "Update validated training/hardware config keys or apply a preset.",
+        "details": "Shorthand keys: n_layers, d_model, n_heads, n_kv_heads, ctx_len, arch_type, lr, batch_size, steps, experts, data_provider, device, precision, or full dotted keys.",
+    },
+    {
+        "id": "worker enable",
+        "mode": "write",
+        "topic": "workers",
+        "aliases": (),
+        "usage": "tns worker enable <id_or_name> [--slots <slots>]",
+        "summary": "Enable a worker (use 'local' for local worker) and optionally assign its slot.",
+    },
+    {
+        "id": "worker disable",
+        "mode": "write",
+        "topic": "workers",
+        "aliases": (),
+        "usage": "tns worker disable <id_or_name>",
+        "summary": "Disable a worker.",
+    },
+    {
+        "id": "worker slots",
+        "mode": "write",
+        "topic": "workers",
+        "aliases": (),
+        "usage": "tns worker slots <id_or_name> <slot_or_count>",
+        "summary": "Assign expert slot to a worker (e.g. expert0, 0, all, or slot count).",
+    },
+    {
+        "id": "hf use",
+        "mode": "write",
+        "topic": "hf",
+        "aliases": (),
+        "usage": "tns hf use <repo_id> [--config <cfg>] [--split <split>] [--text-field <field>] [--budget <tokens>] [--mode <distributed|stream|local>] [--token-env <ENV_VAR>]",
+        "summary": "Configure Hugging Face data provider with a dataset repo (env var name only; raw hf_ tokens rejected).",
+    },
+)
+
+COMMAND_BY_ID: Dict[str, Dict[str, Any]] = {c["id"]: c for c in COMMAND_REGISTRY}
+
+# Maps canonical id and every alias to its command spec.
+_COMMAND_LOOKUP: Dict[str, Dict[str, Any]] = {}
+for _spec in COMMAND_REGISTRY:
+    _COMMAND_LOOKUP[_spec["id"]] = _spec
+    for _alias in _spec.get("aliases", ()):
+        _COMMAND_LOOKUP[_alias] = _spec
+
+# Two-word command namespaces that require a subcommand.
+_GROUP_PREFIXES = frozenset({c["id"].split(" ")[0] for c in COMMAND_REGISTRY if " " in c["id"]}
+                            | {a.split(" ")[0] for c in COMMAND_REGISTRY for a in c.get("aliases", ()) if " " in a})
+
+TOPICS: Tuple[str, ...] = tuple(dict.fromkeys(c["topic"] for c in COMMAND_REGISTRY))
+
+# Convenient shorthand aliases for `tns config set key=value`.
+CONFIG_SHORT_KEYS: Dict[str, str] = {
+    "arch_type": "training.model.arch_type",
+    "d_model": "training.model.d_model",
+    "n_layers": "training.model.n_layers",
+    "layers": "training.model.n_layers",
+    "n_heads": "training.model.n_heads",
+    "heads": "training.model.n_heads",
+    "n_kv_heads": "training.model.n_kv_heads",
+    "ctx_len": "training.model.ctx_len",
+    "ffn_mult": "training.model.ffn_mult",
+    "vocab_size": "training.model.vocab_size",
+    "grad_checkpointing": "training.model.grad_checkpointing",
+    "experts": "training.experts",
+    "lr": "training.hyperparameters.lr.trunk",
+    "batch_size": "training.hyperparameters.batch_size.trunk",
+    "steps": "training.hyperparameters.steps.trunk",
+    "grad_accum_steps": "training.hyperparameters.grad_accum_steps",
+    "warmup_steps": "training.hyperparameters.warmup_steps",
+    "min_lr_ratio": "training.hyperparameters.min_lr_ratio",
+    "grad_clip": "training.hyperparameters.grad_clip",
+    "weight_decay": "training.hyperparameters.weight_decay",
+    "train_val_split": "training.hyperparameters.train_val_split",
+    "seed": "training.hyperparameters.seed",
+    "data_provider": "training.data_provider",
+    "corpus_path": "training.corpus.path",
+    "corpus_source": "training.corpus.source",
+    "device": "hardware.device",
+    "precision": "hardware.precision",
+}
+
+
+class _SafeArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that never calls sys.exit() or writes to stderr."""
+
+    def __init__(self, prog: str, topic: str):
+        super().__init__(prog=prog, add_help=False, exit_on_error=False)
+        self._tns_topic = topic
+
+    def error(self, message: str) -> None:
+        raise TnsParseError(f"{message}. Run 'tns help {self._tns_topic}' for usage.")
+
+    def exit(self, status: int = 0, message: Optional[str] = None) -> None:
+        msg = (message or "Invalid arguments").strip()
+        raise TnsParseError(f"{msg}. Run 'tns help {self._tns_topic}' for usage.")
+
+
+def list_commands() -> List[Dict[str, Any]]:
+    """Return serializable metadata for every registered tns command."""
+    return [
+        {
+            "id": c["id"],
+            "mode": c["mode"],
+            "topic": c["topic"],
+            "aliases": list(c.get("aliases", ())),
+            "usage": c["usage"],
+            "summary": c["summary"],
+        }
+        for c in COMMAND_REGISTRY
+    ]
+
+
+def build_tns_manual(topic: str = "") -> str:
+    """Build the compact tns CLI manual directly from COMMAND_REGISTRY.
+
+    Because the manual is generated from COMMAND_REGISTRY, manual and parser
+    cannot drift out of sync.
+    """
+    t = str(topic or "").strip().lower()
+    if t:
+        # Prefer topic match so e.g. 'tns help workers' shows all worker commands.
+        matched = [c for c in COMMAND_REGISTRY if c["topic"] == t]
+        if matched:
+            lines = [f"tns manual — topic: {t}"]
+            for c in matched:
+                lines.append(f"  [{c['mode'].upper():5s}] {c['usage']} — {c['summary']}")
+                if c.get("details"):
+                    lines.append(f"          {c['details']}")
+            return "\n".join(lines)
+
+        by_cmd = _COMMAND_LOOKUP.get(t)
+        if by_cmd is not None:
+            lines = [
+                f"tns help: {by_cmd['id']} [{by_cmd['mode'].upper()}]",
+                f"  Usage: {by_cmd['usage']}",
+                f"  Summary: {by_cmd['summary']}",
+            ]
+            if by_cmd.get("aliases"):
+                lines.append(f"  Aliases: {', '.join('tns ' + a for a in by_cmd['aliases'])}")
+            if by_cmd.get("details"):
+                lines.append(f"  Notes: {by_cmd['details']}")
+            return "\n".join(lines)
+
+        raise TnsParseError(
+            f"Unknown help topic '{topic}'. Available topics: {', '.join(TOPICS)}."
+        )
+
+    read_cmds = [c for c in COMMAND_REGISTRY if c["mode"] == "read"]
+    write_cmds = [c for c in COMMAND_REGISTRY if c["mode"] == "write"]
+    lines = [
+        "=== TensorNets `tns` CLI Manual ===",
+        'Call the `tns` tool with {"command": "tns <subcommand> [args]"}.',
+        "No shell is used: never chain commands (;, &&, ||, |, `, $()).",
+        "READ commands execute immediately; WRITE commands require approval in Ask mode.",
+        "",
+        "READ commands:",
+    ]
+    for c in read_cmds:
+        lines.append(f"  {c['usage']} — {c['summary']}")
+    lines.append("")
+    lines.append("WRITE commands (approval-gated in Ask mode):")
+    for c in write_cmds:
+        lines.append(f"  {c['usage']} — {c['summary']}")
+    lines.append("")
+    lines.append(f"Topics for `tns help <topic>`: {', '.join(TOPICS)}")
+    return "\n".join(lines)
+
+
+def _check_shell_safety(raw: str) -> None:
+    if not isinstance(raw, str):
+        raise TnsParseError("Command must be a string. Run 'tns help' for usage.")
+    if len(raw) > _MAX_COMMAND_LEN:
+        raise TnsParseError(f"Command exceeds maximum length ({_MAX_COMMAND_LEN} chars).")
+    for tok in _FORBIDDEN_SHELL_TOKENS:
+        if tok in raw:
+            raise TnsParseError(
+                f"Shell metacharacter or chaining token {tok!r} is not allowed. "
+                "Pass a single tns command. Run 'tns help' for usage."
+            )
+
+
+def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
+    p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
+    if cmd_id == "help":
+        p.add_argument("topic", nargs="*", default=[])
+    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "hf presets"):
+        pass
+    elif cmd_id == "metrics":
+        p.add_argument("--run", dest="run_id", default="")
+        p.add_argument("--limit", type=int, default=None)
+    elif cmd_id == "logs":
+        p.add_argument("--run", dest="run_id", default="")
+        p.add_argument("--limit", type=int, default=40)
+        p.add_argument("--level", default="")
+        p.add_argument("--source", default="")
+    elif cmd_id == "infer":
+        p.add_argument("prompt", nargs="+")
+        p.add_argument("--model", default="merged")
+        p.add_argument("--max-tokens", dest="max_tokens", type=int, default=80)
+        p.add_argument("--temperature", type=float, default=0.8)
+    elif cmd_id == "hf search":
+        p.add_argument("query", nargs="+")
+        p.add_argument("--limit", type=int, default=12)
+    elif cmd_id == "hf manifest":
+        p.add_argument("--shard-index", dest="shard_index", type=int, default=0)
+        p.add_argument("--shard-count", dest="shard_count", type=int, default=None)
+    elif cmd_id == "start":
+        p.add_argument("--preset", default="")
+        p.add_argument("--type", dest="job_type", default="trunk", choices=("trunk", "expert", "baseline", "merge"))
+        p.add_argument("--node", default="")
+        p.add_argument("--steps", type=int, default=None)
+        p.add_argument("--resume", action="store_true", default=False)
+    elif cmd_id == "stop":
+        p.add_argument("--node", default="")
+    elif cmd_id == "config set":
+        p.add_argument("pairs", nargs="*", default=[])
+        p.add_argument("--preset", default="")
+        p.add_argument("--json", dest="json_patch", default="")
+    elif cmd_id == "worker enable":
+        p.add_argument("worker_id")
+        p.add_argument("--slots", default=None)
+    elif cmd_id == "worker disable":
+        p.add_argument("worker_id")
+    elif cmd_id == "worker slots":
+        p.add_argument("worker_id")
+        p.add_argument("slot")
+    elif cmd_id == "hf use":
+        p.add_argument("repo_id")
+        p.add_argument("--config", dest="config_name", default="")
+        p.add_argument("--split", default="train")
+        p.add_argument("--text-field", dest="text_field", default="text")
+        p.add_argument("--budget", type=int, default=None)
+        p.add_argument("--mode", default="distributed", choices=("distributed", "stream", "local"))
+        p.add_argument("--token-env", dest="token_env", default="")
+    return p
+
+
+def _normalize_config_key(raw_key: str) -> str:
+    k = str(raw_key or "").strip()
+    if not k:
+        raise TnsParseError("Empty configuration key. Run 'tns help config' for usage.")
+    if k in CONFIG_SHORT_KEYS:
+        return CONFIG_SHORT_KEYS[k]
+    if k.startswith(("model.", "hyperparameters.", "tokenizer.", "corpus.", "hf_dataset.")):
+        return f"training.{k}"
+    return k
+
+
+def parse_tns_command(raw_command: str) -> Dict[str, Any]:
+    """Safely parse and validate a single tns command string in-process.
+
+    Returns a dict with: command_id, mode ('read'|'write'), normalized, args, topic, summary.
+    Raises TnsParseError on shell metacharacters, malformed quotes, unknown commands, or bad flags.
+    """
+    _check_shell_safety(raw_command)
+    text = raw_command.strip()
+    if not text:
+        raise TnsParseError("Empty command. Run 'tns help' for usage.")
+
+    try:
+        tokens = shlex.split(text, posix=True)
+    except ValueError as ex:
+        raise TnsParseError(f"Malformed command syntax ({ex}). Run 'tns help' for usage.")
+
+    if not tokens:
+        raise TnsParseError("Empty command. Run 'tns help' for usage.")
+
+    if tokens[0].lower() == "tns":
+        tokens = tokens[1:]
+    if not tokens:
+        raise TnsParseError("Missing subcommand. Run 'tns help' for usage.")
+
+    head = tokens[0].lower()
+    spec = None
+    rest: List[str] = []
+
+    # Try two-word command first if head is a known group prefix or has a matching 2-word entry.
+    if len(tokens) >= 2:
+        two = f"{head} {tokens[1].lower()}"
+        if two in _COMMAND_LOOKUP:
+            spec = _COMMAND_LOOKUP[two]
+            rest = tokens[2:]
+
+    if spec is None and head in _COMMAND_LOOKUP:
+        spec = _COMMAND_LOOKUP[head]
+        rest = tokens[1:]
+
+    if spec is None:
+        if head in _GROUP_PREFIXES:
+            avail = sorted(
+                k for k in _COMMAND_LOOKUP
+                if k.startswith(head + " ")
+            )
+            raise TnsParseError(
+                f"Unknown subcommand under '{head}'. Available: {', '.join('tns ' + a for a in avail)}. "
+                f"Run 'tns help {head if head in TOPICS else ''}'. ".strip()
+            )
+        raise TnsParseError(
+            f"Unknown command '{tokens[0]}'. Run 'tns help' for available commands."
+        )
+
+    cmd_id = spec["id"]
+    topic = spec["topic"]
+    mode = spec.get("mode", "write")
+    if mode not in ("read", "write"):
+        mode = "write"
+
+    parser = _build_subparser(cmd_id, topic)
+    try:
+        ns = parser.parse_args(rest)
+    except argparse.ArgumentError as ex:
+        raise TnsParseError(f"{ex}. Run 'tns help {topic}' for usage.")
+    parsed_args = vars(ns)
+
+    # Command-specific argument normalization & validation
+    if cmd_id == "help":
+        parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}
+    elif cmd_id == "infer":
+        parsed_args["prompt"] = " ".join(parsed_args["prompt"]).strip()
+        if not parsed_args["prompt"]:
+            raise TnsParseError("Prompt must not be empty. Run 'tns help inference' for usage.")
+    elif cmd_id == "hf search":
+        parsed_args["query"] = " ".join(parsed_args["query"]).strip()
+        if not parsed_args["query"]:
+            raise TnsParseError("Search query must not be empty. Run 'tns help hf' for usage.")
+    elif cmd_id == "config set":
+        pairs = parsed_args.get("pairs") or []
+        preset = str(parsed_args.get("preset") or "").strip()
+        json_patch = str(parsed_args.get("json_patch") or "").strip()
+        if not pairs and not preset and not json_patch:
+            raise TnsParseError(
+                "Specify at least one key=value pair, --preset <name>, or --json '{...}'. "
+                "Run 'tns help config' for usage."
+            )
+        kv_updates: List[Tuple[str, str]] = []
+        for item in pairs:
+            if "=" not in item:
+                raise TnsParseError(
+                    f"Expected key=value argument, got '{item}'. Run 'tns help config' for usage."
+                )
+            k, v = item.split("=", 1)
+            kv_updates.append((_normalize_config_key(k), v))
+        patch_obj = None
+        if json_patch:
+            try:
+                patch_obj = json.loads(json_patch)
+            except ValueError as ex:
+                raise TnsParseError(f"Invalid JSON for --json: {ex}. Run 'tns help config' for usage.")
+            if not isinstance(patch_obj, dict):
+                raise TnsParseError("--json must be a JSON object. Run 'tns help config' for usage.")
+        parsed_args = {"updates": kv_updates, "preset": preset, "json_patch": patch_obj}
+    elif cmd_id == "worker enable":
+        raw_slots = parsed_args.get("slots")
+        if raw_slots is not None:
+            parts = [s.strip() for s in str(raw_slots).split(",") if s.strip()]
+            parsed_args["slots"] = parts if len(parts) > 1 else (parts[0] if parts else None)
+    elif cmd_id == "metrics":
+        if parsed_args.get("limit") is not None and parsed_args["limit"] < 1:
+            raise TnsParseError("--limit must be >= 1. Run 'tns help runs' for usage.")
+    elif cmd_id == "logs":
+        if parsed_args.get("limit") is not None and parsed_args["limit"] < 1:
+            raise TnsParseError("--limit must be >= 1. Run 'tns help runs' for usage.")
+
+    normalized = "tns " + " ".join(shlex.quote(t) if " " in t else t for t in tokens)
+    return {
+        "command_id": cmd_id,
+        "mode": mode,
+        "normalized": normalized,
+        "args": parsed_args,
+        "topic": topic,
+        "summary": spec["summary"],
+    }
+
+
+def classify_tns_command(raw_command: str) -> Dict[str, Any]:
+    """Classify a tns command string for the AgentHarness Ask/Auto gate.
+
+    Unknown or malformed commands ALWAYS default to mode='write' and valid=False
+    so an unknown command can never be mistaken for a safe read-only action.
+    """
+    try:
+        parsed = parse_tns_command(raw_command)
+        return {
+            "valid": True,
+            "mode": parsed["mode"],
+            "command_id": parsed["command_id"],
+            "normalized": parsed["normalized"],
+            "description": parsed["summary"],
+            "error": None,
+        }
+    except TnsParseError as ex:
+        raw_str = str(raw_command or "").strip()
+        norm = raw_str if raw_str.lower().startswith("tns ") else (f"tns {raw_str}" if raw_str else "tns")
+        return {
+            "valid": False,
+            "mode": "write",
+            "command_id": "",
+            "normalized": norm,
+            "description": "Invalid or unknown tns command",
+            "error": str(ex),
+        }
+
+
+def sanitize_output(obj: Any, extra_secrets: Iterable[str] = ()) -> Any:
+    """Recursively redact tokens/secrets from tns command outputs."""
+    secret_literals = [s for s in extra_secrets if isinstance(s, str) and len(s) >= 8]
+
+    def _clean_str(val: str) -> str:
+        out = _SECRET_VALUE_RE.sub("[REDACTED]", val)
+        for lit in secret_literals:
+            if lit in out:
+                out = out.replace(lit, "[REDACTED]")
+        return out
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            return _clean_str(node)
+        if isinstance(node, list):
+            return [_walk(x) for x in node]
+        if isinstance(node, tuple):
+            return [_walk(x) for x in node]
+        if isinstance(node, dict):
+            cleaned = {}
+            for k, v in node.items():
+                ks = str(k)
+                if ks.lower() in _SENSITIVE_KEYS and isinstance(v, str) and v.strip():
+                    cleaned[k] = "[REDACTED]"
+                else:
+                    cleaned[k] = _walk(v)
+            return cleaned
+        return node
+
+    return _walk(obj)
+
+
+def dispatch_tns_command(
+    raw_command: str,
+    handlers: Dict[str, Callable[[Dict[str, Any]], Any]],
+    *,
+    extra_secrets: Iterable[str] = (),
+) -> Dict[str, Any]:
+    """Parse and execute a single tns command in-process against registered handlers."""
+    parsed = parse_tns_command(raw_command)
+    cmd_id = parsed["command_id"]
+
+    if cmd_id == "help":
+        topic = parsed["args"].get("topic", "")
+        result = {
+            "command": parsed["normalized"],
+            "mode": "read",
+            "manual": build_tns_manual(topic),
+            "topics": list(TOPICS),
+            "commands": list_commands(),
+        }
+        return sanitize_output(result, extra_secrets=extra_secrets)
+
+    handler = handlers.get(cmd_id)
+    if handler is None:
+        raise TnsParseError(f"Command 'tns {cmd_id}' is not available in this server.")
+
+    raw_result = handler(parsed["args"])
+    if isinstance(raw_result, dict):
+        out = dict(raw_result)
+    else:
+        out = {"result": raw_result}
+    return sanitize_output(out, extra_secrets=extra_secrets)

@@ -809,7 +809,10 @@ function renderProvidersList(){
 function renderToolsGrid(){
   const grid=$('agent-tools-grid');
   if(!agentTools.length){grid.innerHTML='';return}
-  grid.innerHTML=agentTools.map(t=>'<label class="tool-check"><span><input type="checkbox" data-tool-name="'+esc(t.name)+'" '+(t.enabled?'checked':'')+'> '+esc(t.name)+'</span><span class="badge '+esc(t.mode)+'">'+esc(t.mode==='read'?'Read-only':'Write')+'</span></label>').join('');
+  grid.innerHTML=agentTools.map(t=>{
+    const modeLabel=t.mode==='read'?'READ':(t.mode==='write'?'WRITE':'READ / WRITE');
+    return '<label class="tool-check"><span><input type="checkbox" data-tool-name="'+esc(t.name)+'" '+(t.enabled?'checked':'')+'> <code>'+esc(t.name)+'</code></span><span class="badge '+esc(t.mode)+'">'+esc(modeLabel)+'</span></label>';
+  }).join('');
 }
 
 async function loadAgentConfig(){
@@ -1135,10 +1138,12 @@ function renderAgentSession(sess){
     stream.innerHTML=msgs.map(m=>{
       const tcHtml=(m.tool_calls||[]).length?'<div class="tool-list">'+(m.tool_calls||[]).map(tc=>{
         const dur=tc.duration_ms!=null?(' · '+tc.duration_ms+' ms'):'';
-        const argsStr=JSON.stringify(tc.args||{},null,2);
+        const cmdLabel=tc.command||(tc.args&&tc.args.command)||tc.name;
+        const modeText=(tc.mode||'read').toUpperCase();
+        const argsStr=tc.name==='tns'&&tc.args&&tc.args.command?tc.args.command:JSON.stringify(tc.args||{},null,2);
         const resStr=tc.error?('Error: '+tc.error):(tc.result!=null?JSON.stringify(tc.result,null,2):(tc.summary||''));
-        return '<details class="tool-card"><summary><span><code>'+esc(tc.name)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(tc.mode)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
-          +'<div class="tool-card-body"><b>Arguments:</b>\n'+esc(argsStr)+(resStr?'\n\n<b>Output:</b>\n'+esc(resStr):'')+'</div></details>';
+        return '<details class="tool-card"><summary><span><code>'+esc(cmdLabel)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(modeText)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
+          +'<div class="tool-card-body"><b>Command:</b>\n'+esc(argsStr)+(resStr?'\n\n<b>Output:</b>\n'+esc(resStr):'')+'</div></details>';
       }).join('')+'</div>':'';
       const body=m.content?esc(m.content):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
       return '<div class="agent-msg '+esc(m.role)+'">'+body+tcHtml+(m.model?'<div class="agent-meta">'+esc(m.model)+(m.latency_ms!=null?' · '+m.latency_ms+' ms':'')+'</div>':'')+'</div>';
@@ -1149,8 +1154,12 @@ function renderAgentSession(sess){
   const pa=sess&&sess.pending_approval;
   $('agent-approval').hidden=!pa;
   if(pa){
-    $('agent-approval-desc').textContent=pa.tool+' — '+(pa.description||'');
-    $('agent-approval-args').textContent=JSON.stringify(pa.args||{},null,2);
+    const paMode=(pa.mode||'write').toLowerCase();
+    const badge=$('agent-approval-badge');
+    if(badge){badge.className='badge '+paMode;badge.textContent=paMode.toUpperCase()}
+    const cmdText=pa.command||(pa.args&&pa.args.command)||'';
+    $('agent-approval-desc').textContent=pa.description||('Execute '+pa.tool);
+    $('agent-approval-args').textContent=cmdText?cmdText:JSON.stringify(pa.args||{},null,2);
   }
 
   const running=sess&&sess.status==='running';

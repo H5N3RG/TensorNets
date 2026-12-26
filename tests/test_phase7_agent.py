@@ -293,7 +293,7 @@ class Phase7AgentTests(unittest.TestCase):
                         "tool_calls": [{
                             "id": "call_1",
                             "type": "function",
-                            "function": {"name": "get_status", "arguments": "{}"},
+                            "function": {"name": "tns", "arguments": json.dumps({"command": "tns status"})},
                         }],
                     },
                     "finish_reason": "tool_calls",
@@ -316,7 +316,9 @@ class Phase7AgentTests(unittest.TestCase):
         self.assertEqual(sess["status"], "idle")
         self.assertEqual(len(self.mock_state.openai_calls), 2)
         assistant_msgs = [m for m in sess["messages"] if m["role"] == "assistant"]
-        self.assertEqual(assistant_msgs[0]["tool_calls"][0]["name"], "get_status")
+        self.assertEqual(assistant_msgs[0]["tool_calls"][0]["name"], "tns")
+        self.assertEqual(assistant_msgs[0]["tool_calls"][0]["command"], "tns status")
+        self.assertEqual(assistant_msgs[0]["tool_calls"][0]["mode"], "read")
         self.assertEqual(assistant_msgs[0]["tool_calls"][0]["status"], "done")
         self.assertIn("Status checked", assistant_msgs[-1]["content"])
 
@@ -354,7 +356,7 @@ class Phase7AgentTests(unittest.TestCase):
                         "tool_calls": [{
                             "id": "call_deny",
                             "type": "function",
-                            "function": {"name": "apply_preset", "arguments": json.dumps({"preset": "laptop-cpu"})},
+                            "function": {"name": "tns", "arguments": json.dumps({"command": "tns config set --preset laptop-cpu"})},
                         }],
                     },
                     "finish_reason": "tool_calls",
@@ -370,7 +372,9 @@ class Phase7AgentTests(unittest.TestCase):
         self.client.post(f"/api/agent/sessions/{sid}/message", headers=self.headers, json={"content": "Switch to laptop-cpu"})
         paused = _wait_session_not_running(self.client, self.headers, sid)
         self.assertEqual(paused["status"], "awaiting_approval")
-        self.assertEqual(paused["pending_approval"]["tool"], "apply_preset")
+        self.assertEqual(paused["pending_approval"]["tool"], "tns")
+        self.assertEqual(paused["pending_approval"]["command"], "tns config set --preset laptop-cpu")
+        self.assertEqual(paused["pending_approval"]["mode"], "write")
         self.assertEqual(server_state.settings["training"]["preset"], "default")
 
         # Deny
@@ -393,7 +397,7 @@ class Phase7AgentTests(unittest.TestCase):
                         "tool_calls": [{
                             "id": "call_ok",
                             "type": "function",
-                            "function": {"name": "apply_preset", "arguments": json.dumps({"preset": "laptop-cpu"})},
+                            "function": {"name": "tns", "arguments": json.dumps({"command": "tns config set --preset laptop-cpu"})},
                         }],
                     },
                     "finish_reason": "tool_calls",
@@ -426,7 +430,7 @@ class Phase7AgentTests(unittest.TestCase):
                         "tool_calls": [{
                             "id": "call_auto",
                             "type": "function",
-                            "function": {"name": "apply_preset", "arguments": json.dumps({"preset": "modern-tiny"})},
+                            "function": {"name": "tns", "arguments": json.dumps({"command": "tns config set --preset modern-tiny"})},
                         }],
                     },
                     "finish_reason": "tool_calls",
@@ -461,7 +465,7 @@ class Phase7AgentTests(unittest.TestCase):
                 "model": "mock-claude-sonnet",
                 "content": [
                     {"type": "text", "text": "Checking presets..."},
-                    {"type": "tool_use", "id": "toolu_1", "name": "list_presets", "input": {}},
+                    {"type": "tool_use", "id": "toolu_1", "name": "tns", "input": {"command": "tns presets"}},
                 ],
             },
             {
@@ -504,14 +508,15 @@ class Phase7AgentTests(unittest.TestCase):
         self.assertTrue(td["model_found"])
         self.assertIn("mock-gpt-4o", td["available_models"])
 
-        # Tools endpoint lists 17 tools with read/write classification
+        # Tools endpoint exposes unified tns tool + command registry with read/write classification
         r_tools = self.client.get("/api/agent/tools", headers=self.headers)
         self.assertEqual(r_tools.status_code, 200)
-        tools_list = r_tools.get_json()["tools"]
-        self.assertEqual(len(tools_list), 17)
-        modes = {t["name"]: t["mode"] for t in tools_list}
-        self.assertEqual(modes["get_status"], "read")
-        self.assertEqual(modes["start_training"], "write")
+        tools_payload = r_tools.get_json()
+        tools_list = tools_payload["tools"]
+        self.assertEqual([t["name"] for t in tools_list], ["tns"])
+        cmd_modes = {c["id"]: c["mode"] for c in tools_payload["commands"]}
+        self.assertEqual(cmd_modes["status"], "read")
+        self.assertEqual(cmd_modes["start"], "write")
 
         # Stop endpoint works on a session
         sid = self.client.post("/api/agent/sessions", headers=self.headers, json={}).get_json()["session"]["id"]
@@ -1089,8 +1094,8 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
                     "item": {
                         "type": "function_call",
                         "call_id": "call_status_1",
-                        "name": "get_status",
-                        "arguments": "{}",
+                        "name": "tns",
+                        "arguments": json.dumps({"command": "tns status"}),
                     },
                 },
                 {"type": "response.completed", "response": {"model": "gpt-6.2-sol", "usage": {"input_tokens": 12, "output_tokens": 4}}},

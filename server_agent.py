@@ -9,6 +9,7 @@ from flask import request
 
 import agent
 import agent_auth
+import agent_tns
 import config
 import core
 import data_providers
@@ -17,6 +18,7 @@ import server_auth
 import server_openai
 import server_state
 import server_training
+import tokenizer
 
 _flask_app = None
 
@@ -591,26 +593,262 @@ def _get_agent_settings_snapshot():
         }
 
 
+def _agent_tool_broker_index(args):
+    """Return the strictly allowlisted broker participant index (no tokens, IPs, paths, or corpus)."""
+    return server_state.federation.broker_index_for_ui()
+
+
+def _agent_tool_hf_presets(args):
+    with server_state.lock:
+        training = copy.deepcopy(server_state.settings["training"])
+    params = core.count_parameters(training)
+    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
+    hf_cfg = training.get("hf_dataset") or data_providers.default_hf_dataset()
+    return {
+        "presets": list(data_providers.CURATED_HF_PRESETS),
+        "data_provider": training.get("data_provider", "local"),
+        "hf_dataset": hf_cfg,
+        "gated_warning": data_providers.gated_sources_warning(hf_cfg),
+        "model_params": params["total"],
+        "token_budget_recommendation": rec,
+    }
+
+
+def _agent_tool_hf_search(args):
+    a = args or {}
+    q = str(a.get("query") or "").strip()
+    if not q:
+        raise ValueError("Search query is required.")
+    limit = int(a.get("limit") or 12)
+    with server_state.lock:
+        hf_env = (server_state.settings["training"].get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN")
+    results = data_providers.search_hf_datasets(q, limit=limit, hf_token_env=hf_env)
+    return {"query": q, "results": results, "count": len(results)}
+
+
+def _agent_tool_hf_manifest(args):
+    a = args or {}
+    with server_state.lock:
+        training = copy.deepcopy(server_state.settings["training"])
+    training["hf_dataset"] = data_providers.validate_hf_dataset(training.get("hf_dataset"))
+    params = core.count_parameters(training)
+    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
+    if not training["hf_dataset"].get("sources"):
+        return {
+            "configured": False,
+            "data_provider": training.get("data_provider", "local"),
+            "manifest": None,
+            "message": "No Hugging Face dataset sources configured yet. Use 'tns hf use <repo_id>' to configure one.",
+            "token_budget_recommendation": rec,
+        }
+    shard_index = int(a.get("shard_index") or 0)
+    shard_count = int(a.get("shard_count") or max(1, len(training["experts"])))
+    try:
+        tok_hash = server_training.tokenizer_sha256_for_run(training)
+    except Exception:
+        tok_hash = tokenizer.ByteTokenizer().sha256()
+    manifest = data_providers.build_dataset_manifest(
+        training,
+        tok_hash,
+        shard_index=shard_index,
+        shard_count=shard_count,
+    )
+    budget = manifest["token_budget"]
+    uint32_bytes = budget * 4
+    return {
+        "configured": True,
+        "data_provider": training.get("data_provider", "local"),
+        "manifest": manifest,
+        "gated_warning": data_providers.gated_sources_warning(training["hf_dataset"]),
+        "token_budget": budget,
+        "estimated_uint32_mb": round(uint32_bytes / (1024 * 1024), 2),
+        "token_budget_recommendation": rec,
+    }
+
+
+def _agent_tool_hf_use(args):
+    a = args or {}
+    repo_id = str(a.get("repo_id") or "").strip()
+    if not repo_id:
+        raise ValueError("repo_id is required.")
+    with server_state.lock:
+        training = copy.deepcopy(server_state.settings["training"])
+    hf_cfg = copy.deepcopy(training.get("hf_dataset") or data_providers.default_hf_dataset())
+    preset = data_providers.CURATED_BY_REPO.get(repo_id)
+    src = {
+        "repo_id": repo_id,
+        "config": str(a.get("config_name") or (preset.get("config", "") if preset else "")),
+        "split": str(a.get("split") or (preset.get("split", "train") if preset else "train")),
+        "text_field": str(a.get("text_field") or (preset.get("text_field", "text") if preset else "text")),
+        "weight": 1.0,
+    }
+    hf_cfg["sources"] = [src]
+    if a.get("mode"):
+        hf_cfg["mode"] = str(a["mode"]).strip().lower()
+    if a.get("budget") is not None:
+        hf_cfg["token_budget"] = int(a["budget"])
+        hf_cfg["token_budget_auto"] = False
+    if a.get("token_env"):
+        # validate_hf_dataset explicitly rejects raw hf_... tokens and invalid env var names.
+        hf_cfg["hf_token_env"] = str(a["token_env"]).strip()
+    validated_hf = data_providers.validate_hf_dataset(hf_cfg)
+    training["data_provider"] = "huggingface"
+    training["hf_dataset"] = validated_hf
+    res = _internal_api("POST", "/api/training", {"training": training})
+    return {
+        "data_provider": "huggingface",
+        "hf_dataset": validated_hf,
+        "gated_warning": data_providers.gated_sources_warning(validated_hf),
+        "training": res.get("training", training),
+    }
+
+
+def _deep_merge_dict(base: dict, patch: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge_dict(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _tns_config_set(args):
+    a = args or {}
+    last = None
+    if a.get("preset"):
+        last = _agent_tool_apply_preset({"preset": a["preset"]})
+    if isinstance(a.get("json_patch"), dict):
+        patch = a["json_patch"]
+        if "training" in patch and isinstance(patch["training"], dict):
+            cur = _internal_api("GET", "/api/training")["training"]
+            merged = _deep_merge_dict(cur, patch["training"])
+            last = _internal_api("POST", "/api/training", {"training": merged})
+        if "hardware" in patch and isinstance(patch["hardware"], dict):
+            last = _internal_api("POST", "/api/config", {"hardware": patch["hardware"]})
+        if "training" not in patch and "hardware" not in patch:
+            cur = _internal_api("GET", "/api/training")["training"]
+            merged = _deep_merge_dict(cur, patch)
+            last = _internal_api("POST", "/api/training", {"training": merged})
+    for key, val in (a.get("updates") or []):
+        last = _agent_tool_update_training_config({"key": key, "value": val})
+    if last is None:
+        raise ValueError("No configuration updates provided.")
+    return last
+
+
+def _tns_start(args):
+    a = args or {}
+    if a.get("preset"):
+        _agent_tool_apply_preset({"preset": a["preset"]})
+    job_type = a.get("job_type") or "trunk"
+    payload = {"type": job_type}
+    node = str(a.get("node") or "").strip()
+    if node:
+        payload["node"] = _resolve_worker_id(node)
+    elif job_type != "merge":
+        with server_state.lock:
+            enabled_workers = [
+                wn for wn, pref in server_state.settings.get("workers", {}).items()
+                if pref.get("enabled")
+            ]
+        if not enabled_workers:
+            raise ValueError("No enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
+        payload["node"] = enabled_workers[0]
+    if a.get("steps") is not None:
+        payload["steps"] = int(a["steps"])
+    if a.get("resume"):
+        payload["resume"] = True
+    return _agent_tool_start_training(payload)
+
+
+def _tns_worker_slots(args):
+    a = args or {}
+    wid = a.get("worker_id")
+    raw_slot = str(a.get("slot") or "").strip()
+    if raw_slot.isdigit():
+        num = int(raw_slot)
+        with server_state.lock:
+            n_exp = len(server_state.settings["training"]["experts"])
+        # If the user supplied a count equal to 1 when only slot 0 exists, assign auto/slot 0.
+        if num == 1 and n_exp == 1:
+            raw_slot = "all"
+    return _agent_tool_assign_worker_slots({"worker_id": wid, "slots": raw_slot})
+
+
+def _tns_metrics(args):
+    a = args or {}
+    res = _agent_tool_get_run_metrics({"run_id": a.get("run_id") or ""})
+    limit = a.get("limit")
+    if limit is not None and isinstance(res, dict):
+        n = max(1, int(limit))
+        if isinstance(res.get("curves"), dict):
+            res["curves"] = {k: (v[-n:] if isinstance(v, list) else v) for k, v in res["curves"].items()}
+        if isinstance(res.get("records"), list):
+            res["records"] = res["records"][-n:]
+    return res
+
+
+def _runtime_secrets():
+    out = []
+    tok = getattr(server_state, "TOKEN", "")
+    if isinstance(tok, str) and tok:
+        out.append(tok)
+    try:
+        fed = getattr(server_state, "federation", None)
+        bt = getattr(fed, "broker_token", "") if fed is not None else ""
+        if isinstance(bt, str) and bt:
+            out.append(bt)
+    except Exception:
+        pass
+    return out
+
+
+_TNS_HANDLERS = {
+    "status": _agent_tool_get_status,
+    "preflight": _agent_tool_training_preflight,
+    "presets": _agent_tool_list_presets,
+    "config get": _agent_tool_get_training_config,
+    "config set": _tns_config_set,
+    "workers": _agent_tool_list_workers,
+    "worker enable": lambda a: _agent_tool_set_worker_enabled({
+        "worker_id": a.get("worker_id"),
+        "enabled": True,
+        "slots": a.get("slots"),
+    }),
+    "worker disable": lambda a: _agent_tool_set_worker_enabled({
+        "worker_id": a.get("worker_id"),
+        "enabled": False,
+    }),
+    "worker slots": _tns_worker_slots,
+    "runs": _agent_tool_list_runs,
+    "metrics": _tns_metrics,
+    "logs": _agent_tool_get_logs,
+    "index": _agent_tool_broker_index,
+    "federation": _agent_tool_get_federation_status,
+    "models": _agent_tool_list_federated_models,
+    "infer": _agent_tool_run_inference,
+    "start": _tns_start,
+    "stop": _agent_tool_stop_training,
+    "hf presets": _agent_tool_hf_presets,
+    "hf search": _agent_tool_hf_search,
+    "hf manifest": _agent_tool_hf_manifest,
+    "hf use": _agent_tool_hf_use,
+}
+
+
+def _agent_tool_tns(args):
+    a = args or {}
+    cmd = a.get("command")
+    if not isinstance(cmd, str):
+        raise agent_tns.TnsParseError("Missing 'command' string. Run 'tns help' for usage.")
+    return agent_tns.dispatch_tns_command(cmd, _TNS_HANDLERS, extra_secrets=_runtime_secrets())
+
+
 agent_harness = agent.AgentHarness(
     get_settings=_get_agent_settings_snapshot,
     tool_handlers={
-        "get_status": _agent_tool_get_status,
-        "get_logs": _agent_tool_get_logs,
-        "list_workers": _agent_tool_list_workers,
-        "get_training_config": _agent_tool_get_training_config,
-        "list_presets": _agent_tool_list_presets,
-        "get_federation_status": _agent_tool_get_federation_status,
-        "list_federated_models": _agent_tool_list_federated_models,
-        "run_inference": _agent_tool_run_inference,
-        "apply_preset": _agent_tool_apply_preset,
-        "update_training_config": _agent_tool_update_training_config,
-        "start_training": _agent_tool_start_training,
-        "stop_training": _agent_tool_stop_training,
-        "set_worker_enabled": _agent_tool_set_worker_enabled,
-        "assign_worker_slots": _agent_tool_assign_worker_slots,
-        "training_preflight": _agent_tool_training_preflight,
-        "list_runs": _agent_tool_list_runs,
-        "get_run_metrics": _agent_tool_get_run_metrics,
+        "tns": _agent_tool_tns,
     },
     on_event=server_state.event,
 )
@@ -806,7 +1044,11 @@ def api_agent_tools():
     err = server_auth._require_api_token()
     if err:
         return err
-    return server_auth.json_response({"tools": agent_harness.list_tools()})
+    return server_auth.json_response({
+        "tools": agent_harness.list_tools(),
+        "commands": agent_tns.list_commands(),
+        "manual": agent_tns.build_tns_manual(),
+    })
 
 
 def api_agent_sessions():

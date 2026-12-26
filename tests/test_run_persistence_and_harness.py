@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import agent
+import agent_tns
 import config
 import server
 import server_agent
@@ -87,26 +88,26 @@ class HarnessPersistenceTest(unittest.TestCase):
         }), encoding="utf-8")
         return run_id, rdir
 
-    def call_tool(self, name, args=None):
-        return server_agent.agent_harness._tool_handlers[name](args or {})
+    def call_tns(self, command):
+        return server_agent.agent_harness._tool_handlers["tns"]({"command": command})
 
     def test_preflight_blocked_then_ready_after_enable(self):
         self.register_local(enabled=False, slot=None)
         corpus = Path(self.tmp.name) / "corpus.txt"
         corpus.write_bytes(b"hello tensornets corpus\n" * 4000)
         server_state.settings["training"]["corpus"]["path"] = str(corpus)
-        pre = self.call_tool("training_preflight")
+        pre = self.call_tns("tns preflight")
         self.assertFalse(pre["ready"])
         self.assertIn(self.local, pre["disabled_workers"])
         self.assertTrue(any("disabled" in b.lower() or "no worker is enabled" in b.lower() for b in pre["blockers"]))
         self.assertIn("trunk", pre["required_slots"])
         self.assertIn("baseline", pre["required_slots"])
 
-        res = self.call_tool("set_worker_enabled", {"worker_id": "local", "enabled": True, "slots": "all"})
+        res = self.call_tns("tns worker enable local --slots all")
         self.assertTrue(res["enabled"])
         self.assertEqual(res["worker_id"], self.local)
         self.assertIsNotNone(res["slot"])
-        pre2 = self.call_tool("training_preflight")
+        pre2 = self.call_tns("tns preflight")
         self.assertTrue(pre2["ready"], pre2)
         # One worker holds one expert slot, so other experts stay unassigned (warnings, not blockers).
         self.assertIn("expert0", pre2["assigned_slots"])
@@ -117,38 +118,37 @@ class HarnessPersistenceTest(unittest.TestCase):
         self.register_local(enabled=False, slot=None)
         n_exp = len(server_state.settings["training"]["experts"])
         target = "expert1" if n_exp > 1 else "expert0"
-        res = self.call_tool("set_worker_enabled", {"worker_id": self.local, "slots": ["trunk", "baseline", target]})
+        res = self.call_tns(f'tns worker enable "{self.local}" --slots trunk,baseline,{target}')
         self.assertTrue(res["enabled"])
         self.assertEqual(res["slot_name"], target)
         with self.assertRaises(ValueError) as cm:
-            self.call_tool("set_worker_enabled", {"worker_id": "does-not-exist"})
+            self.call_tns("tns worker enable does-not-exist")
         self.assertIn("Unknown worker", str(cm.exception))
-        off = self.call_tool("set_worker_enabled", {"worker_id": "local", "enabled": False})
+        off = self.call_tns("tns worker disable local")
         self.assertFalse(off["enabled"])
 
     def test_set_worker_enabled_is_approval_gated(self):
-        spec = agent.TOOL_SPEC_BY_NAME["set_worker_enabled"]
-        self.assertEqual(spec["mode"], "write")
-        self.assertEqual(agent.TOOL_SPEC_BY_NAME["assign_worker_slots"]["mode"], "write")
-        self.assertEqual(agent.TOOL_SPEC_BY_NAME["training_preflight"]["mode"], "read")
+        self.assertEqual(agent_tns.classify_tns_command("tns worker enable local")["mode"], "write")
+        self.assertEqual(agent_tns.classify_tns_command("tns worker disable local")["mode"], "write")
+        self.assertEqual(agent_tns.classify_tns_command("tns worker slots local expert0")["mode"], "write")
+        self.assertEqual(agent_tns.classify_tns_command("tns preflight")["mode"], "read")
 
     def test_every_read_only_tool_runs(self):
         self.register_local(enabled=True, slot=0)
-        handlers = server_agent.agent_harness._tool_handlers
-        for spec in agent.TOOL_SPECS:
-            self.assertIn(spec["name"], handlers, spec["name"])
-            if spec["mode"] != "read" or spec["name"] == "run_inference":
+        skip = {"infer", "hf search"}  # require trained model or live HF Hub network
+        for spec in agent_tns.COMMAND_REGISTRY:
+            if spec["mode"] != "read" or spec["id"] in skip:
                 continue
-            args = {"prompt": "hi"} if spec["name"] == "run_inference" else {}
+            cmd = f"tns {spec['id']}"
             try:
-                out = handlers[spec["name"]](args)
+                out = self.call_tns(cmd)
             except Exception as ex:
-                self.fail(f"read-only tool {spec['name']} raised {type(ex).__name__}: {ex}")
-            self.assertIsInstance(out, dict, spec["name"])
+                self.fail(f"read-only tns command '{cmd}' raised {type(ex).__name__}: {ex}")
+            self.assertIsInstance(out, dict, cmd)
 
     def test_get_logs_reads_memory_events(self):
         server_state.event("Coordinator", "hello from test", "INFO")
-        out = self.call_tool("get_logs", {"limit": 20})
+        out = self.call_tns("tns logs --limit 20")
         self.assertGreater(out["total_matched"], 0)
         self.assertTrue(any("hello from test" in e["message"] for e in out["entries"]))
 
@@ -175,7 +175,7 @@ class HarnessPersistenceTest(unittest.TestCase):
         state = self.client.get("/api/state", headers=self.headers).get_json()
         self.assertEqual(state["curves"]["trunk"][-1][0], 2)
 
-        tool = self.call_tool("get_run_metrics", {"run_id": run_id})
+        tool = self.call_tns(f"tns metrics --run {run_id}")
         self.assertEqual(tool["curves"]["trunk"][0], [1, 2.5])
         listed = self.client.get("/api/runs", headers=self.headers).get_json()
         self.assertTrue(any(r["run_id"] == run_id and r["has_metrics"] for r in listed["runs"]))
@@ -192,9 +192,9 @@ class HarnessPersistenceTest(unittest.TestCase):
             server_state.logs.events.clear()
         api = self.client.get(f"/api/logs?run_id={run_id}", headers=self.headers).get_json()
         self.assertTrue(any("step loss recorded" in e["message"] for e in api["events"]))
-        tool = self.call_tool("get_logs", {"run_id": run_id})
+        tool = self.call_tns(f"tns logs --run {run_id}")
         self.assertGreater(tool["total_matched"], 0)
-        fallback = self.call_tool("get_logs", {})
+        fallback = self.call_tns("tns logs")
         self.assertGreater(fallback["total_matched"], 0)
         empty_mem = self.client.get("/api/logs", headers=self.headers).get_json()
         self.assertTrue(any("step loss recorded" in e["message"] for e in empty_mem["events"]))

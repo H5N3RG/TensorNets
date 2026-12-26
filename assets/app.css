@@ -983,6 +983,11 @@ details.advanced h3 {
   border-color:var(--warn)
 }
 
+.badge.dynamic {
+  color:var(--accent);
+  border-color:var(--line)
+}
+
 .badge.done {
   color:var(--accent)
 }
