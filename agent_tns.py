@@ -172,6 +172,23 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "details": "Strictly local targets (merged, trunk, baseline, expertN, tensornets:<variant>) run as READ; non-local or federated --model targets are approval-gated in Ask mode.",
     },
     {
+        "id": "eval",
+        "mode": "read",
+        "topic": "inference",
+        "aliases": (),
+        "usage": "tns eval [--run <id>] [--model <variant>] [--prompts <p1;p2;...|default>] [--max-tokens <n>] [--val]",
+        "summary": "Evaluate a local run: persisted/live validation loss & perplexity and optional multi-prompt smoke suite.",
+        "details": "Pass --val to force live validation loss computation; quote semicolon-separated prompts (e.g. --prompts 'Hello;Once upon a time') or use --prompts default.",
+    },
+    {
+        "id": "compare",
+        "mode": "read",
+        "topic": "inference",
+        "aliases": (),
+        "usage": "tns compare <run_a|var_a> <run_b|var_b> [--model <variant>] [--prompts <p1;p2;...|default>] [--max-tokens <n>]",
+        "summary": "Compare two runs (or two variants in the active run) side-by-side: config diff, train/val loss, perplexity, winner, and optional prompts.",
+    },
+    {
         "id": "hf presets",
         "mode": "read",
         "topic": "hf",
@@ -498,6 +515,18 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--model", default="merged")
         p.add_argument("--max-tokens", dest="max_tokens", type=int, default=80)
         p.add_argument("--temperature", type=float, default=0.8)
+    elif cmd_id == "eval":
+        p.add_argument("--run", dest="run_id", default="")
+        p.add_argument("--model", default="")
+        p.add_argument("--prompts", default="")
+        p.add_argument("--max-tokens", dest="max_tokens", type=int, default=48)
+        p.add_argument("--val", dest="compute_val", action="store_true", default=False)
+    elif cmd_id == "compare":
+        p.add_argument("target_a")
+        p.add_argument("target_b")
+        p.add_argument("--model", default="")
+        p.add_argument("--prompts", default="")
+        p.add_argument("--max-tokens", dest="max_tokens", type=int, default=48)
     elif cmd_id == "hf search":
         p.add_argument("query", nargs="+")
         p.add_argument("--limit", type=int, default=12)

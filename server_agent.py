@@ -12,6 +12,8 @@ import agent_auth
 import agent_tns
 import config
 import core
+import inference
+import core
 import data_providers
 import dataset
 import server_auth
@@ -972,6 +974,312 @@ def _runtime_secrets():
     return out
 
 
+
+_DEFAULT_EVAL_PROMPTS = ("The ", "In the beginning ", "TensorNets ")
+
+
+def _parse_eval_prompts(raw_prompts):
+    text = str(raw_prompts or "").strip()
+    if not text:
+        return []
+    if text.lower() == "default":
+        return list(_DEFAULT_EVAL_PROMPTS)
+    parts = [p.strip() for p in text.split(";") if p.strip()]
+    return parts[:12]
+
+
+def _run_prompt_suite(rdir, model_variant, prompts, *, max_tokens=48):
+    results = []
+    for pr in prompts:
+        t0 = time.monotonic()
+        gen = inference.generate(
+            rdir,
+            model_variant,
+            pr,
+            max_bytes=max(1, min(2048, int(max_tokens))),
+            temperature=0.0,
+            top_k=40,
+            seed=42,
+            max_limit=2048,
+        )
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        results.append({
+            "model": model_variant,
+            "prompt": pr,
+            "output": gen.get("continuation", ""),
+            "full_text": gen.get("text", ""),
+            "generated_tokens": gen.get("generated_tokens", gen.get("generated_bytes", 0)),
+            "latency_ms": latency_ms,
+        })
+    return results
+
+
+def _resolve_target_run_id(explicit_run_id=""):
+    rid = str(explicit_run_id or "").strip()
+    if rid:
+        if not server_state._run_exists(rid):
+            raise ValueError(f"Unknown run: {rid}")
+        return rid
+    if server_state.active_run_id and server_state._run_exists(server_state.active_run_id):
+        return server_state.active_run_id
+    runs = server_training.list_runs()
+    if runs:
+        return runs[0]["run_id"]
+    raise ValueError("No training run found. Train a model first or pass --run <run_id>.")
+
+
+def _tns_eval(args):
+    a = args or {}
+    explicit_rid = str(a.get("run_id") or "").strip()
+    try:
+        rid = _resolve_target_run_id(explicit_rid)
+    except ValueError as ex:
+        if explicit_rid:
+            raise
+        return {
+            "run_id": None,
+            "preset": (server_state.settings.get("training") or {}).get("preset"),
+            "arch_hash": None,
+            "available_models": [],
+            "val_losses": {},
+            "perplexities": {},
+            "gate": None,
+            "summary": "",
+            "prompt_results": [],
+            "warnings": [str(ex)],
+        }
+    meta = server_training.load_run_meta(rid)
+    training = meta["training"]
+    rdir = server_training.run_dir_for(rid)
+    model_req = str(a.get("model") or "").strip()
+    compute_val = bool(a.get("compute_val", False))
+    max_tokens = int(a.get("max_tokens") or 48)
+    prompts = _parse_eval_prompts(a.get("prompts") or "")
+
+    avail = [m["id"] for m in inference.available(rdir, training=training)]
+    existing = server_training.load_run_eval(rid)
+    warnings = []
+
+    need_live = compute_val or (existing is None and bool(avail)) or (
+        bool(model_req) and model_req in avail and (not existing or model_req not in (existing.get("val_losses") or {}))
+    )
+    if need_live:
+        eval_doc = server_training.evaluate_run_variants(
+            rid,
+            variants=[model_req] if (model_req and compute_val) else ([model_req] if (model_req and existing is not None) else None),
+            save=True,
+        )
+        warnings.extend(eval_doc.get("warnings") or [])
+    else:
+        eval_doc = dict(existing or {})
+
+    val_losses = dict(eval_doc.get("val_losses") or {})
+    perplexities = dict(eval_doc.get("perplexities") or {})
+    if model_req and model_req in val_losses:
+        val_losses = {model_req: val_losses[model_req]}
+        perplexities = {model_req: perplexities.get(model_req, server_training._perplexity(val_losses[model_req]))}
+
+    prompt_results = []
+    if prompts:
+        if model_req:
+            target_models = [model_req] if model_req in avail else []
+            if not target_models:
+                warnings.append(f"Cannot run prompts: variant '{model_req}' not available in run {rid}.")
+        else:
+            target_models = ["merged"] if "merged" in avail else avail[:1]
+            if not target_models:
+                warnings.append(f"Cannot run prompts: no trained model checkpoints in run {rid}.")
+        for tm in target_models:
+            prompt_results.extend(_run_prompt_suite(rdir, tm, prompts, max_tokens=max_tokens))
+
+    return {
+        "run_id": rid,
+        "preset": training.get("preset"),
+        "arch_hash": meta.get("arch_hash") or config.arch_hash(training),
+        "available_models": avail,
+        "val_losses": val_losses,
+        "perplexities": perplexities,
+        "gate": eval_doc.get("gate"),
+        "summary": eval_doc.get("summary") or "",
+        "prompt_results": prompt_results,
+        "warnings": warnings,
+    }
+
+
+def _final_train_losses(run_id):
+    _, curves = server_state.load_run_metrics(run_id)
+    out = {}
+    for name, pts in curves.items():
+        if pts:
+            out[name] = {"step": pts[-1][0], "loss": pts[-1][1]}
+    return out
+
+
+def _arch_brief(training):
+    m = training.get("model") or {}
+    params = core.count_parameters(training)
+    return {
+        "preset": training.get("preset"),
+        "arch_type": m.get("arch_type"),
+        "d_model": m.get("d_model"),
+        "n_layers": m.get("n_layers"),
+        "n_heads": m.get("n_heads"),
+        "ctx_len": m.get("ctx_len"),
+        "n_experts": len(training.get("experts") or []),
+        "params_total": params.get("total"),
+    }
+
+
+def _tns_compare(args):
+    a = args or {}
+    target_a = str(a.get("target_a") or "").strip()
+    target_b = str(a.get("target_b") or "").strip()
+    model_req = str(a.get("model") or "").strip()
+    max_tokens = int(a.get("max_tokens") or 48)
+    prompts = _parse_eval_prompts(a.get("prompts") or "")
+
+    if not target_a or not target_b:
+        raise ValueError("Two targets are required: tns compare <run_a|var_a> <run_b|var_b>")
+
+    a_is_run = server_state._run_exists(target_a)
+    b_is_run = server_state._run_exists(target_b)
+
+    # Case 1: Compare two runs side-by-side
+    if a_is_run and b_is_run:
+        meta_a = server_training.load_run_meta(target_a)
+        meta_b = server_training.load_run_meta(target_b)
+        rdir_a = server_training.run_dir_for(target_a)
+        rdir_b = server_training.run_dir_for(target_b)
+        brief_a = _arch_brief(meta_a["training"])
+        brief_b = _arch_brief(meta_b["training"])
+        config_diff = {
+            k: {"a": brief_a[k], "b": brief_b[k]}
+            for k in brief_a
+            if brief_a[k] != brief_b[k]
+        }
+
+        eval_a = server_training.load_run_eval(target_a)
+        if eval_a is None:
+            eval_a = server_training.evaluate_run_variants(target_a, variants=[model_req] if model_req else None, save=True)
+        eval_b = server_training.load_run_eval(target_b)
+        if eval_b is None:
+            eval_b = server_training.evaluate_run_variants(target_b, variants=[model_req] if model_req else None, save=True)
+
+        vl_a = dict(eval_a.get("val_losses") or {})
+        vl_b = dict(eval_b.get("val_losses") or {})
+        ppl_a = dict(eval_a.get("perplexities") or {})
+        ppl_b = dict(eval_b.get("perplexities") or {})
+
+        variant = model_req
+        if not variant:
+            for cand in ("merged", "trunk", "baseline"):
+                if cand in vl_a and cand in vl_b:
+                    variant = cand
+                    break
+            if not variant:
+                shared = sorted(set(vl_a) & set(vl_b))
+                variant = shared[0] if shared else ""
+
+        comparison = {}
+        if variant and variant in vl_a and variant in vl_b:
+            la, lb = float(vl_a[variant]), float(vl_b[variant])
+            delta = round(lb - la, 6)
+            winner = target_a if la < lb else (target_b if lb < la else "tie")
+            comparison = {
+                "variant": variant,
+                "val_loss_a": la,
+                "val_loss_b": lb,
+                "perplexity_a": ppl_a.get(variant, server_training._perplexity(la)),
+                "perplexity_b": ppl_b.get(variant, server_training._perplexity(lb)),
+                "delta_val_loss": delta,
+                "winner": winner,
+            }
+
+        prompt_comparisons = []
+        if prompts:
+            avail_a = [m["id"] for m in inference.available(rdir_a, training=meta_a["training"])]
+            avail_b = [m["id"] for m in inference.available(rdir_b, training=meta_b["training"])]
+            va = variant if variant in avail_a else ("merged" if "merged" in avail_a else (avail_a[0] if avail_a else ""))
+            vb = variant if variant in avail_b else ("merged" if "merged" in avail_b else (avail_b[0] if avail_b else ""))
+            if va and vb:
+                res_a = _run_prompt_suite(rdir_a, va, prompts, max_tokens=max_tokens)
+                res_b = _run_prompt_suite(rdir_b, vb, prompts, max_tokens=max_tokens)
+                for pa, pb in zip(res_a, res_b):
+                    prompt_comparisons.append({
+                        "prompt": pa["prompt"],
+                        "a": {"run_id": target_a, "model": va, "output": pa["output"], "latency_ms": pa["latency_ms"]},
+                        "b": {"run_id": target_b, "model": vb, "output": pb["output"], "latency_ms": pb["latency_ms"]},
+                    })
+
+        return {
+            "mode": "runs",
+            "run_a": target_a,
+            "run_b": target_b,
+            "arch_a": brief_a,
+            "arch_b": brief_b,
+            "config_diff": config_diff,
+            "final_train_loss_a": _final_train_losses(target_a),
+            "final_train_loss_b": _final_train_losses(target_b),
+            "val_losses_a": vl_a,
+            "val_losses_b": vl_b,
+            "perplexities_a": ppl_a,
+            "perplexities_b": ppl_b,
+            "comparison": comparison,
+            "prompt_comparisons": prompt_comparisons,
+        }
+
+    # Case 2: Compare two variants within the active/latest run
+    if not a_is_run and not b_is_run:
+        rid = _resolve_target_run_id("")
+        meta = server_training.load_run_meta(rid)
+        rdir = server_training.run_dir_for(rid)
+        avail = [m["id"] for m in inference.available(rdir, training=meta["training"])]
+        if target_a not in avail or target_b not in avail:
+            raise ValueError(
+                f"Targets '{target_a}' and '{target_b}' are neither known run IDs nor both available variants "
+                f"in run {rid} (available: {', '.join(avail) or 'none'})."
+            )
+        ev = server_training.load_run_eval(rid) or {}
+        missing = [v for v in (target_a, target_b) if v not in (ev.get("val_losses") or {})]
+        if missing:
+            ev = server_training.evaluate_run_variants(rid, variants=missing, save=True)
+        vl = dict(ev.get("val_losses") or {})
+        ppl = dict(ev.get("perplexities") or {})
+        comparison = {}
+        if target_a in vl and target_b in vl:
+            la, lb = float(vl[target_a]), float(vl[target_b])
+            comparison = {
+                "val_loss_a": la,
+                "val_loss_b": lb,
+                "perplexity_a": ppl.get(target_a, server_training._perplexity(la)),
+                "perplexity_b": ppl.get(target_b, server_training._perplexity(lb)),
+                "delta_val_loss": round(lb - la, 6),
+                "winner": target_a if la < lb else (target_b if lb < la else "tie"),
+            }
+        prompt_comparisons = []
+        if prompts:
+            res_a = _run_prompt_suite(rdir, target_a, prompts, max_tokens=max_tokens)
+            res_b = _run_prompt_suite(rdir, target_b, prompts, max_tokens=max_tokens)
+            for pa, pb in zip(res_a, res_b):
+                prompt_comparisons.append({
+                    "prompt": pa["prompt"],
+                    "a": {"model": target_a, "output": pa["output"], "latency_ms": pa["latency_ms"]},
+                    "b": {"model": target_b, "output": pb["output"], "latency_ms": pb["latency_ms"]},
+                })
+        return {
+            "mode": "variants",
+            "run_id": rid,
+            "variant_a": target_a,
+            "variant_b": target_b,
+            "arch": _arch_brief(meta["training"]),
+            "comparison": comparison,
+            "prompt_comparisons": prompt_comparisons,
+        }
+
+    missing_run = target_b if a_is_run else target_a
+    raise ValueError(f"Unknown run: {missing_run}")
+
+
 _TNS_HANDLERS = {
     "status": _agent_tool_get_status,
     "preflight": _agent_tool_training_preflight,
@@ -996,6 +1304,8 @@ _TNS_HANDLERS = {
     "federation": _agent_tool_get_federation_status,
     "models": _agent_tool_list_federated_models,
     "infer": _agent_tool_run_inference,
+    "eval": _tns_eval,
+    "compare": _tns_compare,
     "start": _tns_start,
     "pipeline": _tns_pipeline,
     "wait": _tns_wait,

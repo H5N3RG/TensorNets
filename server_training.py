@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -418,6 +419,22 @@ def merge(run_id):
             tokenizer_sha256=run_tok.sha256(),
         )
         server_state.result["status"] = f"Done: {len(good)} experts accepted; Safetensors saved."
+        val_losses = {
+            "trunk": round(float(server_state.result["stamm"]), 6),
+            "merged": round(float(server_state.result["merged"]), 6),
+        }
+        if "baseline" in server_state.result:
+            val_losses["baseline"] = round(float(server_state.result["baseline"]), 6)
+        save_run_eval(run_id, {
+            "run_id": run_id,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "arch_hash": meta.get("arch_hash") or config.arch_hash(training),
+            "val_losses": val_losses,
+            "perplexities": {k: _perplexity(v) for k, v in val_losses.items()},
+            "gate": gate,
+            "accepted_experts": good_slots,
+            "summary": server_state.result["status"],
+        })
         server_state.event("Merge", server_state.result["status"])
     except Exception as ex:
         server_state.result["status"] = f"Error: {ex}"
@@ -917,3 +934,137 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
                     pipe["error"] = err
                     pipe["finished_at"] = time.time()
             server_state.event("Coordinator", f"Pipeline failed starting merge: {err}", "ERROR")
+
+
+# ---------------------------------------------------------------------------
+# Persistent per-run evaluation (run/<run_id>/eval.json) & live eval helpers
+# ---------------------------------------------------------------------------
+
+EVAL_FILE = "eval.json"
+
+
+def _perplexity(loss):
+    return round(math.exp(min(float(loss), 50.0)), 4)
+
+
+def load_run_eval(run_id):
+    """Load persisted run/<run_id>/eval.json, or return None if absent/unreadable."""
+    try:
+        rdir = run_dir_for(run_id)
+    except ValueError:
+        return None
+    path = rdir / EVAL_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def save_run_eval(run_id, payload):
+    """Atomically persist evaluation metrics into run/<run_id>/eval.json."""
+    rdir = run_dir_for(run_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+    path = rdir / EVAL_FILE
+    tmp = rdir / f".{EVAL_FILE}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def evaluate_run_variants(run_id, *, variants=None, save=True):
+    """Compute live validation loss & perplexity for one or all available variants of a run."""
+    meta = load_run_meta(run_id)
+    training = meta["training"]
+    rdir = run_dir_for(run_id)
+    avail = [m["id"] for m in inference.available(rdir, training=training)]
+    warnings = []
+    if variants is None:
+        targets = list(avail)
+    elif isinstance(variants, str):
+        targets = [variants]
+    else:
+        targets = [str(v).strip() for v in variants if str(v).strip()]
+
+    missing = [v for v in targets if v not in avail]
+    for mv in missing:
+        warnings.append(f"Variant '{mv}' is not available in run {run_id} (available: {', '.join(avail) or 'none'}).")
+    targets = [v for v in targets if v in avail]
+
+    existing = load_run_eval(run_id) or {}
+    val_losses = dict(existing.get("val_losses") or {})
+    perplexities = dict(existing.get("perplexities") or {})
+
+    if not targets:
+        if not avail:
+            warnings.append(f"No trained checkpoints found in run {run_id}.")
+        return {
+            "run_id": run_id,
+            "timestamp": existing.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "arch_hash": meta.get("arch_hash") or config.arch_hash(training),
+            "val_losses": val_losses,
+            "perplexities": perplexities,
+            "gate": existing.get("gate"),
+            "accepted_experts": existing.get("accepted_experts"),
+            "summary": existing.get("summary") or "",
+            "available_models": avail,
+            "warnings": warnings,
+        }
+
+    try:
+        sh = shards(training, run_dir=rdir)
+        val = core.join_shards(v for _, v in sh)
+    except Exception as ex:
+        warnings.append(f"Could not load validation corpus for run {run_id}: {ex}")
+        return {
+            "run_id": run_id,
+            "timestamp": existing.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "arch_hash": meta.get("arch_hash") or config.arch_hash(training),
+            "val_losses": val_losses,
+            "perplexities": perplexities,
+            "gate": existing.get("gate"),
+            "accepted_experts": existing.get("accepted_experts"),
+            "summary": existing.get("summary") or "",
+            "available_models": avail,
+            "warnings": warnings,
+        }
+
+    mdev, _ = merge_device()
+    hp = training["hyperparameters"]
+    ctx_len = training["model"]["ctx_len"]
+    eval_rounds = hp["eval_rounds"]
+    eval_bs = hp["eval_batch_size"]
+    seed = hp["seed"]
+
+    for v in targets:
+        trunk, experts, router, _ = inference.load_variant(rdir, v, training=training)
+        trunk = trunk.eval().to(mdev)
+        experts = [e.eval().to(mdev) for e in experts]
+        router = router.eval().to(mdev) if router is not None else None
+        loss = core.evaluate(
+            lambda x, _t=trunk, _e=experts, _r=router: core.logits(_t, x, _e, _r),
+            val,
+            mdev,
+            n=eval_rounds,
+            batch_size=eval_bs,
+            ctx_len=ctx_len,
+            seed=seed,
+        )
+        val_losses[v] = round(float(loss), 6)
+        perplexities[v] = _perplexity(loss)
+
+    doc = {
+        "run_id": run_id,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "arch_hash": meta.get("arch_hash") or config.arch_hash(training),
+        "val_losses": val_losses,
+        "perplexities": perplexities,
+        "gate": existing.get("gate"),
+        "accepted_experts": existing.get("accepted_experts"),
+        "summary": existing.get("summary") or f"Evaluated {len(targets)} variant(s): {', '.join(targets)}",
+    }
+    if save and val_losses:
+        save_run_eval(run_id, doc)
+    return {**doc, "available_models": avail, "warnings": warnings}
