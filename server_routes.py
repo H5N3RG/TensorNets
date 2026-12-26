@@ -513,6 +513,7 @@ class H:
                         "runs": server_training.list_runs(),
                         "hardware": dict(server_state.settings["hardware"]),
                         "capabilities": server_workers.own_capabilities(),
+                        "pipeline": copy.deepcopy(server_state.pipeline) if isinstance(server_state.pipeline, dict) else None,
                     })
             if u.path == "/api/config":
                 if request.method == "POST":
@@ -746,173 +747,12 @@ class H:
                     if name in server_state.nodes:
                         server_state.nodes[name]["seen"] = time.time()
                     server_state.event(name, str(d["error"]) if d.get("error") else f"Job completed: {(completed_job or {}).get('type', 'Training')}", "ERROR" if d.get("error") else "INFO")
+                server_training.advance_pipeline(completed_job=completed_job, error=d.get("error"), worker_name=name)
                 return s.send({})
             if u.path == "/api/start":
                 d = json.loads(raw)
-                typ = d["type"]
-                if typ not in {"trunk", "expert", "baseline", "merge"}:
-                    raise ValueError("Unknown job type")
-                if not server_training.corpus_ready():
-                    if server_training.is_hf_provider():
-                        return s.send({"error": "Configure at least one Hugging Face dataset source first"}, code=409)
-                    return s.send({"error": "Upload a corpus in the panel first"}, code=409)
-                # Validate that corpus or HF manifest is ready for the configured architecture.
-                if server_training.is_hf_provider():
-                    tok_hash_check = server_training.tokenizer_sha256_for_run(server_state.settings["training"])
-                    data_providers.build_dataset_manifest(
-                        server_state.settings["training"],
-                        tok_hash_check,
-                        shard_index=0,
-                        shard_count=max(1, len(server_state.settings["training"]["experts"])),
-                    )
-                else:
-                    server_training.shards(server_state.settings["training"])
-                if typ == "merge":
-                    with server_state.lock:
-                        rdir = server_training.active_run_dir()
-                        if rdir is None or not (rdir / "trunk.pt").exists():
-                            return s.send({"error": "Train the trunk first"}, code=409)
-                        if server_state.merge_running or server_state.active or server_state.jobs or server_state.inference_lock.locked():
-                            return s.send({"error": "Wait for running jobs to finish"}, code=409)
-                        server_state.merge_running = True
-                        rid = server_state.active_run_id
-                    server_state.event("Coordinator", "Merge started")
-                    threading.Thread(target=server_training.merge_job, args=(rid,), daemon=True).start()
-                    return s.send({})
-                with server_state.lock:
-                    if typ == "expert":
-                        rdir = server_training.active_run_dir()
-                        if rdir is None or not (rdir / "trunk.pt").exists():
-                            return s.send({"error": "Train the trunk first"}, code=409)
-                    name = server_training.valid_name(d["node"])
-                    pref = server_state.settings["workers"].get(name)
-                    if not pref or not pref["enabled"] or pref["slot"] is None:
-                        return s.send({"error": "Enable the worker and assign a slot first"}, code=409)
-                    if name not in server_state.nodes or time.time() - server_state.nodes[name]["seen"] >= 15:
-                        return s.send({"error": "Worker offline"}, code=409)
-                    role = server_state.settings["roles"]
-                    if name == server_state.local_worker_name and server_state.inference_lock.locked():
-                        return s.send({"error": "Local coordinator is running inference"}, code=409)
-                    if name == server_state.local_worker_name and (not role["worker"] or role["worker_target"] != "local"):
-                        return s.send({"error": "Local worker is disabled or changing roles"}, code=409)
-                    if name in server_state.active or name in server_state.jobs or server_state.merge_running:
-                        return s.send({"error": "Worker or merge is busy"}, code=409)
-                    t = server_state.settings["training"]
-                    ah = config.arch_hash(t)
-                    if server_state.nodes[name].get("protocol", 1) < 3 and ah != server_state.DEFAULT_ARCH_HASH:
-                        return s.send({"error": "Worker uses protocol 2 which only supports the default architecture"}, code=409)
-                    slot = pref["slot"]
-                    n_exp = len(t["experts"])
-                    if not 0 <= slot < n_exp:
-                        return s.send({"error": f"Worker slot {slot} is out of range for {n_exp} experts"}, code=409)
-                    label = f"expert{slot}" if typ == "expert" else typ
-                    if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
-                        return s.send({"error": "This part of the model is already training"}, code=409)
-                    default_steps = {
-                        "trunk": t["hyperparameters"]["steps"]["trunk"],
-                        "expert": t["hyperparameters"]["steps"]["expert"],
-                        "baseline": config.baseline_steps(t),
-                    }[typ]
-                    steps = int(d.get("steps") or default_steps)
-                    if not 1 <= steps <= 1_000_000:
-                        raise ValueError("Invalid step count")
-                    resume_flag = d.get("resume", False)
-                    new_run_flag = d.get("new_run", False)
-                    resume_run_id = d.get("resume_run_id")
-                    if resume_flag is None:
-                        resume_flag = False
-                    if new_run_flag is None:
-                        new_run_flag = False
-                    if type(resume_flag) is not bool or type(new_run_flag) is not bool:
-                        raise ValueError("'resume' and 'new_run' must be booleans")
-                    if resume_run_id is not None and not isinstance(resume_run_id, str):
-                        raise ValueError("'resume_run_id' must be a string")
-                    resume_run_id = (resume_run_id or "").strip() or None
-                    if new_run_flag and (resume_flag or resume_run_id):
-                        raise ValueError("Use either 'new_run' or 'resume'/'resume_run_id', not both")
-                    resumed = False
-                    if resume_run_id:
-                        rid, rdir_active, run_training = server_training.ensure_active_run(resume_run_id=resume_run_id)
-                        resumed = True
-                        server_state.event("Coordinator", f"Resumed existing run {rid}")
-                    elif resume_flag:
-                        rid, rdir_active, run_training = server_training.ensure_active_run()
-                        resumed = True
-                        server_state.event("Coordinator", f"Resumed active run {rid}")
-                    else:
-                        active_dir = server_training.active_run_dir()
-                        # Trunk/baseline starts begin an experiment. Expert jobs continue the
-                        # active run because they need that run's trunk checkpoint.
-                        starts_experiment = typ in ("trunk", "baseline")
-                        isolate = new_run_flag or (
-                            starts_experiment and server_training.run_has_artifacts(active_dir)
-                        )
-                        if isolate:
-                            previous = server_state.active_run_id
-                            rid, rdir_active, run_training = server_training.ensure_active_run(fresh=True)
-                            server_state.event(
-                                "Coordinator",
-                                f"Created fresh run {rid}" + (f" (previous run {previous} left untouched)" if previous and previous != rid else ""),
-                            )
-                        else:
-                            rid, rdir_active, run_training = server_training.ensure_active_run()
-                            resumed = server_training.run_has_artifacts(rdir_active)
-                    start_run_info = {"run_id": rid, "resumed": bool(resumed)}
-                    if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
-                        tokenizer.ensure_run_tokenizer(
-                            run_training,
-                            rdir_active,
-                            corpus_path=server_training.corpus_path(run_training) if server_training.corpus_path(run_training).is_file() else None,
-                        )
-                    run_ah = config.arch_hash(run_training)
-                    job_id = f"j-{next(server_state._job_seq):06d}"
-                    job_artifacts = {
-                        "trunk": f"/api/runs/{rid}/trunk",
-                        "upload": f"/api/runs/{rid}/upload?name={label}",
-                    }
-                    if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
-                        job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
-                    dataset_manifest = None
-                    if server_training.is_hf_provider(run_training):
-                        tok_hash = server_training.tokenizer_sha256_for_run(run_training, run_dir=rdir_active)
-                        dataset_manifest = data_providers.build_dataset_manifest(
-                            run_training,
-                            tok_hash,
-                            shard_index=slot,
-                            shard_count=max(1, len(run_training["experts"])),
-                        )
-                    else:
-                        job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
-                    resume_requested = bool(resume_flag or resume_run_id)
-                    if resume_requested:
-                        ckpt_path = rdir_active / f"{label}.pt"
-                        if ckpt_path.is_file():
-                            job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
-                        else:
-                            server_state.event(
-                                name,
-                                f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
-                                "WARN",
-                            )
-                    job_payload = {
-                        "job_id": job_id,
-                        "run_id": rid,
-                        "type": typ,
-                        "slot": slot,
-                        "steps": steps,
-                        "resume": bool("resume" in job_artifacts),
-                        "arch_hash": run_ah,
-                        "training": run_training,
-                        "precision": server_state.settings["hardware"].get("precision", "auto"),
-                        "shard": {"index": slot, "count": len(run_training["experts"])} if typ == "expert" else None,
-                        "artifacts": job_artifacts,
-                    }
-                    if dataset_manifest is not None:
-                        job_payload["dataset_manifest"] = dataset_manifest
-                    server_state.jobs[name] = job_payload
-                    server_state.worker_errors.pop(name, None)
-                    server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")
-                return s.send(start_run_info)
+                body, code = server_training.enqueue_training_job(d)
+                return s.send(body, code=code)
             if u.path == "/api/corpus-upload":
                 min_b = server_state.settings["training"]["corpus"]["min_bytes"]
                 max_b = server_state.settings["training"]["corpus"]["max_bytes"]
@@ -1455,6 +1295,42 @@ def api_data_hf_manifest():
     })
 
 
+
+
+def api_pipeline_state():
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    return H().send({"pipeline": server_training.pipeline_snapshot()})
+
+
+def api_pipeline_start():
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    raw = request.get_data() or b"{}"
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return H().send({"error": "Invalid JSON body."}, code=400)
+    if not isinstance(body, dict):
+        return H().send({"error": "JSON body must be an object."}, code=400)
+    try:
+        res = server_training.start_pipeline(
+            steps=body.get("steps"),
+            new_run=bool(body.get("new_run", False)),
+            resume=bool(body.get("resume", False)),
+            resume_run_id=body.get("resume_run_id"),
+            no_merge=bool(body.get("no_merge", False)),
+            experts_only=bool(body.get("experts_only", False)),
+        )
+        return H().send(res)
+    except ValueError as ex:
+        return H().send({"error": str(ex)}, code=400)
+    except RuntimeError as ex:
+        return H().send({"error": str(ex)}, code=409)
+
+
 def register_routes(app):
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)
@@ -1467,6 +1343,8 @@ def register_routes(app):
     app.add_url_rule('/api/radar/outbound/<path:key>/poll', methods=['POST'], view_func=api_radar_outbound_poll)
     app.add_url_rule('/api/radar/peers/<instance_id>/<action>', methods=['POST'], view_func=api_radar_peer_action)
     app.add_url_rule('/api/runs', methods=['GET'], view_func=api_runs_list)
+    app.add_url_rule('/api/pipeline', methods=['GET'], view_func=api_pipeline_state)
+    app.add_url_rule('/api/pipeline', methods=['POST'], view_func=api_pipeline_start)
     app.add_url_rule('/api/runs/<run_id>/metrics', methods=['GET'], view_func=api_run_metrics)
     app.add_url_rule('/api/runs/<run_id>/logs', methods=['GET'], view_func=api_run_logs)
     app.add_url_rule('/api/hardware/audit', methods=['GET'], view_func=api_hardware_audit)

@@ -185,7 +185,7 @@ class Phase7AgentTests(unittest.TestCase):
     def test_config_agent_and_providers_roundtrip_and_secret_rejection(self):
         cfg = config.load()
         self.assertEqual(cfg["agent"]["autonomy_mode"], "ask")
-        self.assertEqual(cfg["agent"]["max_steps"], 8)
+        self.assertEqual(cfg["agent"]["max_steps"], 20)
         self.assertEqual(cfg["agent"]["enabled_tools"], ["*"])
 
         # Backward compatibility: Phase 6 provider dict without type/auth_mode/headers

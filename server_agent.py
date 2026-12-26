@@ -79,14 +79,17 @@ def _stop_training_jobs(node_filter: str = ""):
             server_state.jobs.clear()
             active_list = list(server_state.active.keys())
         mr = bool(server_state.merge_running)
-    if cancelled_queued or active_list:
-        server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list})")
+    pipeline_stopped = server_training.stop_pipeline("Stopped by user") if not target else False
+    if cancelled_queued or active_list or pipeline_stopped:
+        server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list}, pipeline_stopped={pipeline_stopped})")
     return {
         "cancelled_queued": cancelled_queued,
         "active_jobs_running": active_list,
         "merge_running": mr,
+        "pipeline_stopped": pipeline_stopped,
         "message": (
             f"Cancelled {len(cancelled_queued)} queued job(s)."
+            + (" Pipeline stopped." if pipeline_stopped else "")
             + (f" {len(active_list)} active worker job(s) will finish their current step." if active_list else "")
         ),
     }
@@ -109,6 +112,7 @@ def _agent_tool_get_status(args):
         "preset": (st.get("training") or {}).get("preset"),
         "arch_summary": config.arch_summary(st["training"]) if st.get("training") else "",
         "roles": st.get("roles"),
+        "pipeline": st.get("pipeline"),
     }
 
 
@@ -269,6 +273,8 @@ def _agent_tool_start_training(args):
         payload["node"] = a["node"]
     if a.get("steps") is not None:
         payload["steps"] = int(a["steps"])
+    if a.get("slot") is not None:
+        payload["slot"] = int(a["slot"])
     if a.get("resume") is not None:
         payload["resume"] = bool(a["resume"])
     if a.get("resume_run_id"):
@@ -777,6 +783,17 @@ def _tns_start(args):
     if a.get("preset"):
         _agent_tool_apply_preset({"preset": a["preset"]})
     job_type = a.get("job_type") or "trunk"
+    if job_type == "expert" and a.get("all_experts"):
+        resume = a.get("resume")
+        resume_flag = resume not in (None, False, "")
+        resume_rid = resume.strip() if isinstance(resume, str) and resume.strip() else None
+        return server_training.start_pipeline(
+            steps=int(a["steps"]) if a.get("steps") is not None else None,
+            resume=resume_flag,
+            resume_run_id=resume_rid,
+            no_merge=True,
+            experts_only=True,
+        )
     payload = {"type": job_type}
     node = str(a.get("node") or "").strip()
     if node:
@@ -790,6 +807,8 @@ def _tns_start(args):
         if not enabled_workers:
             raise ValueError("No enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
         payload["node"] = enabled_workers[0]
+    if a.get("slot") is not None:
+        payload["slot"] = int(a["slot"])
     if a.get("steps") is not None:
         payload["steps"] = int(a["steps"])
     resume = a.get("resume")
@@ -802,6 +821,120 @@ def _tns_start(args):
             raise ValueError("Use either --new-run or --resume, not both.")
         payload["new_run"] = True
     return _agent_tool_start_training(payload)
+
+
+def _tns_pipeline(args):
+    a = args or {}
+    if a.get("preset"):
+        _agent_tool_apply_preset({"preset": a["preset"]})
+    resume = a.get("resume")
+    resume_flag = resume not in (None, False, "")
+    resume_rid = resume.strip() if isinstance(resume, str) and resume.strip() else None
+    new_run = bool(a.get("new_run", False))
+    if new_run and (resume_flag or resume_rid):
+        raise ValueError("Use either --new-run or --resume, not both.")
+    return server_training.start_pipeline(
+        steps=int(a["steps"]) if a.get("steps") is not None else None,
+        new_run=new_run,
+        resume=resume_flag,
+        resume_run_id=resume_rid,
+        no_merge=bool(a.get("no_merge", False)),
+    )
+
+
+def _tns_wait(args):
+    a = args or {}
+    timeout = float(a.get("timeout") if a.get("timeout") is not None else 600.0)
+    poll = float(a.get("poll") if a.get("poll") is not None else 2.0)
+    timeout = max(0.05, min(3600.0, timeout))
+    poll = max(0.05, min(30.0, poll))
+    t0 = time.monotonic()
+    timed_out = False
+    completed = False
+
+    while True:
+        with server_state.lock:
+            queued = dict(server_state.jobs)
+            active = dict(server_state.active)
+            merging = bool(server_state.merge_running)
+            pipe = copy.deepcopy(server_state.pipeline) if isinstance(server_state.pipeline, dict) else None
+            w_errors = {
+                wn: err
+                for wn, err in server_state.worker_errors.items()
+                if err and (server_state.settings.get("workers", {}).get(wn) or {}).get("enabled")
+            }
+        pipe_running = bool(pipe and pipe.get("status") == "running")
+        pipe_failed = bool(pipe and pipe.get("status") in ("failed", "stopped"))
+        busy = bool(queued or active or merging or pipe_running)
+
+        if not busy:
+            completed = (not w_errors) and (not pipe_failed)
+            timed_out = False
+            break
+        if (w_errors or pipe_failed) and not active and not queued and not merging:
+            completed = False
+            timed_out = False
+            break
+        elapsed = time.monotonic() - t0
+        if elapsed >= timeout:
+            completed = False
+            timed_out = True
+            break
+        time.sleep(min(poll, max(0.01, timeout - elapsed)))
+
+    elapsed_s = round(time.monotonic() - t0, 3)
+    with server_state.lock:
+        rid = server_state.active_run_id
+        rdir = server_training.active_run_dir()
+        active_list = [
+            {"worker": wn, "type": j.get("type"), "slot": j.get("slot")}
+            for wn, j in server_state.active.items()
+            if isinstance(j, dict)
+        ]
+        queued_list = [
+            {"worker": wn, "type": j.get("type"), "slot": j.get("slot")}
+            for wn, j in server_state.jobs.items()
+            if isinstance(j, dict)
+        ]
+        merging = bool(server_state.merge_running)
+        pipe = copy.deepcopy(server_state.pipeline) if isinstance(server_state.pipeline, dict) else None
+        w_errors = {
+            wn: err
+            for wn, err in server_state.worker_errors.items()
+            if err and (server_state.settings.get("workers", {}).get(wn) or {}).get("enabled")
+        }
+        res_copy = dict(server_state.result)
+        curves_snap = {k: list(v) for k, v in server_state.curves.items()}
+
+    artifacts = []
+    if rdir is not None and rdir.is_dir():
+        artifacts = sorted(
+            p.name for p in rdir.iterdir()
+            if p.is_file() and (p.suffix == ".pt" or p.name.endswith(".safetensors"))
+        )
+
+    latest_metrics = {}
+    if not curves_snap and rid:
+        _, curves_snap = server_state.load_run_metrics(rid)
+    for k, pts in curves_snap.items():
+        if pts:
+            last = pts[-1]
+            latest_metrics[k] = {"step": last[0], "loss": last[1]}
+
+    return {
+        "completed": completed,
+        "timed_out": timed_out,
+        "elapsed_s": elapsed_s,
+        "run_id": rid,
+        "active_jobs": active_list,
+        "queued_jobs": queued_list,
+        "merging": merging,
+        "pipeline": pipe,
+        "artifacts": artifacts,
+        "latest_metrics": latest_metrics,
+        "worker_errors": w_errors,
+        "result": res_copy,
+    }
 
 
 def _tns_worker_slots(args):
@@ -864,6 +997,8 @@ _TNS_HANDLERS = {
     "models": _agent_tool_list_federated_models,
     "infer": _agent_tool_run_inference,
     "start": _tns_start,
+    "pipeline": _tns_pipeline,
+    "wait": _tns_wait,
     "stop": _agent_tool_stop_training,
     "hf presets": _agent_tool_hf_presets,
     "hf search": _agent_tool_hf_search,

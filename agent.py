@@ -505,6 +505,73 @@ def _close_dangling_tool_calls(llm_messages: list) -> list:
     return out
 
 
+
+DEFAULT_LLM_MAX_CHARS = 80_000
+DEFAULT_LLM_MAX_MESSAGES = 60
+
+
+def _message_char_size(msg: dict) -> int:
+    total = len(str(msg.get("content") or ""))
+    for tc in (msg.get("tool_calls") or []):
+        fn = tc.get("function") or {}
+        total += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
+    return total + 32
+
+
+def trim_llm_messages(messages: list, *, max_chars: int = DEFAULT_LLM_MAX_CHARS, max_messages: int = DEFAULT_LLM_MAX_MESSAGES) -> list:
+    """Trim conversation history to fit context budgets without splitting tool-call pairs.
+
+    An assistant message with tool_calls and all immediately following role=='tool'
+    messages are treated as an atomic block so provider APIs never see orphaned
+    tool_call_id / tool_use_id entries. Leading system messages and the most recent
+    block are always preserved.
+    """
+    if not messages:
+        return []
+    leading_system = []
+    idx = 0
+    while idx < len(messages) and messages[idx].get("role") == "system":
+        leading_system.append(messages[idx])
+        idx += 1
+    body = messages[idx:]
+    if not body:
+        return list(leading_system)
+
+    blocks = []
+    i = 0
+    n = len(body)
+    while i < n:
+        msg = body[i]
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            grp = [msg]
+            i += 1
+            while i < n and body[i].get("role") == "tool":
+                grp.append(body[i])
+                i += 1
+            blocks.append(grp)
+        else:
+            blocks.append([msg])
+            i += 1
+
+    kept_blocks = []
+    used_chars = sum(_message_char_size(m) for m in leading_system)
+    used_msgs = 0
+    for grp in reversed(blocks):
+        grp_chars = sum(_message_char_size(m) for m in grp)
+        grp_msgs = len(grp)
+        if kept_blocks and (used_chars + grp_chars > max_chars or used_msgs + grp_msgs > max_messages):
+            break
+        kept_blocks.append(grp)
+        used_chars += grp_chars
+        used_msgs += grp_msgs
+
+    kept_blocks.reverse()
+    out = list(leading_system)
+    for grp in kept_blocks:
+        out.extend(grp)
+    return out
+
+
 class AgentHarness:
     """Thread-safe agent session manager and multi-step tool-calling loop."""
 
@@ -1015,7 +1082,7 @@ class AgentHarness:
                 stop_ev = sess["_stop_event"]
 
             agent_cfg = self._get_settings().get("agent") or config.default_agent()
-            max_steps = int(agent_cfg.get("max_steps", 8))
+            max_steps = int(agent_cfg.get("max_steps", 20))
             temperature = float(agent_cfg.get("temperature", 0.3))
             max_tokens = int(agent_cfg.get("max_tokens", 1024))
             system_prompt = str(agent_cfg.get("system_prompt") or config.DEFAULT_AGENT_SYSTEM_PROMPT)
@@ -1038,7 +1105,8 @@ class AgentHarness:
                     return
 
                 with self._lock:
-                    llm_msgs = [{"role": "system", "content": system_prompt}] + copy.deepcopy(sess["llm_messages"])
+                    trimmed = trim_llm_messages(copy.deepcopy(sess["llm_messages"]))
+                    llm_msgs = [{"role": "system", "content": system_prompt}] + trimmed
 
                 resp = call_provider(
                     provider_entry,

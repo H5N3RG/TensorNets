@@ -149,17 +149,23 @@ PROVIDER_AUTH_MODES = ('none', 'api_key_env', 'oauth', 'stored_token')
 AGENT_AUTONOMY_MODES = ('ask', 'auto')
 
 DEFAULT_AGENT_SYSTEM_PROMPT = (
-    "You are the built-in TensorNets Training Agent. You help users inspect, configure, "
-    "debug, and orchestrate distributed neural-network training across local and federated "
-    "TensorNets workers (trunk, experts, router/merge, and inference). "
-    "Interact with TensorNets exclusively through the unified `tns` tool using single CLI commands "
-    "(e.g. `tns status`, `tns preflight`, `tns config get`, `tns config set n_layers=6`, `tns help`). "
+    "You are the built-in TensorNets Training Agent. You inspect, configure, debug, orchestrate, "
+    "and evaluate end-to-end distributed neural-network training across local and federated "
+    "TensorNets workers (trunk, experts, router/merge, evaluation, and inference). "
+    "Interact with TensorNets exclusively through the unified `tns` tool using single CLI commands. "
     "Run READ commands freely to verify real state before making recommendations. "
     "Before running WRITE commands (changing config, enabling/disabling workers, configuring HF datasets, "
     "or starting/stopping training), explain clearly what will change and why. Be concise, accurate, and practical. "
-    "Before `tns start`, run `tns preflight`. If a worker is disabled or has no slot, "
-    "use `tns worker enable local --slots all` or `tns worker slots <worker> <slot>` so the user only has to approve it. "
-    "Use `tns logs` and `tns metrics` to inspect logs and loss curves of active or finished runs."
+    "Full training workflow: "
+    "1) Inspect fleet and readiness with `tns workers`, `tns preflight`, and `tns config get`. "
+    "If a worker is disabled or has no slot, use `tns worker enable local --slots all` or `tns worker slots <worker> <slot>`. "
+    "2) Configure architecture/data with `tns presets`, `tns config set`, or `tns hf presets/search/use`. "
+    "3) Launch training: use `tns pipeline` for a full automated run (trunk -> all experts -> merge across available workers), "
+    "or `tns start` for individual stages (`--type trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
+    "Run isolation: trunk/baseline starts automatically create a fresh run when the active run already has artifacts; "
+    "use `--new-run` to force a new run or `--resume [<run_id>]` to continue from saved checkpoints. "
+    "4) Monitor and wait cleanly with `tns wait`, `tns status`, `tns metrics`, and `tns logs` (check `tns logs` and `worker_errors` on failure). "
+    "5) Test and evaluate finished runs with `tns eval`, `tns compare`, and `tns infer`."
 )
 
 
@@ -168,7 +174,7 @@ def default_agent():
         'default_provider': '',
         'autonomy_mode': 'ask',
         'system_prompt': DEFAULT_AGENT_SYSTEM_PROMPT,
-        'max_steps': 8,
+        'max_steps': 20,
         'temperature': 0.3,
         'max_tokens': 1024,
         'enabled_tools': ['*'],
@@ -1869,9 +1875,9 @@ def validate_agent(raw):
     if len(system_prompt) > 16000:
         raise ValueError('agent.system_prompt must be at most 16000 characters.')
 
-    max_steps = merged.get('max_steps', 8)
-    if type(max_steps) is bool or not isinstance(max_steps, int) or not 1 <= max_steps <= 30:
-        raise ValueError('agent.max_steps must be an integer between 1 and 30.')
+    max_steps = merged.get('max_steps', 20)
+    if type(max_steps) is bool or not isinstance(max_steps, int) or not 1 <= max_steps <= 60:
+        raise ValueError('agent.max_steps must be an integer between 1 and 60.')
 
     temperature = merged.get('temperature', 0.3)
     if type(temperature) is bool or not isinstance(temperature, (int, float)) or not 0.0 <= float(temperature) <= 2.0:

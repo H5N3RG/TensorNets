@@ -130,6 +130,15 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "summary": "Read recent coordinator/worker logs (falls back to latest persisted run).",
     },
     {
+        "id": "wait",
+        "mode": "read",
+        "topic": "runs",
+        "aliases": (),
+        "usage": "tns wait [--timeout <sec>] [--poll <sec>]",
+        "summary": "Block until active/queued jobs, merge, and pipeline finish (or timeout/error).",
+        "details": "Returns a structured summary with completed/timed_out, run_id, artifacts, latest_metrics, pipeline state, and worker_errors.",
+    },
+    {
         "id": "index",
         "mode": "read",
         "topic": "network",
@@ -193,8 +202,17 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "write",
         "topic": "core",
         "aliases": (),
-        "usage": "tns start [--preset <name>] [--type <trunk|expert|baseline|merge>] [--node <name>] [--steps <n>] [--new-run] [--resume [<run_id>]]",
-        "summary": "Start training (optionally applying a preset first; default type: trunk). A trunk or baseline start creates a fresh run when the active run already has checkpoints, unless --resume is given.",
+        "usage": "tns start [--preset <name>] [--type <trunk|expert|baseline|merge>] [--node <name>] [--slot <n> | --all] [--steps <n>] [--new-run] [--resume [<run_id>]]",
+        "summary": "Start training (default: trunk). Supports --slot <n> or --all for experts; trunk/baseline starts create a fresh run when artifacts exist unless --resume is given.",
+    },
+    {
+        "id": "pipeline",
+        "mode": "write",
+        "topic": "runs",
+        "aliases": (),
+        "usage": "tns pipeline [--preset <name>] [--steps <n>] [--new-run] [--resume [<run_id>]] [--no-merge]",
+        "summary": "Run an end-to-end training pipeline: trunk -> all experts (0..N-1) -> merge across available workers.",
+        "details": "Distributes experts automatically across enabled workers (1-worker sequential or multi-worker parallel). Cancel anytime with 'tns stop'.",
     },
     {
         "id": "stop",
@@ -486,13 +504,24 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "hf manifest":
         p.add_argument("--shard-index", dest="shard_index", type=int, default=0)
         p.add_argument("--shard-count", dest="shard_count", type=int, default=None)
+    elif cmd_id == "wait":
+        p.add_argument("--timeout", type=float, default=600.0)
+        p.add_argument("--poll", type=float, default=2.0)
     elif cmd_id == "start":
         p.add_argument("--preset", default="")
         p.add_argument("--type", dest="job_type", default="trunk", choices=("trunk", "expert", "baseline", "merge"))
         p.add_argument("--node", default="")
+        p.add_argument("--slot", type=int, default=None)
+        p.add_argument("--all", dest="all_experts", action="store_true", default=False)
         p.add_argument("--steps", type=int, default=None)
         p.add_argument("--resume", nargs="?", const=True, default=False, metavar="run_id")
         p.add_argument("--new-run", dest="new_run", action="store_true", default=False)
+    elif cmd_id == "pipeline":
+        p.add_argument("--preset", default="")
+        p.add_argument("--steps", type=int, default=None)
+        p.add_argument("--resume", nargs="?", const=True, default=False, metavar="run_id")
+        p.add_argument("--new-run", dest="new_run", action="store_true", default=False)
+        p.add_argument("--no-merge", dest="no_merge", action="store_true", default=False)
     elif cmd_id == "stop":
         p.add_argument("--node", default="")
     elif cmd_id == "config set":
@@ -604,6 +633,16 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
             raise TnsParseError("Prompt must not be empty. Run 'tns help inference' for usage.")
         if not _is_strictly_local_infer_model(parsed_args.get("model", "merged")):
             mode = "write"
+    elif cmd_id == "start":
+        if parsed_args.get("slot") is not None and parsed_args.get("all_experts"):
+            raise TnsParseError("Use either --slot or --all, not both. Run 'tns help core' for usage.")
+        if (parsed_args.get("slot") is not None or parsed_args.get("all_experts")) and parsed_args.get("job_type") != "expert":
+            raise TnsParseError("--slot and --all are only valid with --type expert. Run 'tns help core' for usage.")
+        if parsed_args.get("new_run") and parsed_args.get("resume") not in (False, None, ""):
+            raise TnsParseError("Use either --new-run or --resume, not both. Run 'tns help core' for usage.")
+    elif cmd_id == "pipeline":
+        if parsed_args.get("new_run") and parsed_args.get("resume") not in (False, None, ""):
+            raise TnsParseError("Use either --new-run or --resume, not both. Run 'tns help runs' for usage.")
     elif cmd_id == "hf search":
         parsed_args["query"] = " ".join(parsed_args["query"]).strip()
         if not parsed_args["query"]:

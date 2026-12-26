@@ -219,6 +219,7 @@ inference_lock = threading.Lock()
 lock = threading.Lock()
 nodes, jobs, curves, result = {}, {}, {}, {"status": "Not merged yet."}
 active_run_id = None
+pipeline = None
 
 # Phase 3: worker capability reports
 _CAP_BACKENDS = {"cuda", "rocm", "xpu", "mps", "cpu"}

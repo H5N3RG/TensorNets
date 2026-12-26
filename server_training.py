@@ -1,4 +1,5 @@
 """Run lifecycle, corpus/shards, merge, loss curves, and upload handling for TensorNets server."""
+import copy
 import hashlib
 import json
 import os
@@ -452,11 +453,18 @@ def valid_name(value):
 
 
 def merge_job(run_id):
+    merge_err = None
     try:
         merge(run_id)
+        status_str = str(server_state.result.get("status") or "")
+        if status_str.startswith("Error"):
+            merge_err = status_str
+    except Exception as ex:
+        merge_err = str(ex)
     finally:
         with server_state.lock:
             server_state.merge_running = False
+    advance_pipeline(completed_job={"type": "merge", "run_id": run_id}, error=merge_err)
 
 
 def _handle_upload(rdir, run_id, training, name, raw):
@@ -498,3 +506,414 @@ def _run_metrics_payload(run_id):
         "persisted": bool(records),
     }
 
+
+# ---------------------------------------------------------------------------
+# Unified job queueing & end-to-end training pipeline controller
+# ---------------------------------------------------------------------------
+
+def enqueue_training_job(d):
+    """Validate and queue a trunk, expert, baseline, or merge job.
+
+    Returns (response_dict, http_status_code). Raises ValueError on invalid input.
+    """
+    typ = d["type"]
+    if typ not in {"trunk", "expert", "baseline", "merge"}:
+        raise ValueError("Unknown job type")
+    if not corpus_ready():
+        if is_hf_provider():
+            return {"error": "Configure at least one Hugging Face dataset source first"}, 409
+        return {"error": "Upload a corpus in the panel first"}, 409
+    if is_hf_provider():
+        tok_hash_check = tokenizer_sha256_for_run(server_state.settings["training"])
+        data_providers.build_dataset_manifest(
+            server_state.settings["training"],
+            tok_hash_check,
+            shard_index=0,
+            shard_count=max(1, len(server_state.settings["training"]["experts"])),
+        )
+    else:
+        shards(server_state.settings["training"])
+    if typ == "merge":
+        with server_state.lock:
+            rdir = active_run_dir()
+            if rdir is None or not (rdir / "trunk.pt").exists():
+                return {"error": "Train the trunk first"}, 409
+            if server_state.merge_running or server_state.active or server_state.jobs or server_state.inference_lock.locked():
+                return {"error": "Wait for running jobs to finish"}, 409
+            server_state.merge_running = True
+            rid = server_state.active_run_id
+        server_state.event("Coordinator", "Merge started")
+        threading.Thread(target=merge_job, args=(rid,), daemon=True).start()
+        return {"run_id": rid}, 200
+    with server_state.lock:
+        if typ == "expert":
+            rdir = active_run_dir()
+            if rdir is None or not (rdir / "trunk.pt").exists():
+                return {"error": "Train the trunk first"}, 409
+        name = valid_name(d["node"])
+        pref = server_state.settings["workers"].get(name)
+        if not pref or not pref["enabled"] or (pref["slot"] is None and not (typ == "expert" and d.get("slot") is not None)):
+            return {"error": "Enable the worker and assign a slot first"}, 409
+        if name not in server_state.nodes or time.time() - server_state.nodes[name]["seen"] >= 15:
+            return {"error": "Worker offline"}, 409
+        role = server_state.settings["roles"]
+        if name == server_state.local_worker_name and server_state.inference_lock.locked():
+            return {"error": "Local coordinator is running inference"}, 409
+        if name == server_state.local_worker_name and (not role["worker"] or role["worker_target"] != "local"):
+            return {"error": "Local worker is disabled or changing roles"}, 409
+        if name in server_state.active or name in server_state.jobs or server_state.merge_running:
+            return {"error": "Worker or merge is busy"}, 409
+        t = server_state.settings["training"]
+        ah = config.arch_hash(t)
+        if server_state.nodes[name].get("protocol", 1) < 3 and ah != server_state.DEFAULT_ARCH_HASH:
+            return {"error": "Worker uses protocol 2 which only supports the default architecture"}, 409
+        n_exp = len(t["experts"])
+        explicit_slot = d.get("slot")
+        if typ == "expert" and explicit_slot is not None:
+            if type(explicit_slot) is bool or not isinstance(explicit_slot, int):
+                raise ValueError("Expert slot must be an integer")
+            slot = explicit_slot
+        else:
+            slot = pref["slot"]
+        if slot is None or not 0 <= slot < n_exp:
+            return {"error": f"Worker slot {slot} is out of range for {n_exp} experts"}, 409
+        label = f"expert{slot}" if typ == "expert" else typ
+        if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
+            return {"error": "This part of the model is already training"}, 409
+        default_steps = {
+            "trunk": t["hyperparameters"]["steps"]["trunk"],
+            "expert": t["hyperparameters"]["steps"]["expert"],
+            "baseline": config.baseline_steps(t),
+        }[typ]
+        steps = d.get("steps", default_steps)
+        if type(steps) is not int or not 1 <= steps <= 500_000:
+            raise ValueError("Steps: 1–500000")
+        resume_flag = d.get("resume", False)
+        resume_run_id = d.get("resume_run_id")
+        new_run_flag = d.get("new_run", False)
+        if resume_flag is None:
+            resume_flag = False
+        if new_run_flag is None:
+            new_run_flag = False
+        if type(resume_flag) is not bool or type(new_run_flag) is not bool:
+            raise ValueError("'resume' and 'new_run' must be booleans")
+        if resume_run_id is not None and not isinstance(resume_run_id, str):
+            raise ValueError("'resume_run_id' must be a string")
+        resume_run_id = (resume_run_id or "").strip() or None
+        if new_run_flag and (resume_flag or resume_run_id):
+            raise ValueError("Use either 'new_run' or 'resume'/'resume_run_id', not both")
+        resumed = False
+        if resume_run_id:
+            rid, rdir_active, run_training = ensure_active_run(resume_run_id=resume_run_id)
+            resumed = True
+            server_state.event("Coordinator", f"Resumed existing run {rid}")
+        elif resume_flag:
+            rid, rdir_active, run_training = ensure_active_run()
+            resumed = True
+            server_state.event("Coordinator", f"Resumed active run {rid}")
+        else:
+            active_dir = active_run_dir()
+            starts_experiment = typ in ("trunk", "baseline")
+            isolate = new_run_flag or (
+                starts_experiment and run_has_artifacts(active_dir)
+            )
+            if isolate:
+                previous = server_state.active_run_id
+                rid, rdir_active, run_training = ensure_active_run(fresh=True)
+                server_state.event(
+                    "Coordinator",
+                    f"Created fresh run {rid}" + (f" (previous run {previous} left untouched)" if previous and previous != rid else ""),
+                )
+            else:
+                rid, rdir_active, run_training = ensure_active_run()
+                resumed = run_has_artifacts(rdir_active)
+        start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot}
+        if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+            tokenizer.ensure_run_tokenizer(
+                run_training,
+                rdir_active,
+                corpus_path=corpus_path(run_training) if corpus_path(run_training).is_file() else None,
+            )
+        run_ah = config.arch_hash(run_training)
+        job_id = f"j-{next(server_state._job_seq):06d}"
+        job_artifacts = {
+            "trunk": f"/api/runs/{rid}/trunk",
+            "upload": f"/api/runs/{rid}/upload?name={label}",
+        }
+        if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+            job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
+        dataset_manifest = None
+        if is_hf_provider(run_training):
+            tok_hash = tokenizer_sha256_for_run(run_training, run_dir=rdir_active)
+            dataset_manifest = data_providers.build_dataset_manifest(
+                run_training,
+                tok_hash,
+                shard_index=slot,
+                shard_count=max(1, len(run_training["experts"])),
+            )
+        else:
+            job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
+        resume_requested = bool(resume_flag or resume_run_id)
+        if resume_requested:
+            ckpt_path = rdir_active / f"{label}.pt"
+            if ckpt_path.is_file():
+                job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
+            else:
+                server_state.event(
+                    name,
+                    f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
+                    "WARN",
+                )
+        job_payload = {
+            "job_id": job_id,
+            "run_id": rid,
+            "type": typ,
+            "slot": slot,
+            "steps": steps,
+            "resume": bool("resume" in job_artifacts),
+            "arch_hash": run_ah,
+            "training": run_training,
+            "precision": server_state.settings["hardware"].get("precision", "auto"),
+            "shard": {"index": slot, "count": len(run_training["experts"])} if typ == "expert" else None,
+            "artifacts": job_artifacts,
+        }
+        if dataset_manifest is not None:
+            job_payload["dataset_manifest"] = dataset_manifest
+        server_state.jobs[name] = job_payload
+        server_state.worker_errors.pop(name, None)
+        server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")
+    return start_run_info, 200
+
+
+def _available_enabled_workers_locked():
+    """Return enabled, online, idle worker names (caller holds server_state.lock)."""
+    now = time.time()
+    out = []
+    for wn, pref in server_state.settings.get("workers", {}).items():
+        if not pref.get("enabled"):
+            continue
+        node_info = server_state.nodes.get(wn)
+        if not node_info or now - node_info.get("seen", 0) >= 15:
+            continue
+        if wn in server_state.active or wn in server_state.jobs:
+            continue
+        out.append(wn)
+    return out
+
+
+def pipeline_snapshot():
+    with server_state.lock:
+        if not isinstance(server_state.pipeline, dict):
+            return None
+        return copy.deepcopy(server_state.pipeline)
+
+
+def stop_pipeline(reason="Stopped by user"):
+    stopped = False
+    with server_state.lock:
+        pipe = server_state.pipeline
+        if isinstance(pipe, dict) and pipe.get("status") == "running":
+            pipe["status"] = "stopped"
+            pipe["stage"] = "stopped"
+            pipe["error"] = str(reason)
+            pipe["remaining_experts"] = []
+            pipe["dispatched_experts"] = {}
+            pipe["finished_at"] = time.time()
+            stopped = True
+    if stopped:
+        server_state.event("Coordinator", f"Pipeline stopped: {reason}")
+    return stopped
+
+
+def _dispatch_pipeline_experts():
+    """Dispatch queued pipeline expert slots across all currently free enabled workers."""
+    to_queue = []
+    with server_state.lock:
+        pipe = server_state.pipeline
+        if not isinstance(pipe, dict) or pipe.get("status") != "running" or pipe.get("stage") != "experts":
+            return []
+        free_workers = _available_enabled_workers_locked()
+        while free_workers and pipe["remaining_experts"]:
+            worker = free_workers.pop(0)
+            slot = pipe["remaining_experts"].pop(0)
+            pipe["dispatched_experts"][worker] = slot
+            to_queue.append((worker, slot, pipe.get("steps")))
+    dispatched = []
+    for worker, slot, steps in to_queue:
+        payload = {"type": "expert", "node": worker, "slot": slot}
+        if steps is not None:
+            payload["steps"] = int(steps)
+        body, code = enqueue_training_job(payload)
+        if code >= 400:
+            err = body.get("error", f"Failed to queue expert{slot} on {worker}")
+            with server_state.lock:
+                pipe = server_state.pipeline
+                if isinstance(pipe, dict) and pipe.get("status") == "running":
+                    pipe["status"] = "failed"
+                    pipe["stage"] = "failed"
+                    pipe["error"] = err
+                    pipe["dispatched_experts"].pop(worker, None)
+                    pipe["finished_at"] = time.time()
+            server_state.event("Coordinator", f"Pipeline failed queueing expert{slot}: {err}", "ERROR")
+            return dispatched
+        dispatched.append({"worker": worker, "slot": slot, "run_id": body.get("run_id")})
+    return dispatched
+
+
+def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=None, no_merge=False, experts_only=False):
+    """Start an automated training pipeline (trunk -> all experts -> merge, or experts_only)."""
+    with server_state.lock:
+        existing = server_state.pipeline
+        if isinstance(existing, dict) and existing.get("status") == "running":
+            raise RuntimeError("A training pipeline is already running. Wait for it or run 'tns stop' first.")
+        if server_state.merge_running or server_state.active or server_state.jobs:
+            raise RuntimeError("Jobs or merge are currently running. Wait or run 'tns stop' before starting a pipeline.")
+        free_workers = _available_enabled_workers_locked()
+        if not free_workers:
+            raise ValueError("No online enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
+        n_exp = len(server_state.settings["training"]["experts"])
+        pid = f"p-{next(server_state._job_seq):06d}"
+
+    if experts_only:
+        rdir = active_run_dir()
+        if rdir is None or not (rdir / "trunk.pt").exists():
+            raise RuntimeError("Train the trunk first before starting experts.")
+        with server_state.lock:
+            server_state.pipeline = {
+                "id": pid,
+                "status": "running",
+                "stage": "experts",
+                "run_id": server_state.active_run_id,
+                "completed_stages": [],
+                "remaining_experts": list(range(n_exp)),
+                "dispatched_experts": {},
+                "no_merge": True,
+                "steps": int(steps) if steps is not None else None,
+                "new_run": False,
+                "resume": bool(resume),
+                "resume_run_id": resume_run_id,
+                "started_at": time.time(),
+                "finished_at": None,
+                "error": None,
+            }
+        dispatched = _dispatch_pipeline_experts()
+        snap = pipeline_snapshot()
+        if snap and snap.get("status") == "failed":
+            raise RuntimeError(snap.get("error") or "Failed to dispatch experts")
+        server_state.event("Coordinator", f"Expert batch {pid} started for {n_exp} expert(s)")
+        return {"pipeline": snap, "dispatched": dispatched}
+
+    trunk_payload = {"type": "trunk", "node": free_workers[0]}
+    if steps is not None:
+        trunk_payload["steps"] = int(steps)
+    if new_run:
+        trunk_payload["new_run"] = True
+    if resume:
+        trunk_payload["resume"] = True
+    if resume_run_id:
+        trunk_payload["resume_run_id"] = str(resume_run_id)
+        trunk_payload["resume"] = True
+
+    body, code = enqueue_training_job(trunk_payload)
+    if code >= 400:
+        raise RuntimeError(body.get("error", f"Failed to start trunk ({code})"))
+
+    rid = body.get("run_id")
+    with server_state.lock:
+        server_state.pipeline = {
+            "id": pid,
+            "status": "running",
+            "stage": "trunk",
+            "run_id": rid,
+            "completed_stages": [],
+            "remaining_experts": list(range(n_exp)),
+            "dispatched_experts": {},
+            "no_merge": bool(no_merge),
+            "steps": int(steps) if steps is not None else None,
+            "new_run": bool(new_run),
+            "resume": bool(resume or resume_run_id),
+            "resume_run_id": resume_run_id,
+            "started_at": time.time(),
+            "finished_at": None,
+            "error": None,
+        }
+    server_state.event("Coordinator", f"Pipeline {pid} started (run={rid}, experts={n_exp}, merge={not no_merge})")
+    return {"pipeline": pipeline_snapshot(), "run_id": rid, "trunk": body}
+
+
+def advance_pipeline(completed_job=None, error=None, worker_name=None):
+    """Advance the active pipeline state machine after a worker job or merge finishes."""
+    trigger_merge = False
+    dispatch_experts = False
+    with server_state.lock:
+        pipe = server_state.pipeline
+        if not isinstance(pipe, dict) or pipe.get("status") != "running":
+            return
+        if error:
+            pipe["status"] = "failed"
+            pipe["stage"] = "failed"
+            pipe["error"] = str(error)[:500]
+            pipe["remaining_experts"] = []
+            pipe["dispatched_experts"] = {}
+            pipe["finished_at"] = time.time()
+            server_state.event("Coordinator", f"Pipeline {pipe['id']} failed: {pipe['error']}", "ERROR")
+            return
+
+        job_type = (completed_job or {}).get("type")
+        stage = pipe.get("stage")
+
+        if stage == "trunk" and job_type == "trunk":
+            if "trunk" not in pipe["completed_stages"]:
+                pipe["completed_stages"].append("trunk")
+            if pipe["remaining_experts"]:
+                pipe["stage"] = "experts"
+                dispatch_experts = True
+            elif pipe.get("no_merge"):
+                pipe["status"] = "completed"
+                pipe["stage"] = "done"
+                pipe["finished_at"] = time.time()
+                server_state.event("Coordinator", f"Pipeline {pipe['id']} completed")
+            else:
+                pipe["stage"] = "merge"
+                trigger_merge = True
+        elif stage == "experts" and job_type == "expert":
+            slot = (completed_job or {}).get("slot")
+            if worker_name:
+                pipe["dispatched_experts"].pop(worker_name, None)
+            if slot is not None:
+                label = f"expert{slot}"
+                if label not in pipe["completed_stages"]:
+                    pipe["completed_stages"].append(label)
+            if pipe["remaining_experts"]:
+                dispatch_experts = True
+            elif not pipe["dispatched_experts"]:
+                if pipe.get("no_merge"):
+                    pipe["status"] = "completed"
+                    pipe["stage"] = "done"
+                    pipe["finished_at"] = time.time()
+                    server_state.event("Coordinator", f"Pipeline {pipe['id']} completed")
+                else:
+                    pipe["stage"] = "merge"
+                    trigger_merge = True
+        elif stage == "merge" and job_type == "merge":
+            if "merge" not in pipe["completed_stages"]:
+                pipe["completed_stages"].append("merge")
+            pipe["status"] = "completed"
+            pipe["stage"] = "done"
+            pipe["finished_at"] = time.time()
+            server_state.event("Coordinator", f"Pipeline {pipe['id']} completed (merged)")
+
+    if dispatch_experts:
+        _dispatch_pipeline_experts()
+    elif trigger_merge:
+        body, code = enqueue_training_job({"type": "merge"})
+        if code >= 400:
+            err = body.get("error", f"Failed to start merge ({code})")
+            with server_state.lock:
+                pipe = server_state.pipeline
+                if isinstance(pipe, dict) and pipe.get("status") == "running":
+                    pipe["status"] = "failed"
+                    pipe["stage"] = "failed"
+                    pipe["error"] = err
+                    pipe["finished_at"] = time.time()
+            server_state.event("Coordinator", f"Pipeline failed starting merge: {err}", "ERROR")
