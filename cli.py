@@ -741,9 +741,69 @@ def cmd_init(args):
     print(f"  Role     : {role}")
     print(f"  Preset   : {cfg['training']['preset']} ({config.arch_summary(cfg['training'])})")
     print(f"  Firewall : mode={cfg['firewall']['mode']}, max_peers={cfg['firewall']['max_peers']}")
-    print(f"  Panel    : {config.panel_url(cfg)}")
+    label, url = _role_endpoint(role, cfg)
+    print(f"  {label:<9}: {url}")
+    if role == "worker":
+        print("  Note     : Worker-only mode has no Web UI. Run 'tns start --role coordinator' for the Web UI panel.")
     print(f"  Token    : {tok}")
     print("  Next     : run 'tns start' to launch the server.")
+    return 0
+
+
+
+def _role_endpoint(role, cfg, port_override=None):
+    """Return (label, url) for the endpoint a role actually serves."""
+    net = cfg.get("network", {})
+    if role == "worker":
+        host = net.get("bind_host") or net.get("advertise_host") or "127.0.0.1"
+        port = port_override if port_override is not None else net.get("port", 8700)
+        return "Worker RPC", f"http://{host}:{port}"
+    if role == "broker":
+        host = net.get("bind_host") or net.get("advertise_host") or "127.0.0.1"
+        if port_override is not None:
+            port = int(port_override)
+        else:
+            port = (cfg.get("broker") or {}).get("listen_port", 8710)
+        return "Broker API", f"http://{host}:{port}"
+    return "Panel", config.panel_url(cfg)
+
+
+def _remove_pid_file_if_matches(pid):
+    if not SERVICE_PID_FILE.is_file():
+        return
+    try:
+        data = json.loads(SERVICE_PID_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    try:
+        stored = int(data.get("pid", -1)) if isinstance(data, dict) else -1
+    except (TypeError, ValueError):
+        stored = -1
+    if stored == pid:
+        SERVICE_PID_FILE.unlink(missing_ok=True)
+
+
+def _tail_service_log(n=15):
+    if not SERVICE_LOG_FILE.is_file():
+        return []
+    try:
+        return SERVICE_LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+
+def cmd_token(args):
+    broker = bool(getattr(args, "broker", False))
+    value = config.broker_token() if broker else config.token()
+    path = config.BROKER_TOKEN_FILE if broker else config.TOKEN_FILE
+    if getattr(args, "json", False):
+        print(json.dumps({"token": value, "path": str(path), "kind": "broker" if broker else "instance"}, indent=2))
+        return 0
+    if getattr(args, "path", False):
+        print(path)
+        return 0
+    print(value)
     return 0
 
 
@@ -799,13 +859,16 @@ def cmd_start(args):
 
     config.ensure_state()
     log_fh = open(SERVICE_LOG_FILE, "a", encoding="utf-8")
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(config.ROOT),
-        stdout=log_fh,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(config.ROOT),
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    finally:
+        log_fh.close()
     meta = {
         "pid": proc.pid,
         "role": role,
@@ -815,11 +878,24 @@ def cmd_start(args):
         "log_file": str(SERVICE_LOG_FILE),
     }
     SERVICE_PID_FILE.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    time.sleep(0.35)
+    rc = proc.poll()
+    if rc is not None:
+        _remove_pid_file_if_matches(proc.pid)
+        print(f"Failed to start TensorNets ({role}): exited immediately with code {rc}.", file=sys.stderr)
+        tail = _tail_service_log(15)
+        if tail:
+            print(f"Last {len(tail)} line(s) of {SERVICE_LOG_FILE}:", file=sys.stderr)
+            for line in tail:
+                print(line, file=sys.stderr)
+        return 1
     print(f"Started TensorNets ({role}) in background (pid {proc.pid}).")
-    print(f"  Panel : {config.panel_url(cfg)}")
+    label, url = _role_endpoint(role, cfg, port_override=port)
+    print(f"  {label} : {url}")
+    if role == "worker":
+        print("  Note  : Worker-only mode has no Web UI. Run 'tns start --role coordinator' for the Web UI panel.")
     print(f"  Logs  : {SERVICE_LOG_FILE}")
     return 0
-
 
 def cmd_stop(args):
     import signal
@@ -1195,6 +1271,12 @@ def build_parser():
     doc_p = sub.add_parser("doctor", help="Run full hardware, environment, config, and permissions health audit")
     doc_p.add_argument("--json", action="store_true", help="Print doctor report as JSON")
     doc_p.set_defaults(func=cmd_doctor)
+
+    tok_p = sub.add_parser("token", help="Print the instance token (or the broker token with --broker)")
+    tok_p.add_argument("--broker", action="store_true", help="Print the broker token instead of the instance token")
+    tok_p.add_argument("--path", action="store_true", help="Print the token file path instead of the token")
+    tok_p.add_argument("--json", action="store_true", help="Print token and path as JSON")
+    tok_p.set_defaults(func=cmd_token)
 
     st_p = sub.add_parser("start", help="Start TensorNets (systemd user service, daemon, or foreground)")
     st_p.add_argument("--role", choices=("coordinator", "worker", "broker"), default=None, help="Role to start")

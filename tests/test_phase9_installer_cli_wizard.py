@@ -404,5 +404,141 @@ class WizardApiAndUiParityTest(unittest.TestCase):
                     os.unlink(path)
 
 
+
+class TnsStartOutputAndTokenTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "tn_cli"
+        self.root.mkdir()
+        for name in ("cli.py", "config.py", "hardware.py", "tns"):
+            shutil.copy2(ROOT / name, self.root / name)
+        self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_tns(self, *args):
+        return subprocess.run([str(self.root / "tns"), *args], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_tns_token_prints_instance_and_broker_tokens(self):
+        tok = self.run_tns("token")
+        self.assertEqual(tok.returncode, 0, tok.stderr)
+        token_file = self.root / ".tensornets" / "token"
+        self.assertTrue(token_file.is_file())
+        self.assertEqual(tok.stdout.strip(), token_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(len(tok.stdout.strip().splitlines()), 1)
+
+        broker = self.run_tns("token", "--broker")
+        self.assertEqual(broker.returncode, 0, broker.stderr)
+        broker_file = self.root / ".tensornets" / "broker_token"
+        self.assertTrue(broker_file.is_file())
+        self.assertEqual(broker.stdout.strip(), broker_file.read_text(encoding="utf-8").strip())
+        self.assertNotEqual(broker.stdout.strip(), tok.stdout.strip())
+
+        path = self.run_tns("token", "--path")
+        self.assertEqual(path.returncode, 0, path.stderr)
+        self.assertEqual(Path(path.stdout.strip()).resolve(), token_file.resolve())
+        self.assertNotIn(tok.stdout.strip(), path.stdout)
+
+        js = self.run_tns("token", "--broker", "--json")
+        self.assertEqual(js.returncode, 0, js.stderr)
+        payload = json.loads(js.stdout)
+        self.assertEqual(payload["token"], broker.stdout.strip())
+        self.assertEqual(Path(payload["path"]).resolve(), broker_file.resolve())
+
+        help_r = self.run_tns("--help")
+        self.assertEqual(help_r.returncode, 0, help_r.stderr)
+        self.assertIn("token", help_r.stdout)
+
+    def _isolated_cli(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tn_cli_under_test", self.root / "cli.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        state = self.root / ".tensornets"
+        state.mkdir(exist_ok=True)
+        mod.config.ROOT = self.root
+        mod.config.STATE = state
+        mod.config.CONFIG = state / "config.json"
+        mod.config.TOKEN_FILE = state / "token"
+        mod.config.BROKER_TOKEN_FILE = state / "broker_token"
+        mod.SERVICE_PID_FILE = state / "service.pid"
+        mod.SERVICE_LOG_FILE = state / "service.log"
+        cfg = mod.config.defaults()
+        cfg["network"]["bind_host"] = "127.0.0.1"
+        cfg["network"]["advertise_host"] = "127.0.0.1"
+        cfg["network"]["port"] = 8700
+        mod.config.save(cfg)
+        mod._systemd_unit_path = lambda: self.root / "no-such-tensornets.service"
+        mod._systemd_user_available = lambda: False
+        return mod
+
+    def _start(self, mod, role, poll_rc=None, log_lines=None):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from types import SimpleNamespace
+        from unittest import mock
+
+        if log_lines:
+            mod.SERVICE_LOG_FILE.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+        proc = mock.Mock()
+        proc.pid = 4242
+        proc.poll.return_value = poll_rc
+        args = SimpleNamespace(role=role, host=None, port=None, foreground=False, daemon=True)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("subprocess.Popen", return_value=proc) as popen, mock.patch.object(mod.time, "sleep", return_value=None):
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = mod.cmd_start(args)
+        return rc, out.getvalue(), err.getvalue(), popen
+
+    def test_cmd_start_worker_prints_worker_rpc_not_panel(self):
+        mod = self._isolated_cli()
+        rc, out, err, popen = self._start(mod, "worker")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(popen.called)
+        self.assertIn("Worker RPC : http://127.0.0.1:8700", out)
+        self.assertIn("Worker-only mode has no Web UI", out)
+        self.assertIn("tns start --role coordinator", out)
+        self.assertNotIn("Panel :", out)
+        self.assertTrue(mod.SERVICE_PID_FILE.is_file())
+
+    def test_cmd_start_coordinator_prints_panel(self):
+        mod = self._isolated_cli()
+        rc, out, err, popen = self._start(mod, "coordinator")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(popen.called)
+        self.assertIn("Panel : http://127.0.0.1:8700", out)
+        self.assertNotIn("Worker RPC", out)
+
+    def test_cmd_start_broker_prints_broker_api(self):
+        mod = self._isolated_cli()
+        rc, out, err, popen = self._start(mod, "broker")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Broker API :", out)
+        self.assertNotIn("Panel :", out)
+
+    def test_cmd_start_detects_immediate_exit(self):
+        mod = self._isolated_cli()
+        lines = [f"boot line {i}" for i in range(20)]
+        rc, out, err, popen = self._start(mod, "worker", poll_rc=1, log_lines=lines)
+        self.assertEqual(rc, 1)
+        self.assertFalse(mod.SERVICE_PID_FILE.exists())
+        self.assertIn("Failed to start TensorNets (worker): exited immediately with code 1.", err)
+        self.assertIn("boot line 19", err)
+        self.assertNotIn("boot line 4", err)
+        self.assertNotIn("Started TensorNets", out)
+
+    def test_init_worker_summary_uses_worker_rpc(self):
+        init = self.run_tns("init", "--non-interactive", "--role", "worker", "--preset", "laptop-cpu")
+        self.assertEqual(init.returncode, 0, init.stderr)
+        self.assertIn("Worker RPC", init.stdout)
+        self.assertNotIn("Panel    :", init.stdout)
+        js = self.run_tns("init", "--non-interactive", "--role", "worker", "--preset", "laptop-cpu", "--json")
+        self.assertEqual(js.returncode, 0, js.stderr)
+        self.assertIn("panel_url", json.loads(js.stdout))
+
+
+
 if __name__ == "__main__":
     unittest.main()

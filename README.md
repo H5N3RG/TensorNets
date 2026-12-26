@@ -48,6 +48,7 @@ tns start                         # Start via user systemd or managed background
 tns status                        # Service state, PID, panel URL & live API check
 tns logs -n 50                    # Recent run or service logs (--run-id <id>, --service)
 tns stop && tns restart           # Stop or restart the managed instance
+tns token                         # Print the instance token (--broker for the broker token, --path for the file)
 tns config show                   # Inspect .tensornets/config.json
 tns config get training.preset    # Read a single dotted key
 tns config set training.experts 128,256,512,1024
