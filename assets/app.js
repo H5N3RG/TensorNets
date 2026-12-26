@@ -12,7 +12,8 @@ function setNetTab(tab) {
   if(tab==='radar')loadRadar(true).catch(()=>{});
   if(tab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);
   if(tab==='bind')loadConfig().catch(e=>$('network-info').textContent=e.message);
-  if(tab==='index')loadBrokerIndex().catch(()=>{})
+  if(tab==='index')loadBrokerIndex().catch(()=>{});
+  requestAnimationFrame(refreshVisibleTileGrids)
 }
 function page(p) {
   if(p==='federation') {
@@ -32,7 +33,9 @@ function page(p) {
     if(currentNetTab==='index')loadBrokerIndex().catch(()=>{})
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
-if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
+if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
+  requestAnimationFrame(refreshVisibleTileGrids)
+}
 document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
 async function api(path,body,method) {
   const m=method||(body===undefined?'GET':'POST');
@@ -1853,29 +1856,570 @@ if($('hf-save-btn'))$('hf-save-btn').onclick=async()=>{
   }
 };
 
-// --- Expanding-Grid Collapsible Cards ---
-function toggleCollapsibleCard(card, force) {
-  if (!card) return;
-  const expand = typeof force === 'boolean' ? force : !card.classList.contains('is-expanded');
-  card.classList.toggle('is-expanded', expand);
-  const hdr = card.querySelector(':scope > .card-header');
-  if (hdr) hdr.setAttribute('aria-expanded', String(expand));
-  if (expand) {
-    const key = card.dataset.collapsible || '';
-    if (key === 'overview-loss' && lastState) {
-      draw(lastState.curves || {});
-    } else if (key === 'net-index') {
-      loadBrokerIndex().catch(() => {});
-    } else if (key.startsWith('agent-') && !agentConfig) {
-      loadAgentConfig().catch(() => {});
+// --- Relational Space-Filling Tiling Grid Engine ---
+const TILE_STORAGE_PREFIX = 'tn.tileLayout.v1:';
+const TILE_GRID_COLS = 12;
+const TILE_ROW_UNIT = 86;
+const TILE_MIN_COLS = 2;
+const TILE_MIN_HEIGHT = 76;
+const TILE_MAX_HEIGHT = 960;
+const tileLayouts = new Map();
+let tileResizeObserver = null;
+let tileDragState = null;
+
+function tileGridId(grid, idx) {
+  if (grid.dataset.gridId) return grid.dataset.gridId;
+  const pageEl = grid.closest('.page');
+  const id = (pageEl ? pageEl.id : 'grid') + '-' + (idx || 0);
+  grid.dataset.gridId = id;
+  return id;
+}
+
+function tileCardId(card, idx) {
+  if (card.dataset.collapsible) return card.dataset.collapsible;
+  if (card.id) return card.id;
+  const id = 'tile-' + idx;
+  card.dataset.collapsible = id;
+  return id;
+}
+
+function tileThresholds(card) {
+  const minW = Number(card.dataset.minW) || 320;
+  const minH = Number(card.dataset.minH) || 180;
+  const minArea = Number(card.dataset.minArea) || Math.round(minW * minH * 0.9);
+  return { minW, minH, minArea };
+}
+
+function loadGridState(gid) {
+  if (tileLayouts.has(gid)) return tileLayouts.get(gid);
+  let state = { order: [], tiles: {} };
+  try {
+    const raw = localStorage.getItem(TILE_STORAGE_PREFIX + gid);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        state = {
+          order: Array.isArray(parsed.order) ? parsed.order : [],
+          tiles: parsed.tiles && typeof parsed.tiles === 'object' ? parsed.tiles : {},
+        };
+      }
+    }
+  } catch {}
+  tileLayouts.set(gid, state);
+  return state;
+}
+
+function saveGridState(grid) {
+  const gid = grid.dataset.gridId;
+  if (!gid) return;
+  const state = loadGridState(gid);
+  const cards = Array.from(grid.querySelectorAll(':scope > .collapsible-card'));
+  state.order = cards.map((c, i) => tileCardId(c, i));
+  try {
+    localStorage.setItem(TILE_STORAGE_PREFIX + gid, JSON.stringify(state));
+  } catch {}
+}
+
+function applySavedOrder(grid) {
+  const gid = grid.dataset.gridId;
+  const state = loadGridState(gid);
+  if (!state.order || !state.order.length) return;
+  const cards = Array.from(grid.querySelectorAll(':scope > .collapsible-card'));
+  const byId = new Map(cards.map((c, i) => [tileCardId(c, i), c]));
+  const ordered = [];
+  for (const id of state.order) {
+    if (byId.has(id)) {
+      ordered.push(byId.get(id));
+      byId.delete(id);
     }
   }
+  for (const remaining of byId.values()) ordered.push(remaining);
+  for (const card of ordered) grid.appendChild(card);
+}
+
+function defaultColsForCount(count, gridWidth) {
+  if (count <= 1) return 12;
+  if (count === 2) return 6;
+  if (count === 3) return 4;
+  if (count === 4) return gridWidth >= 1180 ? 3 : 6;
+  return gridWidth >= 1180 ? 4 : 6;
+}
+
+function normalizeRowSpans(desiredSpans) {
+  const total = desiredSpans.reduce((a, b) => a + b, 0);
+  if (!desiredSpans.length) return [];
+  if (total === TILE_GRID_COLS) return desiredSpans.slice();
+  const scale = TILE_GRID_COLS / Math.max(total, 1);
+  const raw = desiredSpans.map(s => Math.max(TILE_MIN_COLS, s * scale));
+  const floored = raw.map(v => Math.floor(v));
+  let sum = floored.reduce((a, b) => a + b, 0);
+  const remainders = raw.map((v, i) => ({ i, rem: v - floored[i] }));
+  if (sum < TILE_GRID_COLS) {
+    remainders.sort((a, b) => b.rem - a.rem);
+    let idx = 0;
+    while (sum < TILE_GRID_COLS) {
+      floored[remainders[idx % remainders.length].i]++;
+      sum++;
+      idx++;
+    }
+  } else if (sum > TILE_GRID_COLS) {
+    remainders.sort((a, b) => a.rem - b.rem);
+    let guard = 0;
+    while (sum > TILE_GRID_COLS && guard < 48) {
+      for (const r of remainders) {
+        if (sum <= TILE_GRID_COLS) break;
+        if (floored[r.i] > TILE_MIN_COLS) {
+          floored[r.i]--;
+          sum--;
+        }
+      }
+      guard++;
+    }
+  }
+  return floored;
+}
+
+function fireTileRevealHooks(card, isResize) {
+  const key = card.dataset.collapsible || '';
+  if (key === 'overview-loss' && lastState) {
+    requestAnimationFrame(() => draw(lastState.curves || {}));
+  } else if (!isResize && key === 'net-index') {
+    loadBrokerIndex().catch(() => {});
+  } else if (!isResize && key.startsWith('agent-') && !agentConfig) {
+    loadAgentConfig().catch(() => {});
+  }
+}
+
+function evaluateTileScore(card, width, height) {
+  const { minW, minH, minArea } = tileThresholds(card);
+  const isMobile = window.innerWidth <= 760;
+  const grid = card.closest('.card-grid');
+  const gid = grid ? grid.dataset.gridId : '';
+  const tid = card.dataset.collapsible || card.id || '';
+  const saved = gid ? (loadGridState(gid).tiles[tid] || null) : null;
+
+  let visible;
+  let score = 0;
+  if (isMobile) {
+    visible = !!(saved && saved.expanded) || card.dataset.defaultExpanded === 'true' && !(saved && saved.expanded === false);
+    score = visible ? 1.0 : 0.0;
+  } else {
+    if (width <= 0 || height <= 0) return;
+    const wRatio = width / minW;
+    const hRatio = height / minH;
+    const areaRatio = (width * height) / minArea;
+    score = Math.min(wRatio, hRatio);
+    visible = score >= 1.0 && areaRatio >= 1.0;
+  }
+
+  const prevVisible = card.classList.contains('content-visible');
+  card.dataset.sizeScore = score.toFixed(2);
+  card.classList.toggle('content-visible', visible);
+  card.classList.toggle('is-expanded', visible);
+
+  const hdr = card.querySelector(':scope > .card-header');
+  if (hdr) hdr.setAttribute('aria-expanded', String(visible));
+
+  const hint = card.querySelector(':scope > .card-header .tile-size-hint');
+  if (hint) {
+    if (card.classList.contains('is-resizing')) {
+      hint.textContent = Math.round(width) + '×' + Math.round(height) + (visible ? ' · open' : ' · compact');
+    } else {
+      hint.textContent = visible ? '' : 'Expand or drag ↘';
+    }
+  }
+
+  if (visible && !prevVisible) {
+    fireTileRevealHooks(card, false);
+  } else if (visible && prevVisible && (card.dataset.collapsible === 'overview-loss')) {
+    fireTileRevealHooks(card, true);
+  }
+}
+
+function layoutTileGrid(grid) {
+  if (!grid || grid._layingOut) return;
+  grid._layingOut = true;
+  try {
+  const gid = grid.dataset.gridId || tileGridId(grid, 0);
+  const state = loadGridState(gid);
+  const allCards = Array.from(grid.querySelectorAll(':scope > .collapsible-card'));
+  const visibleCards = allCards.filter(c => !c.hidden && getComputedStyle(c).display !== 'none');
+  if (!visibleCards.length) return;
+
+  const isMobile = window.innerWidth <= 760;
+  const gridWidth = grid.getBoundingClientRect().width || window.innerWidth || 1024;
+  const fallbackCols = defaultColsForCount(visibleCards.length, gridWidth);
+
+  if (isMobile) {
+    for (const card of visibleCards) {
+      card.style.gridColumn = 'span 12';
+      card.style.gridRow = '';
+      card.style.height = '';
+      card.style.minHeight = '';
+      evaluateTileScore(card, gridWidth, card.getBoundingClientRect().height || 0);
+    }
+    return;
+  }
+
+  // Determine desired span and height for each visible tile
+  const specs = visibleCards.map((card, i) => {
+    const tid = tileCardId(card, i);
+    const saved = state.tiles[tid] || {};
+    const { minH } = tileThresholds(card);
+    const defaultCols = Number(card.dataset.defaultCols) || fallbackCols;
+    const defaultExpanded = card.dataset.defaultExpanded === 'true';
+    const isExpanded = saved.expanded !== undefined ? !!saved.expanded : defaultExpanded;
+    const hasCustomHeight = typeof saved.heightPx === 'number' && saved.heightPx > 0;
+    const hasCustomCols = typeof saved.colSpan === 'number' && saved.colSpan >= TILE_MIN_COLS;
+
+    let desiredCols;
+    if (hasCustomCols) {
+      desiredCols = Math.max(TILE_MIN_COLS, Math.min(TILE_GRID_COLS, Math.round(saved.colSpan)));
+    } else if (isExpanded) {
+      desiredCols = card.dataset.defaultCols ? Math.max(TILE_MIN_COLS, Math.min(TILE_GRID_COLS, defaultCols)) : (visibleCards.length === 1 ? 12 : Math.max(defaultCols, 8));
+    } else {
+      desiredCols = Math.max(TILE_MIN_COLS, Math.min(TILE_GRID_COLS, defaultCols));
+    }
+
+    let heightPx = null;
+    let minHeightPx = null;
+    let rowSpan = 1;
+    if (hasCustomHeight) {
+      heightPx = Math.max(TILE_MIN_HEIGHT, Math.min(TILE_MAX_HEIGHT, Math.round(saved.heightPx)));
+      rowSpan = Math.max(1, Math.round(heightPx / TILE_ROW_UNIT));
+    } else if (isExpanded) {
+      const defH = Number(card.dataset.defaultHeight) || Math.max(minH + 120, 320);
+      minHeightPx = defH;
+      rowSpan = Math.max(3, Number(card.dataset.defaultRows) || Math.round(defH / TILE_ROW_UNIT));
+    } else {
+      rowSpan = 1;
+    }
+
+    return { card, tid, desiredCols, rowSpan, heightPx, minHeightPx, isExpanded };
+  });
+
+  // Pack tiles into rows whose desired spans fit in 12 columns, then normalize every row to sum to 12
+  const rows = [];
+  let currentRow = [];
+  let currentSum = 0;
+  for (const spec of specs) {
+    if (currentRow.length > 0 && currentSum + spec.desiredCols > TILE_GRID_COLS) {
+      rows.push(currentRow);
+      currentRow = [spec];
+      currentSum = spec.desiredCols;
+    } else {
+      currentRow.push(spec);
+      currentSum += spec.desiredCols;
+    }
+  }
+  if (currentRow.length > 0) rows.push(currentRow);
+
+  for (const row of rows) {
+    const spans = normalizeRowSpans(row.map(s => s.desiredCols));
+    for (let i = 0; i < row.length; i++) {
+      const s = row[i];
+      s.card.style.gridColumn = 'span ' + spans[i];
+      s.card.style.gridRow = s.rowSpan > 1 ? ('span ' + s.rowSpan) : '';
+      if (s.heightPx !== null) {
+        s.card.style.height = s.heightPx + 'px';
+        s.card.style.minHeight = s.heightPx + 'px';
+      } else if (s.minHeightPx !== null) {
+        s.card.style.height = '';
+        s.card.style.minHeight = s.minHeightPx + 'px';
+      } else {
+        s.card.style.height = '';
+        s.card.style.minHeight = '';
+      }
+      s.card.dataset.actualCols = String(spans[i]);
+    }
+  }
+
+  // Re-evaluate scores after layout settles
+  requestAnimationFrame(() => {
+    for (const s of specs) {
+      const rect = s.card.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        evaluateTileScore(s.card, rect.width, rect.height);
+      }
+    }
+  });
+  } finally {
+    grid._layingOut = false;
+  }
+}
+
+function toggleCollapsibleCard(card, force) {
+  if (!card) return;
+  const grid = card.closest('.card-grid');
+  if (!grid) return;
+  const gid = grid.dataset.gridId || tileGridId(grid, 0);
+  const tid = card.dataset.collapsible || card.id || '';
+  const state = loadGridState(gid);
+  const currentlyOpen = card.classList.contains('content-visible') || card.classList.contains('is-expanded');
+  const expand = typeof force === 'boolean' ? force : !currentlyOpen;
+  const { minH } = tileThresholds(card);
+  const prev = state.tiles[tid] || {};
+
+  if (expand) {
+    const visibleCount = Array.from(grid.querySelectorAll(':scope > .collapsible-card')).filter(c => !c.hidden && getComputedStyle(c).display !== 'none').length;
+    const targetCols = Math.max(prev.colSpan || 0, Number(card.dataset.defaultCols) || (visibleCount <= 1 ? 12 : 8));
+    const targetHeight = prev.heightPx && prev.heightPx >= minH ? prev.heightPx : null;
+    state.tiles[tid] = { ...prev, expanded: true, colSpan: Math.min(TILE_GRID_COLS, targetCols), heightPx: targetHeight };
+  } else {
+    state.tiles[tid] = { expanded: false, colSpan: null, heightPx: null };
+  }
+
+  layoutTileGrid(grid);
+  saveGridState(grid);
+}
+
+function attachTileResize(card, handle, axis) {
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const grid = card.closest('.card-grid');
+    if (!grid || window.innerWidth <= 760) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const gid = grid.dataset.gridId || tileGridId(grid, 0);
+    const tid = card.dataset.collapsible || card.id || '';
+    const state = loadGridState(gid);
+    const startRect = card.getBoundingClientRect();
+    const gridRect = grid.getBoundingClientRect();
+    const colWidth = Math.max(gridRect.width / TILE_GRID_COLS, 24);
+    const startColSpan = Number(card.dataset.actualCols) || Math.max(TILE_MIN_COLS, Math.round(startRect.width / colWidth));
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startH = startRect.height;
+
+    handle.setPointerCapture(e.pointerId);
+    card.classList.add('is-resizing');
+    document.body.classList.add('tile-dragging-resize');
+
+    const onMove = ev => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const nextCols = Math.max(TILE_MIN_COLS, Math.min(TILE_GRID_COLS, Math.round(startColSpan + dx / colWidth)));
+      const nextH = axis === 'x'
+        ? (state.tiles[tid]?.heightPx ?? (card.classList.contains('content-visible') ? Math.round(startH) : null))
+        : Math.max(TILE_MIN_HEIGHT, Math.min(TILE_MAX_HEIGHT, Math.round(startH + dy)));
+
+      const { minH } = tileThresholds(card);
+      const nextExpanded = nextH !== null ? nextH >= minH : card.classList.contains('content-visible');
+      state.tiles[tid] = {
+        ...(state.tiles[tid] || {}),
+        colSpan: nextCols,
+        heightPx: nextH,
+        expanded: nextExpanded,
+      };
+      layoutTileGrid(grid);
+      const rect = card.getBoundingClientRect();
+      evaluateTileScore(card, rect.width, rect.height);
+    };
+
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      card.classList.remove('is-resizing');
+      document.body.classList.remove('tile-dragging-resize');
+      saveGridState(grid);
+      const rect = card.getBoundingClientRect();
+      evaluateTileScore(card, rect.width, rect.height);
+    };
+
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  });
+}
+
+function attachTileDnd(card, grid) {
+  const hdr = card.querySelector(':scope > .card-header');
+  if (!hdr) return;
+  hdr.draggable = true;
+
+  hdr.addEventListener('dragstart', e => {
+    if (e.target.closest('button, a, input, select, textarea, label, .tile-resize-handle, .tile-resize-edge-r')) {
+      e.preventDefault();
+      return;
+    }
+    tileDragState = { card, grid };
+    card.classList.add('is-dragging');
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', card.dataset.collapsible || card.id || 'tile');
+    } catch {}
+  });
+
+  hdr.addEventListener('dragend', () => {
+    card.classList.remove('is-dragging');
+    grid.querySelectorAll('.is-drop-before, .is-drop-after').forEach(el => {
+      el.classList.remove('is-drop-before', 'is-drop-after');
+    });
+    tileDragState = null;
+  });
+
+  card.addEventListener('dragover', e => {
+    if (!tileDragState || tileDragState.grid !== grid || tileDragState.card === card) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'move'; } catch {}
+    const rect = card.getBoundingClientRect();
+    const before = (e.clientX - rect.left) < rect.width / 2;
+    card.classList.toggle('is-drop-before', before);
+    card.classList.toggle('is-drop-after', !before);
+  });
+
+  card.addEventListener('dragleave', () => {
+    card.classList.remove('is-drop-before', 'is-drop-after');
+  });
+
+  card.addEventListener('drop', e => {
+    if (!tileDragState || tileDragState.grid !== grid || tileDragState.card === card) return;
+    e.preventDefault();
+    const rect = card.getBoundingClientRect();
+    const before = (e.clientX - rect.left) < rect.width / 2;
+    card.classList.remove('is-drop-before', 'is-drop-after');
+    if (before) {
+      grid.insertBefore(tileDragState.card, card);
+    } else {
+      grid.insertBefore(tileDragState.card, card.nextSibling);
+    }
+    layoutTileGrid(grid);
+    saveGridState(grid);
+  });
+}
+
+function enhanceTileCard(card, grid, idx) {
+  if (card.dataset.tileEnhanced === '1') return;
+  card.dataset.tileEnhanced = '1';
+  tileCardId(card, idx);
+
+  const main = card.querySelector(':scope > .card-header .card-header-main');
+  if (main && !main.querySelector('.tile-drag-grip')) {
+    const grip = document.createElement('span');
+    grip.className = 'tile-drag-grip';
+    grip.setAttribute('aria-hidden', 'true');
+    grip.title = 'Drag header to reorder tile';
+    grip.textContent = '⋮⋮';
+    main.prepend(grip);
+  }
+
+  const meta = card.querySelector(':scope > .card-header .card-header-meta');
+  if (meta && !meta.querySelector('.tile-size-hint')) {
+    const hint = document.createElement('span');
+    hint.className = 'tile-size-hint';
+    hint.textContent = 'Expand or drag ↘';
+    meta.appendChild(hint);
+  }
+
+  if (!card.querySelector(':scope > .tile-resize-edge-r')) {
+    const edgeR = document.createElement('div');
+    edgeR.className = 'tile-resize-edge-r';
+    edgeR.title = 'Drag right edge to resize width';
+    card.appendChild(edgeR);
+    attachTileResize(card, edgeR, 'x');
+  }
+
+  if (!card.querySelector(':scope > .tile-resize-handle')) {
+    const corner = document.createElement('div');
+    corner.className = 'tile-resize-handle';
+    corner.title = 'Drag corner to resize tile';
+    card.appendChild(corner);
+    attachTileResize(card, corner, 'xy');
+  }
+
+  attachTileDnd(card, grid);
+  if (tileResizeObserver) tileResizeObserver.observe(card);
+}
+
+function ensureGridToolbar(grid) {
+  const prev = grid.previousElementSibling;
+  if (prev && prev.classList.contains('tile-grid-toolbar')) return;
+  const bar = document.createElement('div');
+  bar.className = 'tile-grid-toolbar';
+  const hint = document.createElement('span');
+  hint.className = 'tile-grid-hint';
+  hint.textContent = 'Click header to expand · Drag ⋮⋮ to reorder · Drag ↘ to resize';
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = 'subtle tile-reset-btn';
+  resetBtn.textContent = 'Reset layout';
+  resetBtn.onclick = () => {
+    const gid = grid.dataset.gridId;
+    if (gid) {
+      try { localStorage.removeItem(TILE_STORAGE_PREFIX + gid); } catch {}
+      tileLayouts.set(gid, { order: [], tiles: {} });
+    }
+    const orig = grid._origTileOrder || [];
+    for (const c of orig) {
+      if (c.parentElement === grid) grid.appendChild(c);
+    }
+    layoutTileGrid(grid);
+  };
+  bar.append(hint, resetBtn);
+  grid.parentNode.insertBefore(bar, grid);
+}
+
+function refreshVisibleTileGrids() {
+  document.querySelectorAll('.card-grid').forEach(grid => {
+    if (grid.offsetParent !== null) layoutTileGrid(grid);
+  });
+}
+
+function initTileGrids() {
+  if (typeof ResizeObserver === 'function' && !tileResizeObserver) {
+    tileResizeObserver = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const card = entry.target;
+        if (!card.classList.contains('collapsible-card')) continue;
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) evaluateTileScore(card, width, height);
+      }
+    });
+  }
+
+  document.querySelectorAll('.card-grid').forEach((grid, gIdx) => {
+    tileGridId(grid, gIdx);
+    const initialCards = Array.from(grid.querySelectorAll(':scope > .collapsible-card'));
+    grid._origTileOrder = initialCards.slice();
+    applySavedOrder(grid);
+    Array.from(grid.querySelectorAll(':scope > .collapsible-card')).forEach((card, cIdx) => {
+      enhanceTileCard(card, grid, cIdx);
+    });
+    ensureGridToolbar(grid);
+
+    if (typeof MutationObserver === 'function') {
+      const mo = new MutationObserver(muts => {
+        let changed = false;
+        for (const m of muts) {
+          if (m.type === 'childList') {
+            m.addedNodes.forEach((n, idx) => {
+              if (n.nodeType === 1 && n.classList.contains('collapsible-card')) {
+                enhanceTileCard(n, grid, idx + 100);
+                changed = true;
+              }
+            });
+            if (m.removedNodes.length) changed = true;
+          } else if (m.type === 'attributes' && m.target && m.target.parentElement === grid && m.target.classList.contains('collapsible-card')) {
+            changed = true;
+          }
+        }
+        if (changed) layoutTileGrid(grid);
+      });
+      mo.observe(grid, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    }
+
+    layoutTileGrid(grid);
+  });
+
+  window.addEventListener('resize', () => refreshVisibleTileGrids());
 }
 
 document.addEventListener('click', e => {
   const hdr = e.target.closest('.collapsible-card > .card-header');
   if (!hdr) return;
-  if (e.target.closest('button, a, input, select, textarea, label')) return;
+  if (e.target.closest('button, a, input, select, textarea, label, .tile-resize-handle, .tile-resize-edge-r')) return;
   toggleCollapsibleCard(hdr.closest('.collapsible-card'));
 });
 
@@ -1886,3 +2430,5 @@ document.addEventListener('keydown', e => {
   e.preventDefault();
   toggleCollapsibleCard(hdr.closest('.collapsible-card'));
 });
+
+initTileGrids();

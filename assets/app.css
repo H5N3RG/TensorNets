@@ -1495,12 +1495,34 @@ details.advanced h3 {
   cursor:pointer
 }
 
-/* --- Expanding-Grid Collapsible Cards --- */
+/* --- Relational Space-Filling Tiling Grid --- */
+.tile-grid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.tile-grid-hint {
+  font-size: 11px;
+  color: var(--muted);
+  margin-right: auto;
+}
+
+.tile-reset-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-  align-items: start;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: minmax(76px, auto);
+  grid-auto-flow: dense;
+  gap: 10px;
+  align-items: stretch;
   margin: 0 0 16px;
 }
 
@@ -1509,30 +1531,62 @@ details.advanced h3 {
 }
 
 .collapsible-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   padding: 0;
+  min-width: 0;
+  min-height: 76px;
   overflow: hidden;
-  transition: border-color .15s ease, box-shadow .15s ease;
+  transition: border-color .15s ease, box-shadow .15s ease, opacity .15s ease;
 }
 
 .collapsible-card:hover {
   border-color: var(--accent);
 }
 
-.collapsible-card.is-expanded {
-  grid-column: 1 / -1;
+.collapsible-card.is-expanded,
+.collapsible-card.content-visible {
   border-color: var(--accent);
+}
+
+.collapsible-card.is-resizing {
+  transition: none;
+  z-index: 5;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.collapsible-card.is-dragging {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.collapsible-card.is-drop-before {
+  box-shadow: inset 3px 0 0 0 var(--accent), 0 0 0 1px var(--accent);
+}
+
+.collapsible-card.is-drop-after {
+  box-shadow: inset -3px 0 0 0 var(--accent), 0 0 0 1px var(--accent);
+}
+
+body.tile-dragging-resize,
+body.tile-dragging-resize * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 .collapsible-card > .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 15px 18px;
+  padding: 13px 16px;
   cursor: pointer;
   user-select: none;
   background: transparent;
+  flex-shrink: 0;
   transition: background .15s ease;
 }
 
@@ -1545,6 +1599,7 @@ details.advanced h3 {
   outline-offset: -2px;
 }
 
+.collapsible-card.content-visible > .card-header,
 .collapsible-card.is-expanded > .card-header {
   border-bottom: 1px solid var(--line);
   background: var(--surface2);
@@ -1553,15 +1608,43 @@ details.advanced h3 {
 .card-header-main {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
 .card-header-main h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tile-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: -1px;
+  cursor: grab;
+  padding: 2px 3px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: opacity .15s ease, color .15s ease, background .15s ease;
+}
+
+.tile-drag-grip:hover {
+  opacity: 1;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.tile-drag-grip:active {
+  cursor: grabbing;
 }
 
 .card-chevron {
@@ -1578,6 +1661,7 @@ details.advanced h3 {
   transition: transform .16s ease, color .15s ease, background .15s ease;
 }
 
+.collapsible-card.content-visible .card-chevron,
 .collapsible-card.is-expanded .card-chevron {
   transform: rotate(90deg);
   color: var(--accent);
@@ -1587,24 +1671,105 @@ details.advanced h3 {
 .card-header-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.tile-size-hint {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface2);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  opacity: 0.78;
+}
+
+.collapsible-card.content-visible .tile-size-hint {
+  display: none;
+}
+
+.collapsible-card.is-resizing .tile-size-hint {
+  display: inline-flex;
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  opacity: 1;
 }
 
 .collapsible-card > .card-body {
   display: none;
-  padding: 18px 20px 20px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px 20px;
 }
 
+.collapsible-card.content-visible > .card-body,
 .collapsible-card.is-expanded > .card-body {
   display: block;
-  animation: cardReveal .16s ease-out;
+  animation: cardReveal .14s ease-out;
+}
+
+/* Variomatic resize handles on every tile (collapsed or expanded) */
+.tile-resize-edge-r {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  bottom: 18px;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 3;
+  touch-action: none;
+}
+
+.tile-resize-edge-r:hover,
+.collapsible-card.is-resizing .tile-resize-edge-r {
+  background: linear-gradient(to left, var(--accent-soft), transparent);
+}
+
+.tile-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  z-index: 4;
+  touch-action: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 3px;
+  opacity: 0.55;
+  transition: opacity .15s ease;
+}
+
+.tile-resize-handle::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  border-radius: 0 0 2px 0;
+}
+
+.collapsible-card:hover .tile-resize-handle,
+.tile-resize-handle:hover,
+.collapsible-card.is-resizing .tile-resize-handle {
+  opacity: 1;
+}
+
+.tile-resize-handle:hover::after,
+.collapsible-card.is-resizing .tile-resize-handle::after {
+  border-color: var(--accent);
 }
 
 @keyframes cardReveal {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-3px);
   }
   to {
     opacity: 1;
@@ -1612,12 +1777,24 @@ details.advanced h3 {
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .card-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-rows: auto;
+  }
+  .collapsible-card {
+    grid-column: span 12 !important;
+    grid-row: auto !important;
+    height: auto !important;
+    min-height: 64px !important;
+  }
+  .tile-resize-handle,
+  .tile-resize-edge-r,
+  .tile-grid-hint {
+    display: none;
   }
   .collapsible-card > .card-header {
-    padding: 13px 14px;
+    padding: 12px 14px;
   }
   .collapsible-card > .card-body {
     padding: 14px 15px 16px;
