@@ -756,6 +756,7 @@ def enqueue_training_job(d):
                 rid, rdir_active, run_training = ensure_active_run()
                 resumed = run_has_artifacts(rdir_active)
         start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot}
+        record_run_corpus_ref(rdir_active)
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
     # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
@@ -1189,3 +1190,398 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
     if save and val_losses:
         save_run_eval(run_id, doc)
     return {**doc, "available_models": avail, "warnings": warnings}
+
+
+# ---------------------------------------------------------------------------
+# Managed corpus uploads (RUN / "uploads")
+#
+# Uploaded corpora are registered under stable IDs so the agent can refer to
+# them as "upload:<id>" instead of raw host filesystem paths.
+# ---------------------------------------------------------------------------
+
+UPLOADS_DIRNAME = "uploads"
+UPLOADS_INDEX_NAME = "index.json"
+UPLOADS_ACTIVE_NAME = "active.json"
+_UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAMPLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+CORPUS_REF_HINT = "Use 'upload:<id>' or 'sample:<id>' from 'tns files list' (or 'bundled'); raw filesystem paths are not accepted."
+
+
+def uploads_dir():
+    return server_state.RUN / UPLOADS_DIRNAME
+
+
+def _ensure_uploads_dir():
+    d = uploads_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def _write_private_bytes(path, data):
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{secrets_token()}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def secrets_token():
+    import secrets as _secrets
+    return _secrets.token_hex(4)
+
+
+def sanitize_upload_filename(name):
+    """Return a safe basename for an uploaded corpus (never directory components)."""
+    raw = str(name or "").replace("\\", "/")
+    base = raw.rsplit("/", 1)[-1].strip()
+    base = "".join(ch for ch in base if ch.isprintable() and ch not in '<>:"|?*')
+    base = base.strip().strip(".")
+    if not base:
+        base = "corpus.txt"
+    return base[:180]
+
+
+def valid_upload_id(upload_id):
+    return (
+        isinstance(upload_id, str)
+        and ".." not in upload_id
+        and bool(_UPLOAD_ID_RE.match(upload_id))
+    )
+
+
+def _load_uploads_index():
+    idx = uploads_dir() / UPLOADS_INDEX_NAME
+    if not idx.is_file():
+        return []
+    try:
+        data = json.loads(idx.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    items = data.get("uploads") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+    out = []
+    for it in items:
+        if isinstance(it, dict) and valid_upload_id(it.get("id")):
+            out.append(it)
+    return out
+
+
+def _save_uploads_index(items):
+    d = _ensure_uploads_dir()
+    payload = {"uploads": list(items)}
+    _write_private_bytes(d / UPLOADS_INDEX_NAME, (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def upload_file_path(upload_id):
+    if not valid_upload_id(upload_id):
+        raise ValueError(f"Invalid upload id. {CORPUS_REF_HINT}")
+    return uploads_dir() / f"{upload_id}.txt"
+
+
+def get_upload(upload_id):
+    if not valid_upload_id(upload_id):
+        return None
+    for it in _load_uploads_index():
+        if it.get("id") == upload_id:
+            return dict(it)
+    return None
+
+
+def register_upload(raw, filename=""):
+    """Store raw corpus bytes as a managed upload and return its public metadata."""
+    import secrets as _secrets
+    if not isinstance(raw, (bytes, bytearray)):
+        raise ValueError("Upload content must be bytes")
+    raw = bytes(raw)
+    d = _ensure_uploads_dir()
+    items = _load_uploads_index()
+    known = {it["id"] for it in items}
+    while True:
+        uid = "up-" + _secrets.token_hex(6)
+        if uid not in known and not (d / f"{uid}.txt").exists():
+            break
+    sha = hashlib.sha256(raw).hexdigest()
+    entry = {
+        "id": uid,
+        "ref": f"upload:{uid}",
+        "filename": sanitize_upload_filename(filename),
+        "bytes": len(raw),
+        "sha256": sha,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    _write_private_bytes(d / f"{uid}.txt", raw)
+    items.append(entry)
+    _save_uploads_index(items)
+    return dict(entry)
+
+
+def delete_upload(upload_id):
+    if not valid_upload_id(upload_id):
+        raise ValueError(f"Invalid upload id. {CORPUS_REF_HINT}")
+    items = _load_uploads_index()
+    keep = [it for it in items if it.get("id") != upload_id]
+    if len(keep) == len(items):
+        raise ValueError(f"Unknown upload: upload:{upload_id}")
+    fp = uploads_dir() / f"{upload_id}.txt"
+    try:
+        fp.unlink()
+    except FileNotFoundError:
+        pass
+    _save_uploads_index(keep)
+    active = _load_active_corpus_ref()
+    if active and active.get("ref") == f"upload:{upload_id}":
+        _clear_active_corpus_ref()
+    return True
+
+
+def _load_active_corpus_ref():
+    p = uploads_dir() / UPLOADS_ACTIVE_NAME
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("ref"), str) else None
+
+
+def _save_active_corpus_ref(record):
+    d = _ensure_uploads_dir()
+    _write_private_bytes(d / UPLOADS_ACTIVE_NAME, (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _clear_active_corpus_ref():
+    try:
+        (uploads_dir() / UPLOADS_ACTIVE_NAME).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def set_active_corpus_ref(ref, *, filename, sha256, size):
+    _save_active_corpus_ref({
+        "ref": ref,
+        "filename": filename,
+        "sha256": sha256,
+        "bytes": int(size),
+        "activated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    })
+
+
+def active_managed_corpus(training=None):
+    """Return metadata of the managed upload/sample currently used as local corpus, or None.
+
+    The record only counts while the local corpus file still matches the recorded sha256,
+    the local data provider is selected, and no shard directory overrides the corpus.
+    """
+    t = training or server_state.settings["training"]
+    rec = _load_active_corpus_ref()
+    if not rec:
+        return None
+    if is_hf_provider(t):
+        return None
+    sdir = shards_dir_path(t)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        return None
+    ref = rec.get("ref", "")
+    if ref.startswith("upload:"):
+        uid = ref.split(":", 1)[1]
+        if not valid_upload_id(uid) or get_upload(uid) is None:
+            return None
+    elif not ref.startswith("sample:"):
+        return None
+    try:
+        current = corpus_sha256(t)
+    except Exception:
+        return None
+    if not current or current != rec.get("sha256"):
+        return None
+    return dict(rec)
+
+
+def list_managed_files():
+    """List managed uploads and bundled samples without exposing host filesystem paths."""
+    t = server_state.settings["training"]
+    active = active_managed_corpus(t)
+    active_ref = active.get("ref") if active else ""
+    uploads = []
+    for it in _load_uploads_index():
+        uid = it["id"]
+        fp = uploads_dir() / f"{uid}.txt"
+        if not fp.is_file():
+            continue
+        ref = f"upload:{uid}"
+        uploads.append({
+            "ref": ref,
+            "filename": sanitize_upload_filename(it.get("filename")),
+            "bytes": int(it.get("bytes") or fp.stat().st_size),
+            "sha256": str(it.get("sha256") or ""),
+            "created_at": str(it.get("created_at") or ""),
+            "active": ref == active_ref,
+        })
+    samples = []
+    for smp in config.list_samples():
+        ref = f"sample:{smp['id']}"
+        samples.append({
+            "ref": ref,
+            "name": smp["id"],
+            "filename": f"{smp['id']}.txt",
+            "description": smp.get("description", ""),
+            "bytes": smp.get("bytes", 0),
+            "active": ref == active_ref,
+        })
+    return {
+        "uploads": uploads,
+        "samples": samples,
+        "files": uploads + samples,
+        "active_ref": active_ref or None,
+        "data_provider": t.get("data_provider", "local"),
+    }
+
+
+def parse_corpus_ref(ref):
+    """Parse 'upload:<id>', bare 'up-<hex>', 'sample:<id>' or 'bundled'. Rejects paths."""
+    text = str(ref or "").strip()
+    if not text:
+        raise ValueError(f"Missing corpus reference. {CORPUS_REF_HINT}")
+    if text == "bundled" or text == "sample:bundled":
+        return "sample", config.STARTER_SAMPLE
+    if text.startswith("sample:"):
+        sid = text[len("sample:"):]
+        if ".." in sid or not _SAMPLE_ID_RE.match(sid):
+            raise ValueError(f"Invalid sample reference '{text}'. {CORPUS_REF_HINT}")
+        return "sample", sid
+    if text.startswith("upload:"):
+        uid = text[len("upload:"):]
+    elif text.startswith("up-"):
+        uid = text
+    else:
+        raise ValueError(f"Unsupported corpus reference '{text}'. {CORPUS_REF_HINT}")
+    if not valid_upload_id(uid):
+        raise ValueError(f"Invalid upload reference '{text}'. {CORPUS_REF_HINT}")
+    return "upload", uid
+
+
+def _corpus_change_guard():
+    """Raise RuntimeError when the corpus must not be changed right now (caller holds lock)."""
+    if server_state.jobs or server_state.active or server_state.merge_running:
+        raise RuntimeError("A job is running; stop training before changing the corpus")
+    rdir = active_run_dir()
+    if corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
+        raise RuntimeError("Weights already exist: do not change the corpus during an experiment")
+
+
+def activate_corpus_ref(ref):
+    """Activate a managed upload or bundled sample as the local training corpus."""
+    kind, ident = parse_corpus_ref(ref)
+    if kind == "upload":
+        entry = get_upload(ident)
+        fp = uploads_dir() / f"{ident}.txt"
+        if entry is None or not fp.is_file():
+            raise ValueError(f"Unknown upload: upload:{ident}. Run 'tns files list' to see available uploads.")
+        data = fp.read_bytes()
+        filename = sanitize_upload_filename(entry.get("filename"))
+        out_ref = f"upload:{ident}"
+        source = "upload"
+    else:
+        try:
+            src = config.sample_path(ident)
+        except ValueError as ex:
+            raise ValueError(f"{ex} Run 'tns files list' to see available samples.")
+        data = src.read_bytes()
+        filename = f"{ident}.txt"
+        out_ref = f"sample:{ident}"
+        source = "bundled"
+    t0 = server_state.settings["training"]
+    min_b = t0["corpus"]["min_bytes"]
+    max_b = t0["corpus"]["max_bytes"]
+    if len(data) < min_b:
+        raise ValueError(f"Corpus must be at least {min_b:,} bytes")
+    if len(data) > max_b:
+        raise ValueError(f"Corpus exceeds maximum size of {max_b:,} bytes")
+    data.decode("utf-8")
+    sha = hashlib.sha256(data).hexdigest()
+    with server_state.lock:
+        _corpus_change_guard()
+        dst = corpus_path()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not (dst.exists() and dst.resolve() == (uploads_dir() / f"{ident}.txt").resolve() and kind == "upload"):
+            temp = dst.parent / ".corpus-upload.tmp"
+            temp.write_bytes(data)
+            os.replace(temp, dst)
+        training = copy.deepcopy(server_state.settings["training"])
+        training["data_provider"] = "local"
+        training["corpus"] = {**training["corpus"], "source": source, "shards_dir": ""}
+        training = config.validate_training(training)
+        config.save({**server_state.settings, "training": training})
+        server_state.settings["training"] = training
+        set_active_corpus_ref(out_ref, filename=filename, sha256=sha, size=len(data))
+        ready = corpus_ready()
+    server_state.event("Coordinator", f"Corpus activated: {out_ref} ({filename}, {len(data):,} Bytes)")
+    result = {
+        "ok": True,
+        "ref": out_ref,
+        "filename": filename,
+        "bytes": len(data),
+        "sha256": sha,
+        "data_provider": "local",
+        "ready": ready,
+    }
+    if kind == "upload":
+        result["upload_id"] = out_ref
+    else:
+        result["sample"] = ident
+    return result
+
+
+def record_run_corpus_ref(rdir):
+    """Record corpus_upload_id / corpus_ref in run.json when a managed corpus is active."""
+    if rdir is None:
+        return
+    meta_file = Path(rdir) / "run.json"
+    if not meta_file.is_file():
+        return
+    try:
+        active = active_managed_corpus()
+        data = json.loads(meta_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        before = json.dumps(data, sort_keys=True)
+        ref = active.get("ref") if active else ""
+        if ref.startswith("upload:"):
+            data["corpus_upload_id"] = ref
+            data["corpus_ref"] = ref
+            data["corpus_filename"] = active.get("filename", "")
+            data["corpus_sha256"] = active.get("sha256") or data.get("corpus_sha256", "")
+        elif ref.startswith("sample:"):
+            data.pop("corpus_upload_id", None)
+            data["corpus_ref"] = ref
+        else:
+            data.pop("corpus_upload_id", None)
+            if str(data.get("corpus_ref", "")).startswith(("upload:", "sample:")):
+                data.pop("corpus_ref", None)
+        if json.dumps(data, sort_keys=True) == before:
+            return
+        tmp = meta_file.with_name(".run.json.corpus.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, meta_file)
+    except Exception as ex:
+        server_state.event("Coordinator", f"Could not record corpus reference in run.json: {ex}", "WARN")

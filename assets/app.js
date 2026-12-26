@@ -450,10 +450,11 @@ $('upload-corpus').onclick=async()=> {
   if(!f)return alert('Select a file');
   if(lastState?.corpus_ready&&!confirm('Replace existing corpus?'))return;
   try {
-    const r=await fetch('/api/corpus-upload'+(lastState?.corpus_ready?'?replace=yes':''),{method:'POST',headers:{'X-Token':token},body:f});
+    const r=await fetch('/api/corpus-upload'+(lastState?.corpus_ready?'?replace=yes':''),{method:'POST',headers:{'X-Token':token,'X-Filename':encodeURIComponent(f.name)},body:f});
     const j=await r.json();
     if(!r.ok)throw Error(j.error);
     $('corpus-file').value='';
+    if(j.upload_id&&$('sample-status'))$('sample-status').textContent=`Corpus uploaded (${Number(j.bytes||0).toLocaleString('en-US')} bytes, ${j.upload_id}).`;
     tick()
   }
   catch(e) {

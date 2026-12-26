@@ -63,7 +63,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, hf, inference.",
+        "details": "Topics: core, config, workers, runs, network, hf, inference, files, corpus.",
     },
     {
         "id": "status",
@@ -189,6 +189,14 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "summary": "Compare two runs (or two variants in the active run) side-by-side: config diff, train/val loss, perplexity, winner, and optional prompts.",
     },
     {
+        "id": "files list",
+        "mode": "read",
+        "topic": "files",
+        "aliases": ("corpus list",),
+        "usage": "tns files list",
+        "summary": "List managed corpus uploads (upload:<id>) and bundled starter samples (sample:<id>) without host paths (alias: tns corpus list).",
+    },
+    {
         "id": "hf presets",
         "mode": "read",
         "topic": "hf",
@@ -279,6 +287,23 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns hf use <repo_id> [--config <cfg>] [--split <split>] [--text-field <field>] [--budget <tokens>] [--mode <distributed|stream|local>] [--token-env <ENV_VAR>]",
         "summary": "Configure Hugging Face data provider with a dataset repo (env var name only; raw hf_ tokens rejected).",
+    },
+    {
+        "id": "corpus use",
+        "mode": "write",
+        "topic": "corpus",
+        "aliases": (),
+        "usage": "tns corpus use <upload:id|sample:id|bundled>",
+        "summary": "Activate a managed upload or bundled sample as the local training corpus (switches data_provider to local).",
+        "details": "Only references from 'tns files list' are accepted; raw filesystem paths and traversal attempts are rejected.",
+    },
+    {
+        "id": "files delete",
+        "mode": "write",
+        "topic": "files",
+        "aliases": (),
+        "usage": "tns files delete <upload:id>",
+        "summary": "Delete a managed corpus upload from the upload store.",
     },
 )
 
@@ -500,7 +525,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
     if cmd_id == "help":
         p.add_argument("topic", nargs="*", default=[])
-    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "hf presets"):
+    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "hf presets", "files list"):
         pass
     elif cmd_id == "metrics":
         p.add_argument("--run", dest="run_id", default="")
@@ -565,6 +590,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "worker slots":
         p.add_argument("worker_id")
         p.add_argument("slot")
+    elif cmd_id in ("corpus use", "files delete"):
+        p.add_argument("ref")
     elif cmd_id == "hf use":
         p.add_argument("repo_id")
         p.add_argument("--config", dest="config_name", default="")

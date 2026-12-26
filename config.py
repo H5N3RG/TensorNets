@@ -165,7 +165,9 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "Run isolation: trunk/baseline starts automatically create a fresh run when the active run already has artifacts; "
     "use `--new-run` to force a new run or `--resume [<run_id>]` to continue from saved checkpoints. "
     "4) Monitor and wait cleanly with `tns wait`, `tns status`, `tns metrics`, and `tns logs` (check `tns logs` and `worker_errors` on failure). "
-    "5) Test and evaluate finished runs with `tns eval`, `tns compare`, and `tns infer`."
+    "5) Test and evaluate finished runs with `tns eval`, `tns compare`, and `tns infer`. "
+    "Corpora: uploaded files are managed by ID. Check `tns files list` and activate one with "
+    "`tns corpus use upload:<id>` (or `tns corpus use sample:<id>` / `bundled`) instead of asking the user for local file paths."
 )
 
 

@@ -1,5 +1,6 @@
 """HTTP route handlers and catch-all API dispatcher for TensorNets server."""
 import copy
+import hashlib
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import socket
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from flask import Response, request, send_file
 
@@ -424,6 +425,10 @@ class H:
                     training = {**server_state.settings["training"], "corpus": {**server_state.settings["training"]["corpus"], "source": "bundled"}}
                     config.save({**server_state.settings, "training": training})
                     server_state.settings["training"] = training
+                    server_training.set_active_corpus_ref(
+                        f"sample:{sample_id}", filename=f"{sample_id}.txt",
+                        sha256=hashlib.sha256(data).hexdigest(), size=len(data),
+                    )
                 server_state.event("Coordinator", f"Starter corpus loaded: {sample_id} ({len(data):,} Bytes)")
                 return s.send({"bytes": len(data), "sample": sample_id, "corpus_ready": server_training.corpus_ready(), "sha256": server_training.corpus_sha256()})
             if u.path == "/api/training":
@@ -793,8 +798,18 @@ class H:
                     temp = dst.parent / ".corpus-upload.tmp"
                     temp.write_bytes(raw)
                     os.replace(temp, dst)
-                server_state.event("Coordinator", f"Corpus saved ({len(raw):,} Bytes)")
-                return s.send({"bytes": len(raw)})
+                    upload_name = q.get("filename") or unquote(request.headers.get("X-Filename") or "") or "corpus.txt"
+                    managed = server_training.register_upload(raw, upload_name)
+                    server_training.set_active_corpus_ref(
+                        managed["ref"], filename=managed["filename"], sha256=managed["sha256"], size=managed["bytes"]
+                    )
+                server_state.event("Coordinator", f"Corpus saved ({len(raw):,} Bytes, {managed['ref']})")
+                return s.send({
+                    "bytes": len(raw),
+                    "upload_id": managed["ref"],
+                    "filename": managed["filename"],
+                    "sha256": managed["sha256"],
+                })
             if u.path == "/api/corpus":
                 if not server_training.corpus_ready():
                     return s.send({"error": "Corpus missing"}, code=409)
@@ -1351,6 +1366,30 @@ def api_pipeline_start():
         return H().send({"error": str(ex)}, code=409)
 
 
+def api_uploads_list():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    listing = server_training.list_managed_files()
+    return H().send({"uploads": listing["uploads"], "active_ref": listing["active_ref"]})
+
+
+def api_uploads_delete(upload_id):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    uid = upload_id[len("upload:"):] if upload_id.startswith("upload:") else upload_id
+    if not server_training.valid_upload_id(uid):
+        return H().send({"error": "Invalid upload id"}, code=400)
+    try:
+        with server_state.lock:
+            server_training.delete_upload(uid)
+    except ValueError as ex:
+        return H().send({"error": str(ex)}, code=404)
+    server_state.event("Coordinator", f"Managed upload deleted: upload:{uid}")
+    return H().send({"ok": True, "deleted": f"upload:{uid}"})
+
+
 def register_routes(app):
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)
@@ -1374,6 +1413,8 @@ def register_routes(app):
     app.add_url_rule('/api/data/hf/search', methods=['GET'], view_func=api_data_hf_search)
     app.add_url_rule('/api/data/hf/info', methods=['GET'], view_func=api_data_hf_info)
     app.add_url_rule('/api/data/hf/manifest', methods=['POST'], view_func=api_data_hf_manifest)
+    app.add_url_rule('/api/uploads', methods=['GET'], view_func=api_uploads_list)
+    app.add_url_rule('/api/uploads/<upload_id>', methods=['DELETE'], view_func=api_uploads_delete)
     app.add_url_rule('/', methods=['GET'], view_func=dispatch)
     app.add_url_rule('/api/<path:unused>', methods=['GET', 'POST', 'PUT'], view_func=dispatch)
     app.register_error_handler(413, too_large)

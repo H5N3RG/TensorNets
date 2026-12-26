@@ -476,6 +476,24 @@ def _corpus_status(training):
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
         return {"ready": True, "path": str(sdir), "bytes": size, "kind": "shards"}
+    managed = server_training.active_managed_corpus(training)
+    if managed:
+        p = server_training.corpus_path(training)
+        size = p.stat().st_size if p.is_file() else 0
+        out = {
+            "ready": server_training.corpus_ready(training),
+            "ref": managed["ref"],
+            "path": managed["ref"],
+            "filename": managed.get("filename", ""),
+            "bytes": size,
+            "sha256": managed.get("sha256", ""),
+            "min_bytes": training["corpus"]["min_bytes"],
+            "kind": "upload" if managed["ref"].startswith("upload:") else "sample",
+            "exists": p.is_file(),
+        }
+        if managed["ref"].startswith("upload:"):
+            out["upload_id"] = managed["ref"]
+        return out
     p = server_training.corpus_path(training)
     size = p.stat().st_size if p.is_file() else 0
     return {
@@ -1335,6 +1353,28 @@ def _tns_compare(args):
     raise ValueError(f"Unknown run: {missing_run}")
 
 
+def _tns_files_list(args):
+    with server_state.lock:
+        return server_training.list_managed_files()
+
+
+def _tns_corpus_use(args):
+    return server_training.activate_corpus_ref((args or {}).get("ref", ""))
+
+
+def _tns_files_delete(args):
+    ref = str((args or {}).get("ref", "") or "").strip()
+    if ref.startswith("sample:") or ref == "bundled":
+        raise ValueError("Only managed uploads (upload:<id>) can be deleted; bundled samples are read-only.")
+    kind, uid = server_training.parse_corpus_ref(ref)
+    if kind != "upload":
+        raise ValueError("Only managed uploads (upload:<id>) can be deleted.")
+    with server_state.lock:
+        server_training.delete_upload(uid)
+    server_state.event("Coordinator", f"Managed upload deleted: upload:{uid}")
+    return {"ok": True, "deleted": f"upload:{uid}"}
+
+
 _TNS_HANDLERS = {
     "status": _agent_tool_get_status,
     "preflight": _agent_tool_training_preflight,
@@ -1369,6 +1409,9 @@ _TNS_HANDLERS = {
     "hf search": _agent_tool_hf_search,
     "hf manifest": _agent_tool_hf_manifest,
     "hf use": _agent_tool_hf_use,
+    "files list": _tns_files_list,
+    "corpus use": _tns_corpus_use,
+    "files delete": _tns_files_delete,
 }
 
 
