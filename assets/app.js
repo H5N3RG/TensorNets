@@ -1,5 +1,121 @@
 let token=localStorage.tn||prompt('Token printed in the server terminal')||'';localStorage.tn=token;
 const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+/* ui-perf-helpers-start */
+function setHtmlIfChanged(el, html) {
+  if (!el) return false;
+  const next = String(html ?? '');
+  if (el._lastHtml === next) return false;
+  el._lastHtml = next;
+  el.innerHTML = next;
+  return true;
+}
+function curveBounds(cur) {
+  let count = 0, maxX = 1, minY = Infinity, maxY = -Infinity;
+  const names = Object.keys(cur || {});
+  for (let i = 0; i < names.length; i++) {
+    const pts = cur[names[i]];
+    if (!Array.isArray(pts)) continue;
+    for (let j = 0; j < pts.length; j++) {
+      const p = pts[j];
+      if (!p || p.length < 2) continue;
+      const x = p[0], y = p[1];
+      count++;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!count) return { count: 0, maxX: 1, minY: 0, maxY: 1 };
+  return { count, maxX, minY, maxY: maxY + 0.01 };
+}
+function downsampleCurve(pts, maxPoints) {
+  if (!Array.isArray(pts) || pts.length <= maxPoints || maxPoints < 4) return pts || [];
+  const out = [pts[0]];
+  const innerCount = pts.length - 2;
+  const buckets = Math.max(1, Math.floor((maxPoints - 2) / 2));
+  const step = innerCount / buckets;
+  for (let b = 0; b < buckets; b++) {
+    const start = 1 + Math.floor(b * step);
+    const end = Math.min(pts.length - 1, 1 + Math.floor((b + 1) * step));
+    if (start >= end) continue;
+    let minIdx = start, maxIdx = start;
+    let minY = pts[start][1], maxY = pts[start][1];
+    for (let k = start + 1; k < end; k++) {
+      const y = pts[k][1];
+      if (y < minY) { minY = y; minIdx = k; }
+      if (y > maxY) { maxY = y; maxIdx = k; }
+    }
+    if (minIdx === maxIdx) {
+      out.push(pts[minIdx]);
+    } else if (minIdx < maxIdx) {
+      out.push(pts[minIdx], pts[maxIdx]);
+    } else {
+      out.push(pts[maxIdx], pts[minIdx]);
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+function curvesSignature(cur, width, height) {
+  const names = Object.keys(cur || {});
+  const parts = [String(width || 0), String(height || 0), String(names.length)];
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i];
+    const pts = cur[n];
+    const len = Array.isArray(pts) ? pts.length : 0;
+    const first = len ? pts[0] : null;
+    const last = len ? pts[len - 1] : null;
+    parts.push(n + ':' + len + ':' + (first ? first[0] + ',' + first[1] : '') + ':' + (last ? last[0] + ',' + last[1] : ''));
+  }
+  return parts.join('|');
+}
+const TOOL_RESULT_PREVIEW_LIMIT = 2000;
+function formatToolResultPreview(tc, limit) {
+  const cap = typeof limit === 'number' && limit > 0 ? limit : TOOL_RESULT_PREVIEW_LIMIT;
+  if (!tc) return { preview: '', full: '', truncated: false, totalChars: 0 };
+  if (tc.error) {
+    const full = 'Error: ' + String(tc.error);
+    return { preview: full, full, truncated: false, totalChars: full.length };
+  }
+  const raw = tc.result != null
+    ? (typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result, null, 2))
+    : String(tc.summary || '');
+  if (raw.length <= cap) {
+    return { preview: raw, full: raw, truncated: false, totalChars: raw.length };
+  }
+  return {
+    preview: raw.slice(0, cap) + '\n… [truncated, ' + raw.length + ' chars total]',
+    full: raw,
+    truncated: true,
+    totalChars: raw.length,
+  };
+}
+function agentSessionSignature(sess, hasEnabledProvider) {
+  if (!sess) return 'none|' + (hasEnabledProvider ? '1' : '0');
+  const msgs = Array.isArray(sess.messages) ? sess.messages : [];
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  const lastTcs = last && Array.isArray(last.tool_calls) ? last.tool_calls : [];
+  const tcSig = lastTcs.map(tc => [
+    tc.id || tc.name || '',
+    tc.status || '',
+    tc.duration_ms ?? '',
+    tc.error ? 'E' : '',
+    tc.result != null ? 'R' : '',
+  ].join(':')).join(',');
+  const pa = sess.pending_approval;
+  const paSig = pa ? [pa.id || '', pa.tool || '', pa.command || ''].join(':') : '';
+  return [
+    sess.id || '',
+    sess.status || '',
+    sess.updated_at ?? '',
+    sess.error || '',
+    msgs.length,
+    last ? (last.role || '') + ':' + String(last.content || '').length + ':' + tcSig : '',
+    paSig,
+    msgs.length ? '' : (hasEnabledProvider ? '1' : '0'),
+  ].join('|');
+}
+/* ui-perf-helpers-end */
 /* markdown-renderer-start */
 // Zero-dependency, XSS-safe Markdown renderer for assistant chat bubbles.
 // All raw input is HTML-escaped before any Markdown transform runs, and the
@@ -493,10 +609,10 @@ function buildInferCatalog(s) {
 function renderInferModelCards(items, activeId) {
   const box = $('infer-model-cards');
   if (!items.length) {
-    box.innerHTML = '<div class="small muted">No trained model variants detected yet. Train a run to unlock inference.</div>';
+    setHtmlIfChanged(box, '<div class="small muted">No trained model variants detected yet. Train a run to unlock inference.</div>');
     return;
   }
-  box.innerHTML = items.map(m => {
+  const html = items.map(m => {
     const active = m.id === activeId;
     return '<div class="infer-model-row' + (active ? ' is-active' : '') + '">'
       + '<div class="infer-model-info">'
@@ -506,6 +622,7 @@ function renderInferModelCards(items, activeId) {
       + '<button type="button" class="' + (active ? 'primary' : 'subtle') + ' infer-use-model" data-model-id="' + esc(m.id) + '">' + (active ? 'Active' : 'Use') + '</button>'
       + '</div>';
   }).join('');
+  setHtmlIfChanged(box, html);
 }
 
 function setActiveInferModel(id) {
@@ -820,45 +937,73 @@ renderInferChat();
 updateInferConfigSummary();
 let logOpen=false,logPaused=false,logBusy=false,logEpoch='',logCursor=0,logEntries=[],logDropped=0;
 function logVisible(e){return $('log-filter').value==='all'||e.level===$('log-filter').value}
+function buildLogRow(e) {
+  const row=document.createElement('div');
+  row.className='log-line '+e.level;
+  for(const [cls,t] of [['clock',new Date(e.time).toLocaleTimeString('en-GB',{hour12:false})+' '],['level',e.level.padEnd(5,' ')+' '],['source','['+workerLabel(e.source)+'] '],['message',e.message]]) {
+    const span=document.createElement('span');
+    span.className=cls;
+    span.textContent=t;
+    row.append(span);
+  }
+  return row;
+}
 function redrawLog() {
   const body=$('log-body'),scroll=$('log-scroll').checked,previous=body.scrollTop;
-  body.replaceChildren();
+  const frag=document.createDocumentFragment();
   if(logDropped) {
     const w=document.createElement('p');
     w.textContent=`… ${logDropped} older events no longer in the buffer …`;
-    w.className='log-line WARN';
-    body.append(w)
+    w.className='log-line WARN log-dropped-banner';
+    frag.append(w);
   }
-  for(const e of logEntries.filter(logVisible)) {
-    const row=document.createElement('div');
-    row.className='log-line '+e.level;
-    for(const [cls,t] of [['clock',new Date(e.time).toLocaleTimeString('en-GB',{hour12:false})+' '],['level',e.level.padEnd(5,' ')+' '],['source','['+workerLabel(e.source)+'] '],['message',e.message]]) {
-      const span=document.createElement('span');
-      span.className=cls;
-      span.textContent=t;
-      row.append(span)
-    }
-    body.append(row)
+  for(const e of logEntries) {
+    if(logVisible(e))frag.append(buildLogRow(e));
   }
-  if(!body.childNodes.length)body.textContent='No events yet.';
-  body.scrollTop=scroll?body.scrollHeight:previous
+  body.replaceChildren();
+  if(frag.childNodes.length)body.append(frag);
+  else body.textContent='No events yet.';
+  body.scrollTop=scroll?body.scrollHeight:previous;
+}
+function appendLogEvents(events) {
+  const body=$('log-body'),scroll=$('log-scroll').checked,previous=body.scrollTop;
+  const visible=events.filter(logVisible);
+  if(!visible.length)return;
+  if(body.childNodes.length===1&&body.firstChild.nodeType===3)body.replaceChildren();
+  const frag=document.createDocumentFragment();
+  for(const e of visible)frag.append(buildLogRow(e));
+  body.append(frag);
+  const maxDom=1000+(logDropped?1:0);
+  while(body.children.length>maxDom) {
+    const first=body.firstElementChild;
+    if(first&&first.classList.contains('log-dropped-banner')) {
+      if(first.nextElementSibling)first.nextElementSibling.remove();
+      else break;
+    } else if(first) {
+      first.remove();
+    } else break;
+  }
+  body.scrollTop=scroll?body.scrollHeight:previous;
 }
 async function readLog() {
-  if(!logOpen||logPaused||logBusy)return;
+  if(!logOpen||logPaused||logBusy||document.hidden)return;
   logBusy=true;
   try {
     const data=await api('/api/logs?after='+logCursor+'&epoch='+encodeURIComponent(logEpoch));
-    if(logEpoch!==data.epoch) {
+    const epochChanged=logEpoch!==data.epoch;
+    if(epochChanged) {
       logEntries=[];
       logDropped=0;
-      logCursor=0
+      logCursor=0;
     }
     logEpoch=data.epoch;
+    const prevDropped=logDropped;
     logDropped+=data.dropped||0;
     logEntries.push(...data.events);
     if(logEntries.length>1000)logEntries.splice(0,logEntries.length-1000);
     logCursor=data.cursor;
-    if(data.events.length||data.dropped||data.reset)redrawLog();
+    if(epochChanged||data.reset||logDropped!==prevDropped)redrawLog();
+    else if(data.events.length)appendLogEvents(data.events);
     $('log-state').textContent='Live · '+logEntries.length+' events · '+new Date().toLocaleTimeString('en-GB')
   }
   catch(e) {
@@ -909,16 +1054,38 @@ $('log-save').onclick=()=> {
 };
 setInterval(readLog,1500);
 function draw(cur) {
-  const x=$('c').getContext('2d'),names=Object.keys(cur),all=names.flatMap(n=>cur[n]);
-  x.clearRect(0,0,800,240);
-  if(!all.length) {
-    $('leg').textContent='No measurements yet. Train the trunk first.';
-    return
+  const cv=$('c');
+  if(!cv||cv.offsetParent===null)return;
+  const w=cv.width||800,h=cv.height||240;
+  const sig=curvesSignature(cur,w,h);
+  if(cv._lastCurveSig===sig)return;
+  cv._lastCurveSig=sig;
+  const x=cv.getContext('2d'),names=Object.keys(cur||{});
+  x.clearRect(0,0,w,h);
+  const bounds=curveBounds(cur);
+  if(!bounds.count) {
+    setHtmlIfChanged($('leg'),'No measurements yet. Train the trunk first.');
+    return;
   }
-  const X=Math.max(1,...all.map(p=>p[0])),lo=Math.min(...all.map(p=>p[1])),hi=Math.max(...all.map(p=>p[1]))+.01;
+  const X=bounds.maxX,lo=bounds.minY,hi=bounds.maxY;
+  const span=hi-lo||0.01;
+  const maxPts=Math.max(w*2,400);
   const cols=['#19a36a','#d29a35','#3b7dd8','#b4519a','#d45a4a','#7a8a84'];
-  names.forEach((n,i)=>{x.strokeStyle=cols[i%6];x.lineWidth=2.5;x.beginPath();cur[n].forEach((p,k)=>x[k?'lineTo':'moveTo'](10+780*p[0]/X,225-210*(p[1]-lo)/(hi-lo)));x.stroke()});
-  $('leg').innerHTML=names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join('')
+  for(let i=0;i<names.length;i++) {
+    const n=names[i],pts=downsampleCurve(cur[n],maxPts);
+    if(!pts.length)continue;
+    x.strokeStyle=cols[i%6];
+    x.lineWidth=2.5;
+    x.beginPath();
+    for(let k=0;k<pts.length;k++) {
+      const p=pts[k];
+      const px=10+(w-20)*p[0]/X;
+      const py=(h-15)-(h-30)*(p[1]-lo)/span;
+      if(k)x.lineTo(px,py);else x.moveTo(px,py);
+    }
+    x.stroke();
+  }
+  setHtmlIfChanged($('leg'),names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join(''));
 }
 function render(s) {
   modelControls(s);
@@ -937,10 +1104,10 @@ function render(s) {
   renderArchitecture(s);
   trainingFromState(s);
   draw(s.curves);
-$('quick-workers').innerHTML=list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.';
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')$('nodes').innerHTML=list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>';
+setHtmlIfChanged($('quick-workers'),list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.');
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
 const r=s.result;
-$('res').innerHTML=(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.';
+setHtmlIfChanged($('res'),(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.');
   const onlineCount=list.filter(([,v])=>v.online).length;
   $('overview-workers-pill').textContent=onlineCount+'/'+list.length+' online';
   $('overview-workers-pill').className='pill '+(onlineCount>0?'good':'');
@@ -1144,14 +1311,14 @@ function renderBrokerIndex(){
   const pill=$('bidx-state-pill'),msg=$('bidx-state'),box=$('bidx-table');
   pill.className='pill '+(st==='ok'?'good':(st==='empty'?'':'warn'));
   pill.textContent={ok:'Broker reachable',empty:'Broker reachable · empty',no_broker:'No broker configured',unreachable:'Broker unreachable'}[st]||st;
-  if(st==='no_broker'){msg.textContent=d.message||'No broker configured.';box.innerHTML='<div class="bidx-empty"><b>No broker configured</b><div class="small muted">'+esc(d.message||'')+'</div></div>';return}
-  if(st==='unreachable'){msg.textContent=d.message||'Broker unreachable.';box.innerHTML='<div class="bidx-empty"><b>Broker unreachable</b><div class="small muted">'+esc(d.message||'')+'</div></div>';return}
-  if(st==='empty'||!nets.length){msg.textContent=d.message||'The Broker index is empty.';box.innerHTML='<div class="bidx-empty"><b>Index is empty</b><div class="small muted">The Broker is reachable, but no networks are registered yet.</div></div>';return}
+  if(st==='no_broker'){msg.textContent=d.message||'No broker configured.';setHtmlIfChanged(box,'<div class="bidx-empty"><b>No broker configured</b><div class="small muted">'+esc(d.message||'')+'</div></div>');return}
+  if(st==='unreachable'){msg.textContent=d.message||'Broker unreachable.';setHtmlIfChanged(box,'<div class="bidx-empty"><b>Broker unreachable</b><div class="small muted">'+esc(d.message||'')+'</div></div>');return}
+  if(st==='empty'||!nets.length){msg.textContent=d.message||'The Broker index is empty.';setHtmlIfChanged(box,'<div class="bidx-empty"><b>Index is empty</b><div class="small muted">The Broker is reachable, but no networks are registered yet.</div></div>');return}
   const q=($('bidx-search').value||'').trim().toLowerCase();
   const rows=nets.filter(n=>!q||[n.network_name,n.status,bidxHardware(n),bidxRunsText(n),String(n.worker_count??'')].join(' ').toLowerCase().includes(q));
   msg.textContent=(sum.online_networks??0)+' online / '+(sum.total_networks??nets.length)+' networks · '+(sum.total_workers??0)+' online workers'+(d.source==='local_broker'?' · served by this instance\'s Broker':'')+(q?' · '+rows.length+' matching "'+q+'"':'');
-  if(!rows.length){box.innerHTML='<div class="bidx-empty muted">No networks match your search.</div>';return}
-  box.innerHTML='<table class="bidx-table"><thead><tr><th>Network</th><th>Status</th><th>Last seen</th><th>Workers</th><th>Hardware</th><th>Open / running runs</th></tr></thead><tbody>'+rows.map(n=>'<tr><td><b>'+esc(n.network_name)+'</b></td><td><span class="pill '+(n.online?'good':'warn')+'">'+esc(n.online?'online':'offline')+'</span></td><td class="small">'+esc(bidxTime(n.last_seen))+'</td><td>'+esc(n.online_workers??0)+' online / '+esc(n.worker_count??0)+'</td><td class="small">'+esc(bidxHardware(n))+'</td><td>'+bidxRunsHtml(n)+'</td></tr>').join('')+'</tbody></table>'
+  if(!rows.length){setHtmlIfChanged(box,'<div class="bidx-empty muted">No networks match your search.</div>');return}
+  setHtmlIfChanged(box,'<table class="bidx-table"><thead><tr><th>Network</th><th>Status</th><th>Last seen</th><th>Workers</th><th>Hardware</th><th>Open / running runs</th></tr></thead><tbody>'+rows.map(n=>'<tr><td><b>'+esc(n.network_name)+'</b></td><td><span class="pill '+(n.online?'good':'warn')+'">'+esc(n.online?'online':'offline')+'</span></td><td class="small">'+esc(bidxTime(n.last_seen))+'</td><td>'+esc(n.online_workers??0)+' online / '+esc(n.worker_count??0)+'</td><td class="small">'+esc(bidxHardware(n))+'</td><td>'+bidxRunsHtml(n)+'</td></tr>').join('')+'</tbody></table>')
 }
 async function loadBrokerIndex(){
   if(bidxLoading)return;
@@ -1166,7 +1333,17 @@ async function loadBrokerIndex(){
 }
 $('bidx-refresh').onclick=()=>loadBrokerIndex();
 $('bidx-search').oninput=()=>renderBrokerIndex();
-document.addEventListener('visibilitychange',()=>{if(brokerIndexVisible())loadBrokerIndex().catch(()=>{})});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    clearTimeout(agentPollTimer);
+    agentPollTimer=null;
+    return;
+  }
+  tick().catch(()=>{});
+  if(logOpen&&!logPaused)readLog().catch(()=>{});
+  if(agentOpen&&agentSessionId)pollAgentSession().catch(()=>{});
+  if(brokerIndexVisible())loadBrokerIndex().catch(()=>{});
+});
 let fedFormLoaded=false;
 async function loadFederation(force){
 const d=await api('/api/federation/status'),bc=d.broker_config||{},cl=d.client||{};
@@ -1189,15 +1366,15 @@ $('fed-broker-token').value=d.broker_token||'';
 const bn=d.broker_networks||{networks:[],aggregate:{}};
 const agg=bn.aggregate||{};
 $('fed-broker-summary').textContent=(agg.online_networks||0)+' online / '+(agg.total_networks||0)+' networks · '+(agg.online_workers||0)+' workers · '+(agg.total_vram_gb||0)+' GB VRAM';
-$('fed-networks-list').innerHTML=(bn.networks||[]).length?'<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Network</th><th align="left">Status</th><th align="left">Workers</th><th align="left">Backends</th><th align="left">VRAM / RAM</th><th align="left">Leases</th></tr></thead><tbody>'+bn.networks.map(n=>'<tr><td><b>'+esc(n.name)+'</b><div class="small muted">'+esc(n.network_id)+'</div></td><td>'+esc(n.status)+'</td><td>'+esc(n.capabilities?.online_workers??0)+' / '+esc(n.capabilities?.worker_count??0)+'</td><td>'+esc((n.capabilities?.backends||[]).join(', ')||'–')+'</td><td>'+esc(n.capabilities?.total_vram_gb??0)+' / '+esc(n.capabilities?.total_ram_gb??0)+' GB</td><td>'+esc(n.active_leases??0)+' / '+esc(n.max_concurrent_leases??0)+'</td></tr>').join('')+'</tbody></table>':'No networks registered yet.';
+setHtmlIfChanged($('fed-networks-list'),(bn.networks||[]).length?'<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Network</th><th align="left">Status</th><th align="left">Workers</th><th align="left">Backends</th><th align="left">VRAM / RAM</th><th align="left">Leases</th></tr></thead><tbody>'+bn.networks.map(n=>'<tr><td><b>'+esc(n.name)+'</b><div class="small muted">'+esc(n.network_id)+'</div></td><td>'+esc(n.status)+'</td><td>'+esc(n.capabilities?.online_workers??0)+' / '+esc(n.capabilities?.worker_count??0)+'</td><td>'+esc((n.capabilities?.backends||[]).join(', ')||'–')+'</td><td>'+esc(n.capabilities?.total_vram_gb??0)+' / '+esc(n.capabilities?.total_ram_gb??0)+' GB</td><td>'+esc(n.active_leases??0)+' / '+esc(n.max_concurrent_leases??0)+'</td></tr>').join('')+'</tbody></table>':'No networks registered yet.');
 const br=(d.broker_runs&&d.broker_runs.runs)||[];
-$('fed-broker-runs-list').innerHTML=br.length?br.map(r=>'<div class="worker"><div><b>'+esc(r.run_id)+'</b> · <span class="pill">'+esc(r.status)+'</span><div class="small muted">arch '+esc(String(r.arch_hash||'').slice(0,12))+' · '+(r.leases||[]).length+' lease(s) · '+(r.artifacts||[]).length+' artifact(s)</div></div></div>').join(''):'No federated runs yet.';
+setHtmlIfChanged($('fed-broker-runs-list'),br.length?br.map(r=>'<div class="worker"><div><b>'+esc(r.run_id)+'</b> · <span class="pill">'+esc(r.status)+'</span><div class="small muted">arch '+esc(String(r.arch_hash||'').slice(0,12))+' · '+(r.leases||[]).length+' lease(s) · '+(r.artifacts||[]).length+' artifact(s)</div></div></div>').join(''):'No federated runs yet.');
 }
 const allLeases=[...(cl.pending_leases||[]),...(cl.active_leases||[])];
 $('fed-lease-count').textContent=allLeases.length+' lease'+(allLeases.length===1?'':'s');
-$('fed-leases-list').innerHTML=allLeases.length?allLeases.map(l=>'<div class="worker"><div><b>'+esc(l.lease_id)+'</b> · Run '+esc(l.run_id)+' · Slot '+esc(l.slot)+' · <span class="pill">'+esc(l.status)+'</span></div><div class="controls">'+(l.status==='pending'?'<button type="button" class="primary" data-lease-accept="'+esc(l.lease_id)+'">Accept</button><button type="button" class="subtle" data-lease-decline="'+esc(l.lease_id)+'">Decline</button>':'')+'</div></div>').join(''):'No pending or active leases.';
+setHtmlIfChanged($('fed-leases-list'),allLeases.length?allLeases.map(l=>'<div class="worker"><div><b>'+esc(l.lease_id)+'</b> · Run '+esc(l.run_id)+' · Slot '+esc(l.slot)+' · <span class="pill">'+esc(l.status)+'</span></div><div class="controls">'+(l.status==='pending'?'<button type="button" class="primary" data-lease-accept="'+esc(l.lease_id)+'">Accept</button><button type="button" class="subtle" data-lease-decline="'+esc(l.lease_id)+'">Decline</button>':'')+'</div></div>').join(''):'No pending or active leases.');
 const reqRuns=cl.requested_runs||[];
-$('fed-requested-runs').innerHTML=reqRuns.length?'<b>Requested runs:</b> '+reqRuns.map(r=>esc(r.run_id)+' ('+esc(r.status)+', '+(r.leases||[]).length+' leases)').join(' · '):'';
+setHtmlIfChanged($('fed-requested-runs'),reqRuns.length?'<b>Requested runs:</b> '+reqRuns.map(r=>esc(r.run_id)+' ('+esc(r.status)+', '+(r.leases||[]).length+' leases)').join(' · '):'');
 }
 $('fed-copy-broker-token').onclick=()=>{const v=$('fed-broker-token').value;if(v&&navigator.clipboard)navigator.clipboard.writeText(v).catch(()=>{})};
 $('fed-config-form').onsubmit=async e=>{e.preventDefault();try{
@@ -1230,7 +1407,7 @@ if(acc){await api('/api/federation/leases/'+encodeURIComponent(acc)+'/accept',{}
 if(dec){await api('/api/federation/leases/'+encodeURIComponent(dec)+'/decline',{reason:'Declined in panel'});await loadFederation(false)}
 }catch(err){alert(err.message)}};
 async function tick() {
-  if(ticking)return;
+  if(ticking||document.hidden)return;
   ticking=true;
   try {
     const s=await api('/api/state');
@@ -1269,6 +1446,12 @@ const PROVIDER_PRESETS={
   chatgpt_oauth:{name:'chatgpt',type:'chatgpt_oauth',auth_mode:'oauth',base_url:'https://api.openai.com/v1',model:'gpt-6.2-sol',api_key_env:'',client_id:''},
 };
 
+function scheduleAgentPoll(delayMs){
+  clearTimeout(agentPollTimer);
+  agentPollTimer=null;
+  if(!agentOpen||document.hidden||!agentSessionId)return;
+  agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),delayMs);
+}
 function setAgentDrawer(open){
   if(open&&logOpen)setLog(false);
   agentOpen=open;
@@ -1282,6 +1465,8 @@ function setAgentDrawer(open){
     }).catch(e=>{$('agent-turn-state').textContent=e.message});
     $('agent-input').focus();
   }else{
+    clearTimeout(agentPollTimer);
+    agentPollTimer=null;
     $('agent-toggle').focus();
   }
 }
@@ -1675,11 +1860,28 @@ $('agent-config-form').onsubmit=async e=>{
 
 $('agent-copy-mcp').onclick=()=>{navigator.clipboard?.writeText($('agent-mcp-snippet').textContent)};
 
+let lastAgentRenderSig='',lastAgentRenderedSid=null;
+const agentToolFullOutputs=new Map();
 function renderAgentSession(sess){
   const stream=$('agent-stream');
+  const hasEnabledProv=agentProviders.some(p=>p.enabled);
+  const sig=agentSessionSignature(sess,hasEnabledProv);
+  if(sig===lastAgentRenderSig)return;
+  const sid=sess&&sess.id||null;
+  const sessionSwitched=sid!==lastAgentRenderedSid;
+  lastAgentRenderSig=sig;
+  lastAgentRenderedSid=sid;
+
+  const openDetails=new Set();
+  if(!sessionSwitched){
+    stream.querySelectorAll('details.tool-card[open]').forEach(d=>{if(d.dataset.tcKey)openDetails.add(d.dataset.tcKey)});
+  }
+  const nearBottom=sessionSwitched||(stream.scrollHeight-stream.scrollTop-stream.clientHeight)<80;
+  agentToolFullOutputs.clear();
+
   const msgs=sess&&sess.messages?sess.messages:[];
   if(!msgs.length){
-    const noProv=!agentProviders.some(p=>p.enabled);
+    const noProv=!hasEnabledProv;
     stream.innerHTML='<div class="card" style="margin:0"><h3 style="margin-bottom:6px">TensorNets Training Agent</h3>'
       +'<p class="small muted">Inspect workers, logs, presets, federation, and orchestrate runs with live tool traces. Write actions ask for approval in <b>Ask</b> mode.</p>'
       +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="agent" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
@@ -1689,20 +1891,24 @@ function renderAgentSession(sess){
       +'<button type="button" class="agent-chip" data-quick-prompt="Inspect recent coordinator logs for any warnings or errors">Inspect recent logs</button>'
       +'</div></div>';
   }else{
-    stream.innerHTML=msgs.map(m=>{
-      const tcHtml=(m.tool_calls||[]).length?'<div class="tool-list">'+(m.tool_calls||[]).map(tc=>{
+    stream.innerHTML=msgs.map((m,mIdx)=>{
+      const tcHtml=(m.tool_calls||[]).length?'<div class="tool-list">'+(m.tool_calls||[]).map((tc,tcIdx)=>{
+        const tcKey=mIdx+':'+tcIdx;
         const dur=tc.duration_ms!=null?(' · '+tc.duration_ms+' ms'):'';
         const cmdLabel=tc.command||(tc.args&&tc.args.command)||tc.name;
         const modeText=(tc.mode||'read').toUpperCase();
         const argsStr=tc.name==='tns'&&tc.args&&tc.args.command?tc.args.command:JSON.stringify(tc.args||{},null,2);
-        const resStr=tc.error?('Error: '+tc.error):(tc.result!=null?JSON.stringify(tc.result,null,2):(tc.summary||''));
-        return '<details class="tool-card"><summary><span><code>'+esc(cmdLabel)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(modeText)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
-          +'<div class="tool-card-body"><b>Command:</b>\n'+esc(argsStr)+(resStr?'\n\n<b>Output:</b>\n'+esc(resStr):'')+'</div></details>';
+        const fmtOut=formatToolResultPreview(tc,TOOL_RESULT_PREVIEW_LIMIT);
+        if(fmtOut.truncated)agentToolFullOutputs.set(tcKey,fmtOut.full);
+        const expandBtn=fmtOut.truncated?('\n<button type="button" class="subtle tool-expand-btn" data-tc-expand="'+tcKey+'" style="margin-top:6px;padding:3px 8px;font-size:11px">Show full output ('+fmtOut.totalChars+' chars)</button>'):'';
+        const isOpen=openDetails.has(tcKey)?' open':'';
+        return '<details class="tool-card" data-tc-key="'+tcKey+'"'+isOpen+'><summary><span><code>'+esc(cmdLabel)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(modeText)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
+          +'<div class="tool-card-body"><b>Command:</b>\n'+esc(argsStr)+(fmtOut.preview?'\n\n<b>Output:</b>\n<span class="tool-output-text">'+esc(fmtOut.preview)+'</span>'+expandBtn:'')+'</div></details>';
       }).join('')+'</div>':'';
       const body=m.content?(m.role==='assistant'?'<div class="md-body">'+renderMarkdown(m.content)+'</div>':esc(m.content)):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
       return '<div class="agent-msg '+esc(m.role)+'">'+body+tcHtml+(m.model?'<div class="agent-meta">'+esc(m.model)+(m.latency_ms!=null?' · '+m.latency_ms+' ms':'')+'</div>':'')+'</div>';
     }).join('');
-    stream.scrollTop=stream.scrollHeight;
+    if(nearBottom)stream.scrollTop=stream.scrollHeight;
   }
 
   const pa=sess&&sess.pending_approval;
@@ -1745,12 +1951,11 @@ async function refreshAgentSessionList(){
 
 async function openAgentSession(sid){
   clearTimeout(agentPollTimer);
+  agentPollTimer=null;
   const res=await api('/api/agent/sessions/'+encodeURIComponent(sid));
   agentSessionId=res.session.id;
   renderAgentSession(res.session);
-  if(res.session.status==='running'){
-    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),450);
-  }
+  if(res.session.status==='running')scheduleAgentPoll(1000);
   await refreshAgentSessionList();
   return res.session;
 }
@@ -1770,13 +1975,14 @@ async function createAgentSession(){
 }
 
 async function pollAgentSession(){
-  if(!agentSessionId)return;
+  if(!agentSessionId||!agentOpen||document.hidden)return;
   const res=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId));
   renderAgentSession(res.session);
   if(res.session.status==='running'){
-    clearTimeout(agentPollTimer);
-    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),450);
+    scheduleAgentPoll(1000);
   }else{
+    clearTimeout(agentPollTimer);
+    agentPollTimer=null;
     refreshAgentSessionList().catch(()=>{});
   }
 }
@@ -1795,8 +2001,7 @@ async function sendAgentPrompt(text){
     });
     renderAgentSession(res.session);
     refreshAgentSessionList().catch(()=>{});
-    clearTimeout(agentPollTimer);
-    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+    scheduleAgentPoll(750);
   }catch(err){$('agent-turn-state').textContent='Error: '+err.message}
 }
 
@@ -1829,8 +2034,7 @@ $('agent-approve-btn').onclick=async()=>{
   try{
     const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/approve',{approve:true});
     renderAgentSession(r.session);
-    clearTimeout(agentPollTimer);
-    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+    scheduleAgentPoll(750);
   }catch(err){$('agent-turn-state').textContent=err.message}
 };
 $('agent-deny-btn').onclick=async()=>{
@@ -1838,11 +2042,22 @@ $('agent-deny-btn').onclick=async()=>{
   try{
     const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/approve',{approve:false});
     renderAgentSession(r.session);
-    clearTimeout(agentPollTimer);
-    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+    scheduleAgentPoll(750);
   }catch(err){$('agent-turn-state').textContent=err.message}
 };
 $('agent-stream').addEventListener('click',e=>{
+  const expandBtn=e.target.closest('[data-tc-expand]');
+  if(expandBtn){
+    const key=expandBtn.dataset.tcExpand;
+    const full=agentToolFullOutputs.get(key);
+    const body=expandBtn.closest('.tool-card-body');
+    const outEl=body&&body.querySelector('.tool-output-text');
+    if(full!=null&&outEl){
+      outEl.textContent=full;
+      expandBtn.remove();
+    }
+    return;
+  }
   const chip=e.target.closest('[data-quick-prompt]');
   if(chip)sendAgentPrompt(chip.dataset.quickPrompt);
 });
@@ -1886,28 +2101,28 @@ function renderRadar(d){
   }
 
   const pend=d.pending||[];
-  $('radar-pending-list').innerHTML=pend.length?pend.map(p=>{
+  setHtmlIfChanged($('radar-pending-list'),pend.length?pend.map(p=>{
     const caps=_fmtCaps(p.capabilities);
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('pending')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' ('+esc(_fmtRoles(p.roles))+')'+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-act="approve" data-peer-id="'+esc(p.instance_id)+'">Approve</button><button type="button" class="subtle" data-radar-act="reject" data-peer-id="'+esc(p.instance_id)+'">Reject</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
-  }).join(''):'No pending knocks.';
+  }).join(''):'No pending knocks.');
 
   const appr=d.approved||[];
-  $('radar-approved-list').innerHTML=appr.length?appr.map(p=>{
+  setHtmlIfChanged($('radar-approved-list'),appr.length?appr.map(p=>{
     const caps=_fmtCaps(p.capabilities);
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('approved')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' · Last seen '+esc(_fmtAgo(p.last_seen))+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="subtle" data-radar-act="revoke" data-peer-id="'+esc(p.instance_id)+'">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
-  }).join(''):'No approved peers yet.';
+  }).join(''):'No approved peers yet.');
 
   const ban=d.rejected_or_banned||[];
-  $('radar-banned-list').innerHTML=ban.length?ban.map(p=>{
+  setHtmlIfChanged($('radar-banned-list'),ban.length?ban.map(p=>{
     const unbanBtn=p.status==='banned'?'<button type="button" class="subtle" data-radar-act="unban" data-peer-id="'+esc(p.instance_id)+'">Unban</button>':'';
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill(p.status)+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions">'+unbanBtn+'</div></div>';
-  }).join(''):'None.';
+  }).join(''):'None.');
 
   const out=d.outbound||[];
-  $('radar-outbound-list').innerHTML=out.length?out.map(l=>{
+  setHtmlIfChanged($('radar-outbound-list'),out.length?out.map(l=>{
     const pollBtn=l.status==='pending'?'<button type="button" class="subtle" data-radar-poll="'+esc(l.key)+'">Poll</button>':'';
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(l.target_name||l.target_address)+'</b> <span class="small muted">'+esc(l.target_address)+'</span> '+_statusPill(l.status)+'</div><div class="small muted">Role: '+esc(l.resolved_role)+(l.last_error?' · '+esc(l.last_error):'')+'</div></div><div class="radar-actions">'+pollBtn+'</div></div>';
-  }).join(''):'No outbound peer connections yet.';
+  }).join(''):'No outbound peer connections yet.');
 
   const lr=d.lan_radar||{};
   if($('radar-lan-status')){
@@ -1917,10 +2132,10 @@ function renderRadar(d){
   if($('radar-loopback-warn'))$('radar-loopback-warn').hidden=!d.loopback_only;
 
   const disc=d.discovered||[];
-  $('radar-discovered-list').innerHTML=disc.length?disc.map(p=>{
+  setHtmlIfChanged($('radar-discovered-list'),disc.length?disc.map(p=>{
     const caps=_fmtCaps(p.capabilities);
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">'+esc(p.address)+'</span></div><div class="small muted">'+esc(_fmtRoles(p.roles))+(caps?' · '+esc(caps):'')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-quick-connect="'+esc(p.address)+'">Connect</button></div></div>';
-  }).join(''):'No LAN peers discovered yet.';
+  }).join(''):'No LAN peers discovered yet.');
 }
 
 async function loadRadar(force){
@@ -2633,6 +2848,7 @@ function evaluateTileScore(card, width, height) {
 
 function layoutTileGrid(grid) {
   if (!grid || grid._layingOut) return;
+  if (grid.offsetParent === null || grid.closest('.page[hidden]')) return;
   grid._layingOut = true;
   try {
   const gid = grid.dataset.gridId || tileGridId(grid, 0);
@@ -2709,28 +2925,32 @@ function layoutTileGrid(grid) {
   }
   if (currentRow.length > 0) rows.push(currentRow);
 
+  const sigParts = [String(Math.round(gridWidth))];
+  let layoutMutated = false;
   for (const row of rows) {
     const spans = normalizeRowSpans(row.map(s => s.desiredCols));
     for (let i = 0; i < row.length; i++) {
       const s = row[i];
-      s.card.style.gridColumn = 'span ' + spans[i];
-      s.card.style.gridRow = s.rowSpan > 1 ? ('span ' + s.rowSpan) : '';
-      if (s.heightPx !== null) {
-        s.card.style.height = s.heightPx + 'px';
-        s.card.style.minHeight = s.heightPx + 'px';
-      } else if (s.minHeightPx !== null) {
-        s.card.style.height = '';
-        s.card.style.minHeight = s.minHeightPx + 'px';
-      } else {
-        s.card.style.height = '';
-        s.card.style.minHeight = '';
-      }
-      s.card.dataset.actualCols = String(spans[i]);
+      const colVal = 'span ' + spans[i];
+      const rowVal = s.rowSpan > 1 ? ('span ' + s.rowSpan) : '';
+      const hVal = s.heightPx !== null ? (s.heightPx + 'px') : '';
+      const minHVal = s.heightPx !== null ? (s.heightPx + 'px') : (s.minHeightPx !== null ? (s.minHeightPx + 'px') : '');
+      sigParts.push(s.tid + ':' + colVal + ':' + rowVal + ':' + hVal + ':' + minHVal);
+      if (s.card.style.gridColumn !== colVal) { s.card.style.gridColumn = colVal; layoutMutated = true; }
+      if (s.card.style.gridRow !== rowVal) { s.card.style.gridRow = rowVal; layoutMutated = true; }
+      if (s.card.style.height !== hVal) { s.card.style.height = hVal; layoutMutated = true; }
+      if (s.card.style.minHeight !== minHVal) { s.card.style.minHeight = minHVal; layoutMutated = true; }
+      const actualStr = String(spans[i]);
+      if (s.card.dataset.actualCols !== actualStr) { s.card.dataset.actualCols = actualStr; layoutMutated = true; }
     }
   }
+  const layoutSig = sigParts.join('|');
+  if (!layoutMutated && grid._lastLayoutSig === layoutSig) return;
+  grid._lastLayoutSig = layoutSig;
 
   // Re-evaluate scores after layout settles
   requestAnimationFrame(() => {
+    if (grid.offsetParent === null) return;
     for (const s of specs) {
       const rect = s.card.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
@@ -2985,24 +3205,34 @@ function initTileGrids() {
     ensureGridToolbar(grid);
 
     if (typeof MutationObserver === 'function') {
+      const observeCardHidden = card => {
+        if (!card || card._hiddenObserved) return;
+        card._hiddenObserved = true;
+        cardMo.observe(card, { attributes: true, attributeFilter: ['hidden'] });
+      };
+      const cardMo = new MutationObserver(() => layoutTileGrid(grid));
+      cards.forEach(observeCardHidden);
       const mo = new MutationObserver(muts => {
         let changed = false;
         for (const m of muts) {
-          if (m.type === 'childList') {
+          if (m.type === 'childList' && m.target === grid) {
             m.addedNodes.forEach((n, idx) => {
               if (n.nodeType === 1 && n.classList.contains('collapsible-card')) {
                 enhanceTileCard(n, grid, idx + 100);
+                observeCardHidden(n);
                 changed = true;
               }
             });
-            if (m.removedNodes.length) changed = true;
-          } else if (m.type === 'attributes' && m.target && m.target.parentElement === grid && m.target.classList.contains('collapsible-card')) {
+            m.removedNodes.forEach(n => {
+              if (n.nodeType === 1 && n.classList.contains('collapsible-card')) changed = true;
+            });
+          } else if (m.type === 'attributes' && m.target === grid) {
             changed = true;
           }
         }
         if (changed) layoutTileGrid(grid);
       });
-      mo.observe(grid, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+      mo.observe(grid, { childList: true, subtree: false, attributes: true, attributeFilter: ['hidden'] });
     }
 
     layoutTileGrid(grid);
