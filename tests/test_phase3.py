@@ -434,9 +434,44 @@ class NodeAndSetupTest(unittest.TestCase):
             fake = Path(tmp) / "nvidia-smi"
             fake.write_text("#!/bin/sh\necho 'GPU 0: Fake NVIDIA (UUID: GPU-0)'\n")
             fake.chmod(0o755)
-            env = {**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"]}
+            # Pin the free-disk probe so hosts with < 8 GB free still exercise CUDA detection.
+            env = {
+                **os.environ,
+                "PATH": tmp + os.pathsep + os.environ["PATH"],
+                "TENSORNETS_ASSUME_FREE_DISK_GB": "50",
+            }
             r = subprocess.run(["bash", "setup.sh", "--detect-torch-backend"], cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(r.stdout.strip(), "cuda")
+
+    def test_disk_free_override_is_optional_and_defaults_to_real_usage(self):
+        import hardware
+
+        real = shutil.disk_usage(ROOT)
+        env = {k: v for k, v in os.environ.items() if k != "TENSORNETS_ASSUME_FREE_DISK_GB"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            disk = hardware.probe_disk(ROOT)
+        self.assertAlmostEqual(disk["free_gib"], round(real.free / (1024 ** 3), 2), places=1)
+        self.assertAlmostEqual(disk["total_gib"], round(real.total / (1024 ** 3), 2), places=1)
+
+        with mock.patch.dict(os.environ, {"TENSORNETS_ASSUME_FREE_DISK_GB": "50"}):
+            self.assertEqual(hardware.probe_disk(ROOT)["free_gib"], 50.0)
+        # Invalid or negative overrides are ignored and the real disk usage is used.
+        for bad in ("", "lots", "-3", "nan", "inf"):
+            with mock.patch.dict(os.environ, {"TENSORNETS_ASSUME_FREE_DISK_GB": bad}):
+                self.assertAlmostEqual(hardware.probe_disk(ROOT)["free_gib"], round(real.free / (1024 ** 3), 2), places=1)
+
+    def test_setup_nvidia_detection_falls_back_to_cpu_when_disk_is_low(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "nvidia-smi"
+            fake.write_text("#!/bin/sh\necho 'GPU 0: Fake NVIDIA (UUID: GPU-0)'\n")
+            fake.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": tmp + os.pathsep + os.environ["PATH"],
+                "TENSORNETS_ASSUME_FREE_DISK_GB": "2",
+            }
+            r = subprocess.run(["bash", "setup.sh", "--detect-torch-backend"], cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "cpu")
 
     def test_ui_has_hardware_controls(self):
         html = (ROOT / "ui.html").read_text(encoding="utf-8")

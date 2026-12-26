@@ -207,6 +207,23 @@ def probe_ram() -> dict[str, Any]:
     }
 
 
+DISK_FREE_OVERRIDE_ENV = "TENSORNETS_ASSUME_FREE_DISK_GB"
+
+
+def _disk_free_override() -> float | None:
+    """Optional free-disk override (GiB) for tests and dry runs; None means use the real disk."""
+    raw = os.environ.get(DISK_FREE_OVERRIDE_ENV)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if value < 0 or value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
 def probe_disk(prefix: str | Path | None = None) -> dict[str, Any]:
     target = Path(prefix).expanduser() if prefix else Path.cwd()
     probe_path = target
@@ -219,6 +236,9 @@ def probe_disk(prefix: str | Path | None = None) -> dict[str, Any]:
     except OSError:
         total_gib = 0.0
         free_gib = 0.0
+    override = _disk_free_override()
+    if override is not None:
+        free_gib = round(override, 2)
     return {
         "path": str(target),
         "checked_path": str(probe_path),

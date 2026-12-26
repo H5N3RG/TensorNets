@@ -11,6 +11,16 @@ def systemd_quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('$', '$$').replace('%', '%%') + '"'
 
 
+def systemd_path(value):
+    """Format a path for directives such as WorkingDirectory= that treat quotes as literal characters."""
+    text = str(value)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError('systemd paths must not contain newlines or control characters.')
+    if not text.startswith('/'):
+        raise ValueError(f'systemd WorkingDirectory must be an absolute path: {text}')
+    return text.replace('%', '%%')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--host', help='Bind address (IPv4); 0.0.0.0 binds all interfaces')
@@ -73,7 +83,7 @@ Description=TensorNets Coordinator and Control Panel
 
 [Service]
 Type=simple
-WorkingDirectory={systemd_quote(str(config.ROOT))}
+WorkingDirectory={systemd_path(config.ROOT)}
 ExecStart={systemd_quote(str(Path(a.python).absolute()))} -u {systemd_quote(str(config.ROOT / 'server.py'))}
 Restart=on-failure
 RestartSec=5

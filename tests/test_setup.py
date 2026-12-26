@@ -60,6 +60,34 @@ class SetupTest(unittest.TestCase):
         stub=bin_dir/'systemctl'; stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$TN_SYSTEMCTL_TEST_LOG"\nexit 0\n');stub.chmod(0o755)
         subprocess.check_output(['bash','setup.sh','--no-install','--systemd'],cwd=self.root,env={**self.env,'PATH':str(bin_dir)+os.pathsep+self.env['PATH'],'TN_SYSTEMCTL_TEST_LOG':str(log)},stderr=subprocess.STDOUT)
         self.assertEqual(log.read_text().splitlines(),['--user daemon-reload','--user enable --now tensornets.service','--user is-active tensornets.service'])
+    def test_systemd_unit_working_directory_is_unquoted(self):
+        # systemd treats quotes in WorkingDirectory= as literal path characters ("not absolute").
+        unit_root = Path(self.tmp.name) / 'unit 100% dir'
+        unit_root.mkdir(exist_ok=True)
+        for f in ROOT.iterdir():
+            if f.is_file():
+                shutil.copy2(f, unit_root / f.name)
+        xdg = Path(self.tmp.name) / 'xdg-unit'
+        env = {**self.env, 'XDG_CONFIG_HOME': str(xdg)}
+        subprocess.check_output([PY, 'setup_config.py', '--python', PY, '--systemd'], cwd=unit_root, env=env, stderr=subprocess.STDOUT)
+        lines = (xdg / 'systemd/user/tensornets.service').read_text().splitlines()
+        workdir = next(line for line in lines if line.startswith('WorkingDirectory='))
+        execstart = next(line for line in lines if line.startswith('ExecStart='))
+        value = workdir.split('=', 1)[1]
+        self.assertTrue(value.startswith('/'), workdir)
+        self.assertFalse(value.startswith('"') or value.endswith('"'), workdir)
+        self.assertNotIn('"', value)
+        self.assertIn('unit 100%% dir', value)
+        self.assertNotIn('100% dir', value)
+        self.assertTrue(execstart.split('=', 1)[1].startswith('"'), execstart)
+        self.assertIn(' -u "', execstart)
+        self.assertTrue(execstart.rstrip().endswith('"'), execstart)
+        if shutil.which('systemd-analyze'):
+            check = subprocess.run(['systemd-analyze', 'verify', str(xdg / 'systemd/user/tensornets.service')], capture_output=True, text=True)
+            if not (check.returncode and ('Read-only file system' in check.stderr or 'Permission denied' in check.stderr)):
+                self.assertEqual(check.returncode, 0, check.stderr)
+                self.assertNotIn('not absolute', check.stderr)
+
     def test_systemd_verify(self):
         if not shutil.which('systemd-analyze'): self.skipTest('systemd-analyze is unavailable')
         subprocess.check_output([PY,'setup_config.py','--python',PY,'--systemd'],cwd=self.root,env=self.env,stderr=subprocess.STDOUT)
