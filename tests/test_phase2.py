@@ -332,18 +332,18 @@ class UiSanityTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.html = (ROOT / "ui.html").read_text(encoding="utf-8")
+        cls.js = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+        cls.css = (ROOT / "assets" / "app.css").read_text(encoding="utf-8")
+        cls.combined = cls.html + "\n" + cls.js
 
     def test_inline_js_syntax(self):
-        scripts = re.findall(r"<script>(.*?)</script>", self.html, re.S)
-        self.assertEqual(len(scripts), 1)
+        self.assertIn('<script src="/assets/app.js"></script>', self.html)
+        self.assertIn('<link rel="stylesheet" href="/assets/app.css">', self.html)
         node = shutil.which("node")
         if not node:
             self.skipTest("node not available")
-        with tempfile.TemporaryDirectory() as tmp:
-            js = Path(tmp) / "ui.js"
-            js.write_text(scripts[0], encoding="utf-8")
-            r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run([node, "--check", str(ROOT / "assets" / "app.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_phase2_ui_elements_and_no_three_expert_hardcoding(self):
         for needle in (
@@ -353,10 +353,10 @@ class UiSanityTest(unittest.TestCase):
             "/api/schema", "/api/presets", "/api/presets/apply", "/api/samples", "/api/corpus/sample",
             "Broker servers", "Load starter corpus",
         ):
-            self.assertIn(needle, self.html, needle)
+            self.assertIn(needle, self.combined, needle)
         for legacy in ("['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):
-            self.assertNotIn(legacy, self.html, legacy)
-        markup = re.sub(r"<script>.*?</script>", "", self.html, flags=re.S)
+            self.assertNotIn(legacy, self.combined, legacy)
+        markup = re.sub(r"<script[^>]*>.*?</script>", "", self.html, flags=re.S)
         ids = re.findall(r'\sid="([^"]+)"', markup)
         dupes = sorted({i for i in ids if ids.count(i) > 1})
         self.assertEqual(dupes, [])
@@ -366,6 +366,14 @@ class UiSanityTest(unittest.TestCase):
         r = client.get("/")
         self.assertEqual(r.status_code, 200)
         self.assertIn(b'id="page-training"', r.data)
+        r_css = client.get("/assets/app.css")
+        self.assertEqual(r_css.status_code, 200)
+        self.assertIn("text/css", r_css.content_type)
+        r_js = client.get("/assets/app.js")
+        self.assertEqual(r_js.status_code, 200)
+        self.assertIn("javascript", r_js.content_type)
+        self.assertEqual(client.get("/assets/other.txt").status_code, 404)
+        self.assertEqual(client.get("/assets/tensornets.svg").status_code, 404)
 
 
 if __name__ == "__main__":

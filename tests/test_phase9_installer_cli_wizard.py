@@ -374,6 +374,8 @@ class WizardApiAndUiParityTest(unittest.TestCase):
 
     def test_ui_wizard_parity_and_js_syntax(self):
         html = (ROOT / "ui.html").read_text(encoding="utf-8")
+        js = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+        combined = html + "\n" + js
         for needle in (
             'id="wizard-modal"',
             'id="wiz-step-1"',
@@ -389,24 +391,16 @@ class WizardApiAndUiParityTest(unittest.TestCase):
             "/api/wizard",
             "/api/wizard/complete",
         ):
-            self.assertIn(needle, html)
+            self.assertIn(needle, combined)
         # Ensure Network & Federation remain unified in the sidebar
         self.assertIn('data-page="network"', html)
         self.assertNotIn('data-page="federation"', html)
 
         # Verify JS syntax with node --check
-        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
-        self.assertGreaterEqual(len(scripts), 1)
+        self.assertIn('<script src="/assets/app.js"></script>', html)
         if shutil.which("node"):
-            for i, s in enumerate(scripts):
-                with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
-                    f.write(s)
-                    path = f.name
-                try:
-                    r = subprocess.run(["node", "--check", path], capture_output=True, text=True, timeout=20)
-                    self.assertEqual(r.returncode, 0, f"ui.html script[{i}] syntax error: {r.stderr}")
-                finally:
-                    os.unlink(path)
+            r = subprocess.run(["node", "--check", str(ROOT / "assets" / "app.js")], capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, f"assets/app.js syntax error: {r.stderr}")
 
 
 

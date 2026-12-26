@@ -1,0 +1,1502 @@
+let token=localStorage.tn||prompt('Token printed in the server terminal')||'';localStorage.tn=token;
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let configLoaded=false,rolesLoaded=false,remoteLoaded=false,currentRemoteServer=null,lastState=null,ticking=false,inferRunning=false,modelKey="";
+const drafts=new Map();
+const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
+const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
+let currentNetTab='radar',radarFwLoaded=false;
+function setNetTab(tab) {
+  if(!['radar','federation','bind'].includes(tab))tab='radar';
+  currentNetTab=tab;
+  ['radar','federation','bind'].forEach(t=>{const btn=$('net-tab-btn-'+t),pnl=$('net-panel-'+t);if(btn)btn.setAttribute('aria-selected',String(t===tab));if(pnl)pnl.hidden=(t!==tab)});
+  if(tab==='radar')loadRadar(true).catch(()=>{});
+  if(tab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);
+  if(tab==='bind')loadConfig().catch(e=>$('network-info').textContent=e.message)
+}
+function page(p) {
+  if(p==='federation') {
+    page('network');
+    setNetTab('federation');
+    return
+  }
+  if(!titles[p])return;
+  document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);
+  document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
+  $('page-title').textContent=titles[p];
+  if(p==='overview'&&lastState)draw(lastState.curves);
+  if(p==='network') {
+    loadRadar(true).catch(()=>{});
+    loadConfig().catch(e=>$('network-info').textContent=e.message);
+    if(currentNetTab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message)
+  }
+if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
+if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
+document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
+async function api(path,body,method) {
+  const m=method||(body===undefined?'GET':'POST');
+  const r=await fetch(path,{method:m,headers:{'X-Token':token},body:body===undefined?undefined:JSON.stringify(body)});
+  const j=await r.json();
+  if(!r.ok) {
+    if(r.status===403)delete localStorage.tn;
+    throw Error(j.error||'HTTP '+r.status)
+  }
+  return j
+}
+$('login').onclick=()=>{const t=prompt('Token printed during setup',token);if(t!==null){token=t;localStorage.tn=t;configLoaded=false;rolesLoaded=false;remoteLoaded=false;tick()}};
+function updateRoleFields() {
+  const active=$('role-worker').checked;
+  $('role-target').disabled=!active;
+  $('role-device').disabled=!active;
+  if(!$('role-coordinator').checked&&active&&$('role-target').value==='local')$('role-target').value='remote'
+}
+$('role-coordinator').onchange=updateRoleFields;$('role-worker').onchange=updateRoleFields;
+function ensureOption(sel,value){if(value&&![...sel.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;sel.appendChild(o)}}
+function hardwareLine(c) {
+  if(!c)return'';
+  const mem=[c.vram_gb!=null?`VRAM ${c.vram_gb} GB`:null,c.ram_gb!=null?`RAM ${c.ram_gb} GB`:null].filter(Boolean).join(' · ');
+  return `This coordinator: ${String(c.backend||'?').toUpperCase()} · ${c.device_name||c.device||'?'}${mem?' · '+mem:''} · precision ${(c.precision_supported||[]).join('/')||'fp32'} · torch ${c.torch_version||'?'}`
+}
+async function loadRoles() {
+  const c=await api('/api/roles'),r=c.roles,w=c.worker_runtime,hw=c.hardware||{
+};
+if(c.instance) {
+  if($('instance-id-pill'))$('instance-id-pill').textContent=c.instance.id||'instance';
+  if(!rolesLoaded&&$('instance-name'))$('instance-name').value=c.instance.name||'';
+}
+if(!rolesLoaded) {
+  $('role-coordinator').checked=r.coordinator;
+  $('role-worker').checked=r.worker;
+  $('role-broker').checked=!!r.broker;
+  $('role-target').value=r.target;
+  ensureOption($('role-device'),r.device);
+  $('role-device').value=r.device;
+  if(hw.precision) {
+    $('role-precision').value=hw.precision
+  }
+  if(hw.merge_device) {
+    ensureOption($('role-merge-device'),hw.merge_device);
+    $('role-merge-device').value=hw.merge_device
+  }
+  updateRoleFields();
+  rolesLoaded=true
+}
+$('coordinator-hardware').textContent=hardwareLine(c.capabilities)
+$('role-summary').textContent=[r.coordinator?'Coordinator':null,r.worker?'Worker':null,r.broker?'Broker':null].filter(Boolean).join(' + ')||'Panel only';
+$('runtime-state').textContent='Worker process: '+({running:'running',draining:'finishing current job before switching',waiting_pair:'waiting for connection',disabled:'disabled',starting:'starting',error:'Startup error'}[w.phase]||w.phase)+(w.target?' · '+w.target:'');
+$('remote-coordinator-card').hidden=!r.worker||r.target!=='remote';
+if(!remoteLoaded) {
+  $('remote-address').value=c.remote_address||'';
+  remoteLoaded=true
+}
+currentRemoteServer=c.remote_server;
+$('remote-status').textContent=c.remote_server?'Saved connection: '+c.remote_server:c.remote_address?'Registration not yet confirmed':'No coordinator selected';
+$('own-address').textContent='This instance: '+location.host;
+}
+$('roles-form').onsubmit=async e=> {
+  e.preventDefault();
+  try {
+    await api('/api/roles',{instance_name:$('instance-name')?$('instance-name').value.trim():'',coordinator:$('role-coordinator').checked,worker:$('role-worker').checked,broker:$('role-broker').checked,target:$('role-target').value,device:$('role-device').value,precision:$('role-precision').value,merge_device:$('role-merge-device').value});
+    $('role-message').textContent='Applied';
+    rolesLoaded=false;
+    await loadRoles();
+    tick()
+  }
+  catch(e) {
+    $('role-message').textContent=e.message
+  }
+};
+$('remote-form').onsubmit=async e=> {
+  e.preventDefault();
+  const token=$('remote-token').value,address=$('remote-address').value.trim();
+  if(!token&&currentRemoteServer!=='http://'+address) {
+    $('remote-message').textContent='Enter the coordinator cluster token to join for the first time.';
+    return
+  }
+  $('remote-message').textContent='Connecting …';
+  try {
+    await api('/api/remote',{address,token});
+    $('remote-token').value='';
+    remoteLoaded=false;
+    await loadRoles();
+    $('remote-message').textContent='Registration confirmed.'
+  }
+  catch(e) {
+    $('remote-message').textContent=e.message;
+    $('remote-token').value=''
+  }
+};
+function masterOptions(selected) {
+  const values=$('masters').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  $('master-index').innerHTML='<option value="">No broker server</option>'+values.map((v,i)=>`<option value="${i}">${i}: ${esc(v)}</option>`).join('');
+  $('master-index').value=selected!==null&&selected!==undefined&&Number(selected)<values.length?String(selected):''
+}
+$('masters').addEventListener('input',()=>masterOptions($('master-index').value===''?null:Number($('master-index').value)));
+async function loadConfig() {
+  const c=await api('/api/config'),n=c.network;
+  if(!configLoaded) {
+    $('bind-host').value=n.bind_host;
+    $('port').value=n.port;
+    $('advertise-host').value=n.advertise_host;
+    $('wan-ip').value=n.wan_ip;
+    $('masters').value=n.masterservers.join('\n');
+    masterOptions(n.masterserver_index);
+    configLoaded=true
+  }
+$('network-info').textContent=`LAN: ${c.local_ip} · Tailscale: ${c.tailnet_ip||'not detected'} · Active bind: ${c.active.bind_host}:${c.active.port}${c.restart_required?' · Restart required':''}`;
+$('server-pill').textContent=c.active.bind_host+':'+c.active.port;
+$('join').textContent=`TN_TOKEN=<Token> python node.py http://${n.advertise_host}:${n.port}`}
+$('network-form').onsubmit=async e=> {
+  e.preventDefault();
+  try {
+    const i=$('master-index').value;
+    await api('/api/config',{bind_host:$('bind-host').value.trim(),port:Number($('port').value),advertise_host:$('advertise-host').value.trim(),wan_ip:$('wan-ip').value.trim(),masterservers:$('masters').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),masterserver_index:i===''?null:Number(i)});
+    $('config-status').textContent='Saved';
+    configLoaded=false;
+    await loadConfig()
+  }
+  catch(e) {
+    $('config-status').textContent=e.message
+  }
+};
+$('upload-corpus').onclick=async()=> {
+  const f=$('corpus-file').files[0];
+  if(!f)return alert('Select a file');
+  if(lastState?.corpus_ready&&!confirm('Replace existing corpus?'))return;
+  try {
+    const r=await fetch('/api/corpus-upload'+(lastState?.corpus_ready?'?replace=yes':''),{method:'POST',headers:{'X-Token':token},body:f});
+    const j=await r.json();
+    if(!r.ok)throw Error(j.error);
+    $('corpus-file').value='';
+    tick()
+  }
+  catch(e) {
+    alert(e.message)
+  }
+};
+function stepsOverride() {
+  const a=$('steps-override'),b=$('steps-override-workers');
+  const el=(b&&b.value.trim())?b:a;
+  const raw=el?el.value.trim():'';
+  if(!raw)return null;
+  const v=Number(raw);
+  if(!Number.isInteger(v)||v<1||v>1000000)throw Error('Steps override must be an integer between 1 and 1,000,000');
+  return v
+}
+async function start(type,node) {
+  try {
+    const body={type,node
+  };
+  const steps=stepsOverride();
+  if(steps!==null)body.steps=steps;
+  await api('/api/start',body);
+  tick()
+}
+catch(e) {
+  alert(e.message)
+}
+} $('merge').onclick=()=>start('merge');
+$('nodes').onchange=e=> {
+  const row=e.target.closest('.worker');
+  if(!row)return;
+  drafts.set(row.dataset.name,{slot:row.querySelector('select').value===''?null:Number(row.querySelector('select').value),enabled:row.querySelector('input').checked})
+};
+$('nodes').onclick=async e=> {
+  const d=e.target.dataset;
+  if(d.t)start(d.t,d.n);
+  if(d.save!==undefined) {
+    const row=e.target.closest('.worker'),name=row.dataset.name,p=drafts.get(name)||{slot:row.querySelector('select').value===''?null:Number(row.querySelector('select').value),enabled:row.querySelector('input').checked
+  };
+  try {
+    await api('/api/worker',{name,...p});
+    drafts.delete(name);
+    tick()
+  }
+  catch(e) {
+    alert(e.message)
+  }
+}
+};
+function modelControls(s) {
+  const models=s.inference_models||[],key=JSON.stringify(models);
+  if(key!==modelKey) {
+    let previous=$('infer-model').value;
+    $('infer-model').innerHTML=models.map(m=>`<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')||'<option value="">No model trained yet</option>';
+    if(models.some(m=>m.id===previous))$('infer-model').value=previous;
+    modelKey=key
+  }
+  const allowed=!!s.roles?.coordinator&&!s.merge_running;
+  const has=id=>models.some(m=>m.id===id);
+  $('infer-button').disabled=inferRunning||!models.length||!allowed;
+  $('compare-button').disabled=inferRunning||!allowed||!has('trunk')||!has('merged');
+  $('download-model').disabled=!allowed||!has('merged')
+}
+function inferValues(){return {prompt:$('infer-prompt').value,temperature:Number($('infer-temp').value),max_bytes:Number($('infer-length').value),top_k:Number($('infer-topk').value),seed:Number($('infer-seed').value)}}
+async function runInference(models) {
+  if(inferRunning)return;
+  if(!$('infer-form').reportValidity())return;
+  inferRunning=true;
+  if(lastState)modelControls(lastState);
+  $('infer-status').textContent='PyTorch is generating …';
+  $('infer-output').hidden=false;
+  $('infer-results').replaceChildren();
+  try {
+    const base=inferValues();
+    for(const id of models) {
+      const r=await api('/api/infer',{...base,model:id});
+      const card=document.createElement('section'),title=document.createElement('h3'),info=document.createElement('p'),output=document.createElement('pre');
+      title.textContent=(lastState?.inference_models||[]).find(m=>m.id===id)?.label||id;
+      info.className='small muted';
+      info.textContent=`${r.generated_bytes} bytes · ${r.seconds} s · Seed ${r.seed}${r.expert_slots.length?' · Experts '+r.expert_slots.join(', '):''}${r.prompt_truncated?' · Prompt limited to the last '+r.context_bytes+' bytes':''}`;
+      output.className='join';
+      output.textContent=r.continuation;
+      card.append(title,info,output);
+      $('infer-results').append(card)
+    }
+    $('infer-status').textContent='Done.'
+  }
+  catch(e) {
+    $('infer-status').textContent=e.message
+  }
+  finally {
+    inferRunning=false;
+    if(lastState)modelControls(lastState)
+  }
+}
+$('infer-form').onsubmit=e=>{e.preventDefault();runInference([$('infer-model').value])};$('compare-button').onclick=()=>runInference(['trunk','merged']);
+$('download-model').onclick=async()=> {
+  try {
+    const r=await fetch('/api/model',{headers:{'X-Token':token}});
+    if(!r.ok)throw Error((await r.json()).error);
+    const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');
+    a.href=url;
+    a.download='tensornets-merged.safetensors';
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
+  catch(e) {
+    $('infer-status').textContent=e.message
+  }
+};
+let logOpen=false,logPaused=false,logBusy=false,logEpoch='',logCursor=0,logEntries=[],logDropped=0;
+function logVisible(e){return $('log-filter').value==='all'||e.level===$('log-filter').value}
+function redrawLog() {
+  const body=$('log-body'),scroll=$('log-scroll').checked,previous=body.scrollTop;
+  body.replaceChildren();
+  if(logDropped) {
+    const w=document.createElement('p');
+    w.textContent=`… ${logDropped} older events no longer in the buffer …`;
+    w.className='log-line WARN';
+    body.append(w)
+  }
+  for(const e of logEntries.filter(logVisible)) {
+    const row=document.createElement('div');
+    row.className='log-line '+e.level;
+    for(const [cls,t] of [['clock',new Date(e.time).toLocaleTimeString('en-GB',{hour12:false})+' '],['level',e.level.padEnd(5,' ')+' '],['source','['+workerLabel(e.source)+'] '],['message',e.message]]) {
+      const span=document.createElement('span');
+      span.className=cls;
+      span.textContent=t;
+      row.append(span)
+    }
+    body.append(row)
+  }
+  if(!body.childNodes.length)body.textContent='No events yet.';
+  body.scrollTop=scroll?body.scrollHeight:previous
+}
+async function readLog() {
+  if(!logOpen||logPaused||logBusy)return;
+  logBusy=true;
+  try {
+    const data=await api('/api/logs?after='+logCursor+'&epoch='+encodeURIComponent(logEpoch));
+    if(logEpoch!==data.epoch) {
+      logEntries=[];
+      logDropped=0;
+      logCursor=0
+    }
+    logEpoch=data.epoch;
+    logDropped+=data.dropped||0;
+    logEntries.push(...data.events);
+    if(logEntries.length>1000)logEntries.splice(0,logEntries.length-1000);
+    logCursor=data.cursor;
+    if(data.events.length||data.dropped||data.reset)redrawLog();
+    $('log-state').textContent='Live · '+logEntries.length+' events · '+new Date().toLocaleTimeString('en-GB')
+  }
+  catch(e) {
+    $('log-state').textContent='Connection: '+e.message
+  }
+  finally {
+    logBusy=false
+  }
+}
+function setLog(open) {
+  if(open&&typeof setAgentDrawer==='function'&&agentOpen)setAgentDrawer(false);
+  logOpen=open;
+  document.body.classList.toggle('console-open',open);
+  $('log-toggle').setAttribute('aria-expanded',String(open));
+  $('log-drawer').setAttribute('aria-hidden',String(!open));
+  if(open) {
+    $('log-close').focus();
+    readLog()
+  }
+  else {
+    $('log-toggle').focus();
+    $('log-state').textContent='Console closed'
+  }
+}
+$('log-toggle').onclick=()=>setLog(!logOpen);
+$('log-close').onclick=()=>setLog(false);
+$('log-overlay').onclick=()=>setLog(false);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&logOpen)setLog(false)});
+$('log-filter').onchange=redrawLog;
+$('log-pause').onclick=()=> {
+  logPaused=!logPaused;
+  $('log-pause').textContent=logPaused?'Resume':'Pause';
+  $('log-state').textContent=logPaused?'Display paused – training continues':'Live';
+  if(!logPaused)readLog()
+};
+$('log-clear').onclick=()=> {
+  logEntries=[];
+  logDropped=0;
+  redrawLog()
+};
+$('log-save').onclick=()=> {
+  const text=logEntries.filter(logVisible).map(e=>`${e.time} ${e.level} [${workerLabel(e.source)}] ${e.message}`).join('\n');
+  const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');
+  a.href=url;
+  a.download='tensornets-log.txt';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+};
+setInterval(readLog,1500);
+function draw(cur) {
+  const x=$('c').getContext('2d'),names=Object.keys(cur),all=names.flatMap(n=>cur[n]);
+  x.clearRect(0,0,800,240);
+  if(!all.length) {
+    $('leg').textContent='No measurements yet. Train the trunk first.';
+    return
+  }
+  const X=Math.max(1,...all.map(p=>p[0])),lo=Math.min(...all.map(p=>p[1])),hi=Math.max(...all.map(p=>p[1]))+.01;
+  const cols=['#19a36a','#d29a35','#3b7dd8','#b4519a','#d45a4a','#7a8a84'];
+  names.forEach((n,i)=>{x.strokeStyle=cols[i%6];x.lineWidth=2.5;x.beginPath();cur[n].forEach((p,k)=>x[k?'lineTo':'moveTo'](10+780*p[0]/X,225-210*(p[1]-lo)/(hi-lo)));x.stroke()});
+  $('leg').innerHTML=names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join('')
+}
+function render(s) {
+  modelControls(s);
+  const list=Object.entries(s.nodes);
+  $('status').textContent=s.result.status;
+  $('connection-dot').classList.add('online');
+  $('connection-status').textContent='Coordinator reachable';
+  $('metric-online').textContent=list.filter(([,v])=>v.online).length;
+  $('metric-total').textContent=list.length+' registered';
+  $('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;
+  $('metric-jobs').textContent=Object.keys(s.queued).length+list.filter(([,v])=>v.busy).length+(s.merge_running?1:0);
+  $('metric-corpus').textContent=s.corpus_ready?'Ready':'Missing';
+  $('corpus-info').textContent=s.corpus_ready?'UTF-8 corpus ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB.';
+  $('worker-count').textContent=list.length+' workers';
+  $('merge').disabled=!s.roles?.coordinator||!s.corpus_ready||!s.files.includes('trunk')||s.merge_running||Object.keys(s.queued).length>0||list.some(([,v])=>v.busy);
+  renderArchitecture(s);
+  trainingFromState(s);
+  draw(s.curves);
+$('quick-workers').innerHTML=list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.';
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')$('nodes').innerHTML=list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>';
+const r=s.result;
+$('res').innerHTML=(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.';
+}
+function workerHardware(v){const c=v&&v.capabilities;if(!c)return `<span class="small muted">Hardware: ${esc(v&&v.device||'not reported')}</span>`;
+const mem=[c.vram_gb!=null?`VRAM ${esc(c.vram_gb)} GB`:null,c.ram_gb!=null?`RAM ${esc(c.ram_gb)} GB`:null].filter(Boolean).join(' · ');
+return `<span class="pill hw-backend" title="Backend">${esc(String(c.backend||'?').toUpperCase())}</span> <span class="small">${esc(c.device_name||c.device||'')}</span>${mem?` <span class="small muted">· ${mem}</span>`:''}${(c.precision_supported||[]).length?` <span class="small muted">· ${esc(c.precision_supported.join('/'))}</span>`:''}`}
+// ---- Phase 2: schema-driven training configuration, presets, dynamic experts, starter corpus ----
+let schema=null,presetsList=[],trainingSaved=null,trainingDraft=null,trainingDirty=false,trainingLoading=false,samplesInfo=null;
+const clone=o=>JSON.parse(JSON.stringify(o));
+function slotOptions(s,selected) {
+  const ex=(s.training&&s.training.experts)||(trainingSaved&&trainingSaved.training.experts)||[];
+  return ex.map((e,i)=>`<option value="${i}" ${selected===i?'selected':''}>${i} · ${esc(e.name)} · width ${esc(e.width)}</option>`).join('')
+}
+function renderArchitecture(s){const ex=(s.training&&s.training.experts)||[];const n=ex.length;const g=$('arch-experts');
+const parts=['trunk',...ex.map((_,i)=>'expert'+i)];
+$('trunk').classList.toggle('done',s.files.includes('trunk'));
+$('model-count').textContent=parts.filter(f=>s.files.includes(f)).length+'/'+(n+1)+' weights';
+$('arch-diagram').setAttribute('aria-label','Trunk and '+n+' expert'+(n===1?'':'s'));
+const maxW=Math.max(1,...ex.map(e=>e.width));const key=JSON.stringify(ex);
+if(g.dataset.key!==key){g.dataset.key=key;const fs=n>8?8:11;
+g.innerHTML=ex.map((e,i)=>{const x=n===1?200:36+328*i/(n-1);const y=n>1&&i%2===1?44:30;const sw=(3+17*e.width/maxW).toFixed(1);
+const cx=(200+x)/2;const d=Math.abs(x-200)<1?`M200 112V${y+8}`:`M200 112Q${cx.toFixed(1)} 66 ${x.toFixed(1)} ${y+8}`;
+const label=n>6?`${i}`:`${i} · ${esc(e.name)}`;
+return `<path id="expert${i}" class="br" stroke-width="${sw}" d="${d}"><title>Slot ${i} · ${esc(e.name)} · width ${esc(e.width)}</title></path><text x="${x.toFixed(1)}" y="${y-8}" fill="currentColor" font-size="${fs}" text-anchor="middle">${label}</text>`+(n>6?'':`<text x="${x.toFixed(1)}" y="${y+2}" fill="currentColor" font-size="9" text-anchor="middle" opacity=".7">width ${esc(e.width)}</text>`)}).join('')}
+ex.forEach((_,i)=>{const el=$('expert'+i);if(el)el.classList.toggle('done',s.files.includes('expert'+i))});
+if(s.training) {
+  const m=s.training.model;
+  $('arch-summary').textContent=`Preset ${s.training.preset} · d_model ${m.d_model} · ${m.n_layers} layers · ${n} expert${n===1?'':'s'} · arch ${String(s.arch_hash||'').slice(0,12)}`
+}
+}
+function trainingFromState(s){if(!trainingSaved&&s.training){trainingSaved={training:clone(s.training),arch_hash:s.arch_hash};if(!trainingDirty){trainingDraft=clone(s.training)}}
+if(trainingSaved&&s.arch_hash&&trainingSaved.arch_hash!==s.arch_hash&&!trainingDirty&&!trainingLoading){loadTraining(false).catch(()=>{})}}
+function fieldByKey(k){return schema?schema.fields.find(f=>f.key===k):null}
+function getPath(o,k){return k.replace(/^training\./,'').split('.').reduce((a,p)=>a==null?undefined:a[p],o)}
+function setPath(o,k,v){const ps=k.replace(/^training\./,'').split('.');let c=o;ps.slice(0,-1).forEach(p=>{if(typeof c[p]!=='object'||c[p]===null)c[p]={};c=c[p]});c[ps.at(-1)]=v}
+function inputFor(f,value){const id='tf-'+f.key.replace(/\./g,'-');const dis=f.readonly?' disabled':'';const title=esc(f.help||'');
+let ctl;
+if(f.type==='choice'){ctl=`<select id="${id}" data-key="${esc(f.key)}"${dis}>${f.choices.map(c=>`<option value="${esc(c)}" ${c===value?'selected':''}>${esc(c)}</option>`).join('')}</select>`}
+else if(f.type==='integer'||f.type==='number'){const attrs=[f.min!==undefined?`min="${f.min}"`:'',f.max!==undefined?`max="${f.max}"`:''].join(' ');
+ctl=`<input id="${id}" data-key="${esc(f.key)}" type="number" ${attrs} step="${f.type==='integer'?'1':'any'}" value="${value===null||value===undefined?'':esc(value)}"${f.nullable?' placeholder="auto"':''}${dis}>`}
+else{ctl=`<input id="${id}" data-key="${esc(f.key)}" type="text" value="${esc(value??'')}"${f.max_length?` maxlength="${f.max_length}"`:''}${dis}>`}
+return `<label class="field" title="${title}">${esc(f.label)}${ctl}<span class="small muted">${title}</span></label>`}
+function renderTrainingForm(){if(!schema||!trainingDraft)return;const fields=schema.fields.filter(f=>f.key.startsWith('training.')&&f.type!=='expert_list'&&f.key!=='training.preset');
+const beginner=fields.filter(f=>f.group==='beginner');
+$('training-beginner').innerHTML=beginner.map(f=>inputFor(f,getPath(trainingDraft,f.key))).join('')+`<label class="field">Architecture hash (saved)<span class="hash" style="padding:10px 0">${esc(trainingSaved?trainingSaved.arch_hash:'–')}</span><span class="small muted">Changes when model dimensions or experts change.</span></label>`;
+for(const [sec,id] of [['model','training-model'],['hyperparameters','training-hyper'],['corpus','training-corpus']]) {
+  $(id).innerHTML=fields.filter(f=>f.section===sec&&f.group!=='beginner').map(f=>inputFor(f,getPath(trainingDraft,f.key))).join('')
+}
+renderExperts();updateTrainingMeta()}
+function renderExperts(){const ex=trainingDraft.experts||[];const f=fieldByKey('training.experts');const w=(f&&f.item&&f.item.width)||{min:4,max:65536};
+$('training-experts').innerHTML=ex.map((e,i)=>`<div class="expert-row" data-index="${i}"><span class="pill">Slot ${i}</span><input data-expert="name" aria-label="Expert ${i} name" maxlength="40" value="${esc(e.name)}"><input data-expert="width" aria-label="Expert ${i} width" type="number" min="${w.min}" max="${w.max}" step="1" value="${esc(e.width)}"><button type="button" data-expert-remove="${i}" ${ex.length<=1?'disabled':''}>Remove</button></div>`).join('');
+$('expert-add').disabled=ex.length>=((f&&f.max_items)||64)}
+function stableStringify(v) {
+  if(Array.isArray(v))return '['+v.map(stableStringify).join(',')+']';
+  if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stableStringify(v[k])).join(',')+'}';
+  if(typeof v==='string')return JSON.stringify(v).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+  return JSON.stringify(v)
+}
+function sha256Hex(text) {
+  const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+let H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];const bytes=new TextEncoder().encode(text);const l=bytes.length;const bitLen=l*8;
+const withPad=new Uint8Array(((l+9+63)>>6)<<6);
+withPad.set(bytes);
+withPad[l]=0x80;
+const dv=new DataView(withPad.buffer);
+dv.setUint32(withPad.length-4,bitLen>>>0);
+dv.setUint32(withPad.length-8,Math.floor(bitLen/4294967296));
+const W=new Uint32Array(64);const rotr=(x,n)=>(x>>>n)|(x<<(32-n));
+for(let off=0;off<withPad.length;off+=64) {
+  for(let i=0;i<16;i++)W[i]=dv.getUint32(off+i*4);
+  for(let i=16;i<64;i++) {
+    const s0=rotr(W[i-15],7)^rotr(W[i-15],18)^(W[i-15]>>>3);
+    const s1=rotr(W[i-2],17)^rotr(W[i-2],19)^(W[i-2]>>>10);
+    W[i]=(W[i-16]+s0+W[i-7]+s1)>>>0
+  }
+let [a,b,c,d,e,f,g,h]=H;
+for(let i=0;i<64;i++) {
+  const S1=rotr(e,6)^rotr(e,11)^rotr(e,25);
+  const ch=(e&f)^(~e&g);
+  const t1=(h+S1+ch+K[i]+W[i])>>>0;
+  const S0=rotr(a,2)^rotr(a,13)^rotr(a,22);
+  const maj=(a&b)^(a&c)^(b&c);
+  const t2=(S0+maj)>>>0;
+  h=g;
+  g=f;
+  f=e;
+  e=(d+t1)>>>0;
+  d=c;
+  c=b;
+  b=a;
+  a=(t1+t2)>>>0
+}
+H=H.map((x,i)=>(x+[a,b,c,d,e,f,g,h][i])>>>0)}
+return H.map(x=>x.toString(16).padStart(8,'0')).join('')}
+function draftArchHash() {
+  try {
+    const model={
+  };
+  Object.keys(trainingDraft.model).forEach(k=>model[k]=trainingDraft.model[k]);
+  return sha256Hex(stableStringify({model,experts:trainingDraft.experts.map(e=>({name:e.name,width:e.width}))}))
+}
+catch(e) {
+  return ''
+}
+}
+function updateTrainingMeta(){if(!trainingDraft)return;const h=draftArchHash();const saved=trainingSaved?trainingSaved.arch_hash:'';
+$('training-arch-hash').textContent=h?(h===saved?h:h+' (unsaved, saved '+String(saved).slice(0,12)+'…)'):'–';
+const m=trainingDraft.model,ex=trainingDraft.experts||[];
+$('training-arch-summary').textContent=`d_model ${m.d_model} · ${m.n_layers} layers · ${ex.length} expert${ex.length===1?'':'s'} [${ex.map(e=>e.width).join(', ')}]`;
+$('training-preset-pill').textContent=trainingDraft.preset||'custom';$('training-dirty').hidden=!trainingDirty;
+document.querySelectorAll('#preset-cards .preset-card').forEach(b=>b.classList.toggle('active',b.dataset.preset===trainingDraft.preset))}
+function markDirty(){trainingDirty=true;updateTrainingMeta()}
+function readField(el){const f=fieldByKey(el.dataset.key);const raw=el.value.trim();
+if(f&&(f.type==='integer'||f.type==='number')){if(raw==='')return f.nullable?null:NaN;const v=Number(raw);return f.type==='integer'&&!Number.isInteger(v)?NaN:v}return el.value}
+function onTrainingInput(e){const el=e.target;if(!trainingDraft)return;
+if(el.dataset.key){setPath(trainingDraft,el.dataset.key,readField(el));markDirty()}
+else if(el.dataset.expert) {
+  const row=el.closest('.expert-row');
+  const i=Number(row.dataset.index);
+  if(el.dataset.expert==='width')trainingDraft.experts[i].width=el.value.trim()===''?NaN:Number(el.value);
+  else trainingDraft.experts[i].name=el.value;
+  markDirty()
+}
+}
+function validateDraft() {
+  const bad=[];
+  document.querySelectorAll('#training-form [data-key]').forEach(el=>{const v=getPath(trainingDraft,el.dataset.key);if(typeof v==='number'&&Number.isNaN(v))bad.push(fieldByKey(el.dataset.key)?.label||el.dataset.key)});
+(trainingDraft.experts||[]).forEach((e,i)=>{if(!Number.isInteger(e.width))bad.push('Expert '+i+' width')});return bad}
+async function loadTraining(force){if(trainingLoading)return;trainingLoading=true;try{
+if(!schema)schema=await api('/api/schema');
+const [t,p]=await Promise.all([api('/api/training'),api('/api/presets')]);
+presetsList=p.presets||[];trainingSaved={training:clone(t.training),arch_hash:t.arch_hash};
+if(force||!trainingDirty||!trainingDraft){trainingDraft=clone(t.training);trainingDirty=false;renderPresets();renderTrainingForm()}else updateTrainingMeta();
+}finally{trainingLoading=false}}
+function renderPresets() {
+  $('preset-cards').innerHTML=presetsList.map(p=>{if(!p.valid)return `<button type="button" class="preset-card" disabled><b>${esc(p.name)}</b><span class="small">Invalid preset: ${esc(p.error||'')}</span></button>`;
+const sm=p.summary;
+return `<button type="button" class="preset-card" data-preset="${esc(p.name)}"><b>${esc(p.name)}${p.builtin?'':' <span class="pill">custom</span>'}</b><span class="small">${esc(p.description)}</span><span class="small">${sm.n_layers} layers · d_model ${sm.d_model} · ${sm.experts} expert${sm.experts===1?'':'s'} [${sm.expert_widths.join(', ')}]</span><span class="small">${sm.steps_trunk} trunk / ${sm.steps_expert} expert steps${sm.corpus_source==='bundled'?' · starter corpus':''}</span></button>`}).join('')||'<span class="muted">No presets available.</span>'}
+$('preset-cards').onclick=async e=>{const b=e.target.closest('[data-preset]');if(!b)return;const name=b.dataset.preset;
+if(trainingDirty&&!confirm('Discard unsaved training changes and apply preset '+name+'?'))return;
+try{const r=await api('/api/presets/apply',{name});trainingDirty=false;$('training-status').textContent='Applied preset '+name+'.';await loadTraining(true);tick();
+if(r.training?.corpus?.source==='bundled'&&lastState&&!lastState.corpus_ready)$('training-status').textContent='Applied preset '+name+'. Load the starter corpus under Training data to begin.'}catch(err) {
+  $('training-status').textContent=err.message
+}
+};
+$('training-form').addEventListener('input',onTrainingInput);$('training-form').addEventListener('change',onTrainingInput);
+$('expert-add').onclick=()=>{if(!trainingDraft)return;const ex=trainingDraft.experts;const last=ex.at(-1);ex.push({name:'expert'+ex.length,width:last?Math.min(65536,last.width*2):128});renderExperts();markDirty()};
+$('training-experts').onclick=e=> {
+  const b=e.target.closest('[data-expert-remove]');
+  if(!b||!trainingDraft)return;
+  if(trainingDraft.experts.length<=1)return;
+  trainingDraft.experts.splice(Number(b.dataset.expertRemove),1);
+  renderExperts();
+  markDirty()
+};
+$('training-form').onsubmit=async e=>{e.preventDefault();if(!trainingDraft)return;const bad=validateDraft();if(bad.length){$('training-status').textContent='Invalid value: '+bad.join(', ');return}
+try {
+  const r=await api('/api/training',{training:trainingDraft});
+  trainingDirty=false;
+  trainingSaved={training:clone(r.training),arch_hash:r.arch_hash
+};
+trainingDraft=clone(r.training);
+renderTrainingForm();
+$('training-status').textContent='Saved · arch '+r.arch_hash.slice(0,12);
+tick()}catch(err) {
+  $('training-status').textContent=err.message
+}
+};
+$('training-reset').onclick=()=>{if(!trainingSaved)return;trainingDraft=clone(trainingSaved.training);trainingDirty=false;renderTrainingForm();$('training-status').textContent='Changes discarded.'};
+async function loadSamples(){samplesInfo=await api('/api/samples');const sm=(samplesInfo.samples||[])[0];
+$('sample-info').textContent=sm?`Starter corpus: ${sm.file} · ${sm.bytes.toLocaleString('en-US')} bytes · ${sm.license}. ${sm.description}`:'No bundled sample corpus found.';
+$('load-sample').disabled=!sm||!sm.usable}
+$('load-sample').onclick=async()=>{const sm=samplesInfo?.samples?.[0];const replace=!!lastState?.corpus_ready;if(replace&&!confirm('Replace existing corpus with the starter corpus?'))return;
+try {
+  const r=await api('/api/corpus/sample'+(replace?'?replace=yes':''),{id:sm?sm.id:'starter_corpus',replace});
+  $('sample-status').textContent=`Starter corpus loaded (${r.bytes.toLocaleString('en-US')} bytes).`;
+  tick()
+}
+catch(e) {
+  $('sample-status').textContent=e.message
+}
+};
+
+let fedFormLoaded=false;
+async function loadFederation(force){
+const d=await api('/api/federation/status'),bc=d.broker_config||{},cl=d.client||{};
+if(force||!fedFormLoaded){
+$('fed-enabled').checked=!!bc.enabled;
+const urls=bc.urls||[];const idx=bc.active_index;
+$('fed-url').value=(idx!==null&&idx!==undefined&&urls[idx])?urls[idx]:(urls[0]||'');
+$('fed-token').value=bc.token||'';
+$('fed-network-name').value=bc.network_name||'';
+$('fed-share-capacity').checked=bc.share_capacity!==false;
+$('fed-max-leases').value=bc.max_concurrent_leases??2;
+$('fed-auto-accept').checked=!!bc.auto_accept_leases;
+fedFormLoaded=true;
+}
+$('fed-reg-pill').textContent=cl.registered?'Registered ('+cl.network_id+')':(cl.configured?'Configured':'Standalone');
+$('fed-client-status').textContent=cl.registered?('Connected to '+cl.broker_url+' · Network '+cl.network_name+' ('+cl.network_id+')'+(cl.last_error?' · Last error: '+cl.last_error:'')):(cl.last_error?'Last error: '+cl.last_error:'Not registered with a Broker (solo/LAN mode).');
+$('fed-broker-card').hidden=!d.broker_role_enabled;
+if(d.broker_role_enabled){
+$('fed-broker-token').value=d.broker_token||'';
+const bn=d.broker_networks||{networks:[],aggregate:{}};
+const agg=bn.aggregate||{};
+$('fed-broker-summary').textContent=(agg.online_networks||0)+' online / '+(agg.total_networks||0)+' networks · '+(agg.online_workers||0)+' workers · '+(agg.total_vram_gb||0)+' GB VRAM';
+$('fed-networks-list').innerHTML=(bn.networks||[]).length?'<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Network</th><th align="left">Status</th><th align="left">Workers</th><th align="left">Backends</th><th align="left">VRAM / RAM</th><th align="left">Leases</th></tr></thead><tbody>'+bn.networks.map(n=>'<tr><td><b>'+esc(n.name)+'</b><div class="small muted">'+esc(n.network_id)+'</div></td><td>'+esc(n.status)+'</td><td>'+esc(n.capabilities?.online_workers??0)+' / '+esc(n.capabilities?.worker_count??0)+'</td><td>'+esc((n.capabilities?.backends||[]).join(', ')||'–')+'</td><td>'+esc(n.capabilities?.total_vram_gb??0)+' / '+esc(n.capabilities?.total_ram_gb??0)+' GB</td><td>'+esc(n.active_leases??0)+' / '+esc(n.max_concurrent_leases??0)+'</td></tr>').join('')+'</tbody></table>':'No networks registered yet.';
+const br=(d.broker_runs&&d.broker_runs.runs)||[];
+$('fed-broker-runs-list').innerHTML=br.length?br.map(r=>'<div class="worker"><div><b>'+esc(r.run_id)+'</b> · <span class="pill">'+esc(r.status)+'</span><div class="small muted">arch '+esc(String(r.arch_hash||'').slice(0,12))+' · '+(r.leases||[]).length+' lease(s) · '+(r.artifacts||[]).length+' artifact(s)</div></div></div>').join(''):'No federated runs yet.';
+}
+const allLeases=[...(cl.pending_leases||[]),...(cl.active_leases||[])];
+$('fed-lease-count').textContent=allLeases.length+' lease'+(allLeases.length===1?'':'s');
+$('fed-leases-list').innerHTML=allLeases.length?allLeases.map(l=>'<div class="worker"><div><b>'+esc(l.lease_id)+'</b> · Run '+esc(l.run_id)+' · Slot '+esc(l.slot)+' · <span class="pill">'+esc(l.status)+'</span></div><div class="controls">'+(l.status==='pending'?'<button type="button" class="primary" data-lease-accept="'+esc(l.lease_id)+'">Accept</button><button type="button" class="subtle" data-lease-decline="'+esc(l.lease_id)+'">Decline</button>':'')+'</div></div>').join(''):'No pending or active leases.';
+const reqRuns=cl.requested_runs||[];
+$('fed-requested-runs').innerHTML=reqRuns.length?'<b>Requested runs:</b> '+reqRuns.map(r=>esc(r.run_id)+' ('+esc(r.status)+', '+(r.leases||[]).length+' leases)').join(' · '):'';
+}
+$('fed-copy-broker-token').onclick=()=>{const v=$('fed-broker-token').value;if(v&&navigator.clipboard)navigator.clipboard.writeText(v).catch(()=>{})};
+$('fed-config-form').onsubmit=async e=>{e.preventDefault();try{
+const url=$('fed-url').value.trim();const urls=url?[url]:[];
+await api('/api/federation/config',{enabled:$('fed-enabled').checked,urls,active_index:urls.length?0:null,token:$('fed-token').value.trim(),network_name:$('fed-network-name').value.trim(),share_capacity:$('fed-share-capacity').checked,max_concurrent_leases:Number($('fed-max-leases').value||0),auto_accept_leases:$('fed-auto-accept').checked});
+$('fed-config-msg').textContent='Saved';fedFormLoaded=false;await loadFederation(true);
+}catch(err){$('fed-config-msg').textContent=err.message}};
+$('fed-register-btn').onclick=async()=> {
+  $('fed-config-msg').textContent='Registering …';
+  try {
+    await api('/api/federation/register',{});
+    $('fed-config-msg').textContent='Registered';
+    await loadFederation(false)
+  }
+  catch(err) {
+    $('fed-config-msg').textContent=err.message
+  }
+};
+$('fed-run-form').onsubmit=async e=>{e.preventDefault();$('fed-run-msg').textContent='Submitting …';try{
+const body={include_requester:$('fed-req-include-self').checked};
+const sl=$('fed-req-slots').value.trim();if(sl)body.requested_slots=Number(sl);
+const reqs={};const vr=$('fed-req-vram').value.trim();if(vr)reqs.min_vram_gb=Number(vr);
+const bk=$('fed-req-backend').value;if(bk)reqs.backend=bk;
+if(Object.keys(reqs).length)body.resource_requirements=reqs;
+const res=await api('/api/federation/runs/request',body);
+$('fed-run-msg').textContent='Run '+res.run_id+' ('+res.status+')';await loadFederation(false);
+}catch(err){$('fed-run-msg').textContent=err.message}};
+$('fed-leases-list').onclick=async e=>{const acc=e.target.dataset.leaseAccept,dec=e.target.dataset.leaseDecline;try{
+if(acc){await api('/api/federation/leases/'+encodeURIComponent(acc)+'/accept',{});await loadFederation(false)}
+if(dec){await api('/api/federation/leases/'+encodeURIComponent(dec)+'/decline',{reason:'Declined in panel'});await loadFederation(false)}
+}catch(err){alert(err.message)}};
+async function tick() {
+  if(ticking)return;
+  ticking=true;
+  try {
+    const s=await api('/api/state');
+    lastState=s;
+    render(s);
+    if(!configLoaded)await loadConfig();
+    await loadRoles();
+    await loadRadar(false).catch(()=>{});
+    if(!$('page-network').hidden&&currentNetTab==='federation')await loadFederation(false)
+  }
+  catch(e) {
+    $('status').textContent=e.message;
+    $('connection-status').textContent='Connection failed';
+    $('connection-dot').classList.remove('online')
+  }
+  finally {
+    ticking=false
+  }
+}
+tick();
+setInterval(tick,2500);
+
+// --- Phase 7: Built-in Agent Harness (Slide-in Chat Drawer + Left-Sidebar Config) ---
+let agentOpen=false,agentSessionId=null,agentPollTimer=null,agentProviders=[],agentConfig=null,agentTools=[],agentAuthTarget=null,agentDrawerMode='ask';
+
+const PROVIDER_PRESETS={
+  openai:{name:'openai',type:'openai_compatible',auth_mode:'api_key_env',base_url:'https://api.openai.com/v1',model:'gpt-6.1-terra',api_key_env:'OPENAI_API_KEY'},
+  openrouter:{name:'openrouter',type:'openai_compatible',auth_mode:'api_key_env',base_url:'https://openrouter.ai/api/v1',model:'anthropic/claude-sonnet-5.6',api_key_env:'OPENROUTER_API_KEY'},
+  ollama:{name:'local-ollama',type:'openai_compatible',auth_mode:'none',base_url:'http://127.0.0.1:11434/v1',model:'llama3.1',api_key_env:''},
+  vllm:{name:'local-vllm',type:'openai_compatible',auth_mode:'none',base_url:'http://127.0.0.1:8000/v1',model:'default',api_key_env:''},
+  openwebui:{name:'open-webui',type:'openai_compatible',auth_mode:'api_key_env',base_url:'http://127.0.0.1:3000/api/v1',model:'llama3.1',api_key_env:'OWUI_API_KEY'},
+  tensornets:{name:'local-tensornets',type:'openai_compatible',auth_mode:'none',base_url:location.origin+'/v1',model:'tensornets:merged',api_key_env:''},
+  custom:{name:'custom-openai',type:'openai_compatible',auth_mode:'api_key_env',base_url:'http://127.0.0.1:8080/v1',model:'my-model',api_key_env:'CUSTOM_API_KEY'},
+  anthropic:{name:'anthropic',type:'anthropic',auth_mode:'api_key_env',base_url:'https://api.anthropic.com',model:'claude-sonnet-5-6',api_key_env:'ANTHROPIC_API_KEY'},
+  chatgpt_oauth:{name:'chatgpt',type:'chatgpt_oauth',auth_mode:'oauth',base_url:'https://api.openai.com/v1',model:'gpt-6.2-sol',api_key_env:'',client_id:''},
+};
+
+function setAgentDrawer(open){
+  if(open&&logOpen)setLog(false);
+  agentOpen=open;
+  document.body.classList.toggle('agent-open',open);
+  $('agent-toggle').setAttribute('aria-expanded',String(open));
+  $('agent-drawer').setAttribute('aria-hidden',String(!open));
+  if(open){
+    loadAgentConfig().then(()=>{
+      if(!agentSessionId)return createAgentSession();
+      return pollAgentSession();
+    }).catch(e=>{$('agent-turn-state').textContent=e.message});
+    $('agent-input').focus();
+  }else{
+    $('agent-toggle').focus();
+  }
+}
+
+$('agent-toggle').onclick=()=>setAgentDrawer(!agentOpen);
+$('agent-close').onclick=()=>setAgentDrawer(false);
+$('agent-overlay').onclick=()=>setAgentDrawer(false);
+$('agent-open-drawer-from-cfg').onclick=()=>setAgentDrawer(true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&agentOpen)setAgentDrawer(false)});
+
+function updateModePill(){
+  const p=$('agent-mode-pill');
+  p.textContent=agentDrawerMode==='auto'?'Mode: Auto':'Mode: Ask';
+  p.classList.toggle('auto',agentDrawerMode==='auto');
+}
+
+$('agent-mode-pill').onclick=()=>{
+  agentDrawerMode=agentDrawerMode==='ask'?'auto':'ask';
+  updateModePill();
+};
+
+function authBadge(a){
+  if(!a)return '<span class="pill">Unknown</span>';
+  if(a.auth_type==='none')return '<span class="pill good">No auth</span>';
+  if(a.plan_usage_enabled===false)return '<span class="pill warn">ChatGPT plan usage not granted</span>';
+  if(a.authenticated){
+    const lbl=a.auth_type==='api_key_env'?'Env var set':(a.auth_type==='oauth'?'Signed in (ChatGPT)':'Token stored');
+    return '<span class="pill good">'+esc(lbl)+(a.masked_preview?' · '+esc(a.masked_preview):'')+'</span>';
+  }
+  if(a.expired)return '<span class="pill warn">Token expired</span>';
+  if(a.auth_type==='api_key_env')return '<span class="pill warn">Env '+esc(a.env_var||'')+' unset</span>';
+  return '<span class="pill warn">Not signed in</span>';
+}
+
+function renderProviderSelects(){
+  const enabled=agentProviders.filter(p=>p.enabled);
+  const drawerSel=$('agent-drawer-provider');
+  const prevDrawer=drawerSel.value;
+  drawerSel.innerHTML=enabled.length
+    ? enabled.map(p=>'<option value="'+esc(p.name)+'">'+esc(p.name)+' · '+esc(p.model)+'</option>').join('')
+    : '<option value="">No provider configured</option>';
+  if(prevDrawer&&enabled.some(p=>p.name===prevDrawer))drawerSel.value=prevDrawer;
+  else if(agentConfig&&agentConfig.default_provider&&enabled.some(p=>p.name===agentConfig.default_provider))drawerSel.value=agentConfig.default_provider;
+
+  const defSel=$('ac-default-provider');
+  defSel.innerHTML='<option value="">Auto (first enabled provider)</option>'+agentProviders.map(p=>'<option value="'+esc(p.name)+'">'+esc(p.name)+' ('+esc(p.model)+')</option>').join('');
+  if(agentConfig)defSel.value=agentConfig.default_provider||'';
+}
+
+function renderProvidersList(){
+  const box=$('agent-provider-list');
+  if(!agentProviders.length){
+    box.innerHTML='<div class="empty">No providers configured yet. Add an OpenAI-compatible endpoint, Anthropic API (API key), or Sign in with ChatGPT below.</div>';
+    return;
+  }
+  box.innerHTML=agentProviders.map(p=>{
+    const needsAuth=p.auth_mode==='oauth'||p.auth_mode==='stored_token'||p.type==='chatgpt_oauth';
+    return '<div class="provider-row" data-pid="'+esc(p.name)+'">'
+      +'<div class="provider-row-head">'
+      +'<div><b>'+esc(p.name)+'</b> <span class="pill">'+esc(p.type)+'</span> '+(p.enabled?'':'<span class="pill warn">Disabled</span> ')+authBadge(p.auth)+'</div>'
+      +'<div class="provider-actions">'
+      +'<button type="button" data-p-test="'+esc(p.name)+'">Test</button>'
+      +(needsAuth?'<button type="button" data-p-auth="'+esc(p.name)+'">'+(p.type==='chatgpt_oauth'?'Continue with ChatGPT':'Sign In / Auth')+'</button>':'')
+      +'<button type="button" class="subtle" data-p-edit="'+esc(p.name)+'">Edit</button>'
+      +'<button type="button" class="subtle" data-p-del="'+esc(p.name)+'">Delete</button>'
+      +'</div></div>'
+      +'<div class="small muted">'+esc(isOauthProviderType(p.type)&&p.base_url==='https://api.openai.com/v1'?'OpenAI Responses API (https://api.openai.com/v1)':p.base_url)+' · model <code>'+esc(p.model)+'</code>'+(p.api_key_env&&!isOauthProviderType(p.type)?' · env <code>'+esc(p.api_key_env)+'</code>':'')+(p.client_id?' · client_id <code>'+esc(p.client_id)+'</code>':'')+'</div>'
+      +'<div class="small muted" id="ptest-'+esc(p.name)+'"></div>'
+      +'</div>';
+  }).join('');
+}
+
+function renderToolsGrid(){
+  const grid=$('agent-tools-grid');
+  if(!agentTools.length){grid.innerHTML='';return}
+  grid.innerHTML=agentTools.map(t=>'<label class="tool-check"><span><input type="checkbox" data-tool-name="'+esc(t.name)+'" '+(t.enabled?'checked':'')+'> '+esc(t.name)+'</span><span class="badge '+esc(t.mode)+'">'+esc(t.mode==='read'?'Read-only':'Write')+'</span></label>').join('');
+}
+
+async function loadAgentConfig(){
+  const [cfgRes,toolsRes]=await Promise.all([api('/api/agent/config'),api('/api/agent/tools')]);
+  agentConfig=cfgRes.agent;
+  agentProviders=cfgRes.providers||[];
+  agentTools=toolsRes.tools||[];
+  if(!agentSessionId)agentDrawerMode=agentConfig.autonomy_mode||'ask';
+  updateModePill();
+  renderProviderSelects();
+  renderProvidersList();
+  renderToolsGrid();
+  $('ac-autonomy').value=agentConfig.autonomy_mode||'ask';
+  $('ac-max-steps').value=agentConfig.max_steps||8;
+  $('ac-temperature').value=agentConfig.temperature??0.3;
+  $('ac-max-tokens').value=agentConfig.max_tokens||1024;
+  $('ac-system-prompt').value=agentConfig.system_prompt||'';
+  const mcpObj={mcpServers:{tensornets:{command:cfgRes.mcp_command.command,args:cfgRes.mcp_command.args,env:{TENSORNETS_URL:location.origin,TN_TOKEN:'<your-coordinator-token>'}}}};
+  $('agent-mcp-snippet').textContent=JSON.stringify(mcpObj,null,2);
+}
+
+
+const MODEL_SUGGESTIONS={
+  chatgpt_oauth:['gpt-6.2-sol','gpt-6.3-astra','gpt-6.1-terra','gpt-6-luna'],
+  openai_compatible:['gpt-6.1-terra','gpt-6.2-sol','gpt-6.3-astra','gpt-6-luna'],
+  anthropic:['claude-sonnet-5-6','claude-opus-5-6','claude-haiku-5-5'],
+};
+const OAUTH_ENDPOINT_DEFAULTS={
+  chatgpt_oauth:'https://api.openai.com/v1',
+};
+const OAUTH_ENDPOINT_LABELS={
+  chatgpt_oauth:'OpenAI Responses API (https://api.openai.com/v1)',
+};
+let agentAuthPollTimer=null;
+
+function isOauthProviderType(t){return t==='chatgpt_oauth'}
+
+function fillModelSuggestions(type,models){
+  const list=(models&&models.length)?models:(MODEL_SUGGESTIONS[type]||MODEL_SUGGESTIONS.openai_compatible);
+  $('ap-model-suggestions').innerHTML=list.slice(0,50).map(m=>'<option value="'+esc(m)+'"></option>').join('');
+}
+
+function syncProviderFormForType(){
+  const t=$('ap-type').value;
+  const oauth=isOauthProviderType(t);
+  $('ap-base-url-field').hidden=oauth;
+  $('ap-oauth-endpoint').hidden=!oauth;
+  $('ap-api-key-env-field').hidden=oauth;
+  if(oauth){
+    const def=OAUTH_ENDPOINT_DEFAULTS[t];
+    const cur=$('ap-base-url').value.trim();
+    if(!cur||(t==='chatgpt_oauth'&&/^https:\/\/chatgpt\.com\//.test(cur))){
+      $('ap-base-url').value=def;
+    }
+    $('ap-oauth-endpoint-summary').textContent=OAUTH_ENDPOINT_LABELS[t];
+    $('ap-base-url-override').value=$('ap-base-url').value;
+    $('ap-api-key-env').value='';
+  }
+  fillModelSuggestions(t);
+}
+
+$('ap-type').onchange=()=>{
+  const t=$('ap-type').value;
+  if(isOauthProviderType(t)){
+    $('ap-auth-mode').value='oauth';
+    $('ap-base-url').value=OAUTH_ENDPOINT_DEFAULTS[t];
+    if(!$('ap-model').value.trim()){
+      $('ap-model').value='gpt-6.2-sol';
+    }
+  }
+  syncProviderFormForType();
+};
+
+$('ap-base-url-override').oninput=()=>{$('ap-base-url').value=$('ap-base-url-override').value.trim()};
+
+$('ap-fetch-models').onclick=async()=>{
+  const pid=$('ap-name').value.trim();
+  const msg=$('ap-models-msg');
+  if(!pid){msg.textContent='Enter and save a provider name first.';return}
+  if(!agentProviders.some(p=>p.name===pid)){msg.textContent='Save the provider first, then fetch its models.';return}
+  msg.textContent='Fetching models …';
+  try{
+    const r=await api('/api/agent/providers/'+encodeURIComponent(pid)+'/models');
+    const models=r.models||[];
+    if(models.length){
+      fillModelSuggestions($('ap-type').value,models);
+      msg.textContent=models.length+' model'+(models.length===1?'':'s')+' available. Pick one from the Model ID suggestions.';
+    }else{
+      msg.textContent=r.error||'No models returned by this provider.';
+    }
+  }catch(err){msg.textContent=err.message}
+};
+
+function stopAuthPolling(){
+  if(agentAuthPollTimer){clearInterval(agentAuthPollTimer);agentAuthPollTimer=null}
+  const el=$('agent-auth-poll');
+  if(el)el.hidden=true;
+}
+
+function startAuthPolling(pid){
+  stopAuthPolling();
+  const el=$('agent-auth-poll');
+  el.hidden=false;
+  el.textContent='Waiting for the browser sign-in to finish on the local callback …';
+  agentAuthPollTimer=setInterval(async()=>{
+    if(!agentAuthTarget||agentAuthTarget.name!==pid){stopAuthPolling();return}
+    try{
+      const res=await api('/api/agent/auth/'+encodeURIComponent(pid)+'/status');
+      const a=res.auth||{};
+      if(a.authenticated&&a.callback_completed){
+        stopAuthPolling();
+        $('agent-auth-status').innerHTML=authBadge(a);
+        $('agent-auth-msg').textContent='Signed in. Credentials stored securely in .tensornets/agent_auth.json.';
+        await loadAgentConfig();
+        setTimeout(()=>{if(agentAuthTarget&&agentAuthTarget.name===pid){$('agent-auth-panel').hidden=true;agentAuthTarget=null}},1200);
+        return;
+      }
+      if(a.callback_error){
+        el.textContent=a.callback_error;
+      }else if(!a.callback_listening&&!a.callback_completed){
+        el.textContent='The local callback listener is no longer active. Paste the callback URL or code below if sign-in did not complete.';
+        stopAuthPolling();
+        el.hidden=false;
+      }
+    }catch(err){el.textContent=err.message}
+  },1500);
+}
+
+$('ap-preset').onchange=()=>{
+  const p=PROVIDER_PRESETS[$('ap-preset').value];
+  if(!p)return;
+  $('ap-name').value=p.name;
+  $('ap-type').value=p.type;
+  $('ap-auth-mode').value=p.auth_mode;
+  $('ap-base-url').value=p.base_url;
+  $('ap-model').value=p.model;
+  $('ap-api-key-env').value=p.api_key_env;
+  $('ap-client-id').value=p.client_id||'';
+  $('ap-enabled').checked=true;
+  syncProviderFormForType();
+};
+
+$('ap-reset').onclick=()=>{$('agent-provider-form').reset();$('ap-client-id').value='';$('ap-enabled').checked=true;$('ap-msg').textContent='';$('ap-models-msg').textContent='';syncProviderFormForType()};
+
+$('agent-provider-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('ap-msg').textContent='Saving …';
+  try{
+    const body={
+      name:$('ap-name').value.trim(),
+      type:$('ap-type').value,
+      auth_mode:$('ap-auth-mode').value,
+      base_url:$('ap-base-url').value.trim(),
+      model:$('ap-model').value.trim(),
+      api_key_env:$('ap-api-key-env').value.trim(),
+      client_id:$('ap-client-id').value.trim(),
+      enabled:$('ap-enabled').checked,
+    };
+    const saved=await api('/api/agent/providers',body);
+    $('ap-msg').textContent='Saved provider '+body.name;
+    await loadAgentConfig();
+    const savedProv=(saved&&saved.provider)||agentProviders.find(p=>p.name===body.name);
+    if(isOauthProviderType(body.type)&&savedProv&&!(savedProv.auth&&savedProv.auth.authenticated)){
+      openAuthPanel(savedProv.name);
+      $('agent-auth-panel').scrollIntoView({behavior:'smooth',block:'nearest'});
+    }
+  }catch(err){$('ap-msg').textContent=err.message}
+};
+
+function openAuthPanel(pid){
+  const prov=agentProviders.find(p=>p.name===pid);
+  if(!prov)return;
+  agentAuthTarget=prov;
+  $('agent-auth-title').textContent='Sign-In / Auth · '+prov.name+' ('+prov.type+')';
+  $('agent-auth-status').innerHTML=authBadge(prov.auth);
+  $('agent-oauth-box').hidden=true;
+  $('agent-auth-code').value='';
+  $('agent-auth-token').value='';
+  $('agent-auth-msg').textContent='';
+  $('agent-auth-start').textContent=prov.type==='chatgpt_oauth'?'Continue with ChatGPT':'Start Sign-In';
+  stopAuthPolling();
+  $('agent-auth-panel').hidden=false;
+}
+
+$('agent-auth-close').onclick=()=>{$('agent-auth-panel').hidden=true;agentAuthTarget=null;stopAuthPolling()};
+
+$('agent-auth-start').onclick=async()=>{
+  if(!agentAuthTarget)return;
+  $('agent-auth-msg').textContent='Starting sign-in …';
+  try{
+    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name)+'/start',{});
+    $('agent-oauth-instructions').textContent=res.instructions||'';
+    if(res.auth_url){
+      $('agent-oauth-url').value=res.auth_url;
+      $('agent-oauth-open').href=res.auth_url;
+      $('agent-oauth-box').hidden=false;
+      if(res.callback_listening){
+        $('agent-auth-msg').textContent='Sign-in URL ready. Open it in your browser; TensorNets completes the sign-in automatically when the browser returns.';
+        startAuthPolling(agentAuthTarget.name);
+      }else{
+        stopAuthPolling();
+        $('agent-auth-msg').textContent='Sign-in URL ready. Open it, sign in, then paste the callback URL or code below.';
+      }
+    }else{
+      $('agent-oauth-box').hidden=true;
+      $('agent-auth-msg').textContent=res.instructions||'Paste your token below.';
+    }
+  }catch(err){$('agent-auth-msg').textContent=err.message}
+};
+
+$('agent-oauth-copy').onclick=()=>{navigator.clipboard?.writeText($('agent-oauth-url').value).then(()=>{$('agent-auth-msg').textContent='OAuth URL copied.'})};
+
+$('agent-auth-complete-form').onsubmit=async e=>{
+  e.preventDefault();
+  if(!agentAuthTarget)return;
+  const codeOrUrl=$('agent-auth-code').value.trim();
+  const tok=$('agent-auth-token').value.trim();
+  const payload={};
+  if(tok)payload.token=tok;
+  else if(codeOrUrl.startsWith('http://')||codeOrUrl.startsWith('https://'))payload.callback_url=codeOrUrl;
+  else if(codeOrUrl)payload.code=codeOrUrl;
+  $('agent-auth-msg').textContent='Completing sign-in …';
+  try{
+    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name)+'/complete',payload);
+    $('agent-auth-code').value='';
+    $('agent-auth-token').value='';
+    $('agent-auth-status').innerHTML=authBadge(res.auth);
+    $('agent-auth-msg').textContent='Authenticated and stored securely in .tensornets/agent_auth.json.';
+    stopAuthPolling();
+    await loadAgentConfig();
+  }catch(err){$('agent-auth-msg').textContent=err.message}
+};
+
+$('agent-auth-signout').onclick=async()=>{
+  if(!agentAuthTarget)return;
+  try{
+    const res=await api('/api/agent/auth/'+encodeURIComponent(agentAuthTarget.name),undefined,'DELETE');
+    $('agent-auth-status').innerHTML=authBadge(res.auth);
+    $('agent-auth-msg').textContent='Signed out.';
+    await loadAgentConfig();
+  }catch(err){$('agent-auth-msg').textContent=err.message}
+};
+
+$('agent-provider-list').onclick=async e=>{
+  const tBtn=e.target.closest('[data-p-test]');
+  const aBtn=e.target.closest('[data-p-auth]');
+  const eBtn=e.target.closest('[data-p-edit]');
+  const dBtn=e.target.closest('[data-p-del]');
+  if(tBtn){
+    const pid=tBtn.dataset.pTest;
+    const out=$('ptest-'+pid);
+    if(out)out.textContent='Testing connection …';
+    try{
+      const r=await api('/api/agent/providers/'+encodeURIComponent(pid)+'/test',{});
+      if(out){
+        if(r.ok){
+          const mInfo=r.available_models&&r.available_models.length?(' · '+r.available_models.length+' models listed'+(r.model_found===false?' (configured model not in list)':'')):'';
+          out.textContent='✓ Connected ('+r.latency_ms+' ms)'+mInfo+(r.error?' · '+r.error:'');
+        }else{
+          out.textContent='✗ '+(r.error||'Connection failed');
+        }
+      }
+    }catch(err){if(out)out.textContent='✗ '+err.message}
+  }else if(aBtn){
+    openAuthPanel(aBtn.dataset.pAuth);
+  }else if(eBtn){
+    const prov=agentProviders.find(p=>p.name===eBtn.dataset.pEdit);
+    if(prov){
+      $('ap-name').value=prov.name;
+      $('ap-type').value=prov.type;
+      $('ap-auth-mode').value=prov.auth_mode;
+      $('ap-base-url').value=prov.base_url;
+      $('ap-model').value=prov.model;
+      $('ap-api-key-env').value=prov.api_key_env||'';
+      $('ap-client-id').value=prov.client_id||'';
+      $('ap-enabled').checked=!!prov.enabled;
+      $('ap-msg').textContent='Editing '+prov.name;
+      syncProviderFormForType();
+    }
+  }else if(dBtn){
+    const pid=dBtn.dataset.pDel;
+    try{await api('/api/agent/providers/'+encodeURIComponent(pid),undefined,'DELETE');await loadAgentConfig()}catch(err){alert(err.message)}
+  }
+};
+
+$('agent-config-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('ac-msg').textContent='Saving …';
+  try{
+    const checks=[...document.querySelectorAll('[data-tool-name]')];
+    const checked=checks.filter(c=>c.checked).map(c=>c.dataset.toolName);
+    const enabled_tools=checked.length===checks.length?['*']:(checked.length?checked:['get_status']);
+    await api('/api/agent/config',{
+      default_provider:$('ac-default-provider').value,
+      autonomy_mode:$('ac-autonomy').value,
+      max_steps:Number($('ac-max-steps').value),
+      temperature:Number($('ac-temperature').value),
+      max_tokens:Number($('ac-max-tokens').value),
+      system_prompt:$('ac-system-prompt').value,
+      enabled_tools,
+    });
+    $('ac-msg').textContent='Saved';
+    await loadAgentConfig();
+  }catch(err){$('ac-msg').textContent=err.message}
+};
+
+$('agent-copy-mcp').onclick=()=>{navigator.clipboard?.writeText($('agent-mcp-snippet').textContent)};
+
+function renderAgentSession(sess){
+  const stream=$('agent-stream');
+  const msgs=sess&&sess.messages?sess.messages:[];
+  if(!msgs.length){
+    const noProv=!agentProviders.some(p=>p.enabled);
+    stream.innerHTML='<div class="card" style="margin:0"><h3 style="margin-bottom:6px">TensorNets Training Agent</h3>'
+      +'<p class="small muted">Inspect workers, logs, presets, federation, and orchestrate runs with live tool traces. Write actions ask for approval in <b>Ask</b> mode.</p>'
+      +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="agent" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
+      +'<div class="agent-chips">'
+      +'<button type="button" class="agent-chip" data-quick-prompt="Check node and training status">Check node &amp; training status</button>'
+      +'<button type="button" class="agent-chip" data-quick-prompt="Recommend a training preset for my current hardware">Recommend preset for my hardware</button>'
+      +'<button type="button" class="agent-chip" data-quick-prompt="Inspect recent coordinator logs for any warnings or errors">Inspect recent logs</button>'
+      +'</div></div>';
+  }else{
+    stream.innerHTML=msgs.map(m=>{
+      const tcHtml=(m.tool_calls||[]).length?'<div class="tool-list">'+(m.tool_calls||[]).map(tc=>{
+        const dur=tc.duration_ms!=null?(' · '+tc.duration_ms+' ms'):'';
+        const argsStr=JSON.stringify(tc.args||{},null,2);
+        const resStr=tc.error?('Error: '+tc.error):(tc.result!=null?JSON.stringify(tc.result,null,2):(tc.summary||''));
+        return '<details class="tool-card"><summary><span><code>'+esc(tc.name)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(tc.mode)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
+          +'<div class="tool-card-body"><b>Arguments:</b>\n'+esc(argsStr)+(resStr?'\n\n<b>Output:</b>\n'+esc(resStr):'')+'</div></details>';
+      }).join('')+'</div>':'';
+      const body=m.content?esc(m.content):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
+      return '<div class="agent-msg '+esc(m.role)+'">'+body+tcHtml+(m.model?'<div class="agent-meta">'+esc(m.model)+(m.latency_ms!=null?' · '+m.latency_ms+' ms':'')+'</div>':'')+'</div>';
+    }).join('');
+    stream.scrollTop=stream.scrollHeight;
+  }
+
+  const pa=sess&&sess.pending_approval;
+  $('agent-approval').hidden=!pa;
+  if(pa){
+    $('agent-approval-desc').textContent=pa.tool+' — '+(pa.description||'');
+    $('agent-approval-args').textContent=JSON.stringify(pa.args||{},null,2);
+  }
+
+  const running=sess&&sess.status==='running';
+  $('agent-send').hidden=running;
+  $('agent-stop').hidden=!running;
+  const stMap={idle:'Ready',running:'Thinking / executing tools …',awaiting_approval:'Paused — awaiting your approval',stopped:'Stopped',error:'Error: '+(sess&&sess.error||'')};
+  $('agent-turn-state').textContent=sess?(stMap[sess.status]||sess.status):'Ready';
+}
+
+async function createAgentSession(){
+  const res=await api('/api/agent/sessions',{provider:$('agent-drawer-provider').value,autonomy_mode:agentDrawerMode});
+  agentSessionId=res.session.id;
+  renderAgentSession(res.session);
+  return res.session;
+}
+
+async function pollAgentSession(){
+  if(!agentSessionId)return;
+  const res=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId));
+  renderAgentSession(res.session);
+  if(res.session.status==='running'){
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),450);
+  }
+}
+
+async function sendAgentPrompt(text){
+  const msg=String(text||'').trim();
+  if(!msg)return;
+  if(!agentSessionId)await createAgentSession();
+  $('agent-input').value='';
+  $('agent-turn-state').textContent='Sending …';
+  try{
+    const res=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/message',{
+      content:msg,
+      provider:$('agent-drawer-provider').value,
+      autonomy_mode:agentDrawerMode,
+    });
+    renderAgentSession(res.session);
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+  }catch(err){$('agent-turn-state').textContent='Error: '+err.message}
+}
+
+$('agent-send').onclick=()=>sendAgentPrompt($('agent-input').value);
+$('agent-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendAgentPrompt($('agent-input').value)}});
+$('agent-new-chat').onclick=()=>{clearTimeout(agentPollTimer);createAgentSession().catch(e=>{$('agent-turn-state').textContent=e.message})};
+$('agent-stop').onclick=async()=>{
+  if(!agentSessionId)return;
+  try{const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/stop',{});renderAgentSession(r.session)}catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-approve-btn').onclick=async()=>{
+  if(!agentSessionId)return;
+  try{
+    const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/approve',{approve:true});
+    renderAgentSession(r.session);
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+  }catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-deny-btn').onclick=async()=>{
+  if(!agentSessionId)return;
+  try{
+    const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/approve',{approve:false});
+    renderAgentSession(r.session);
+    clearTimeout(agentPollTimer);
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
+  }catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-stream').addEventListener('click',e=>{
+  const chip=e.target.closest('[data-quick-prompt]');
+  if(chip)sendAgentPrompt(chip.dataset.quickPrompt);
+});
+syncProviderFormForType();
+
+// --- Phase 8: Direct IP Peer Networking, Instance Radar & Firewall ---
+function _fmtRoles(r){if(!r)return 'peer';const out=[];if(r.broker)out.push('Broker');if(r.coordinator)out.push('Coordinator');if(r.worker)out.push('Worker');return out.length?out.join(' + '):'Peer'}
+function _fmtCaps(c) {
+  if(!c||!Object.keys(c).length)return '';
+  const parts=[];
+  if(c.backend)parts.push(c.backend.toUpperCase());
+  if(c.device_name)parts.push(c.device_name);
+  if(c.vram_gb)parts.push(c.vram_gb+' GB VRAM');
+  return parts.join(' · ')
+}
+function _fmtAgo(ts){if(!ts)return '–';const s=Math.max(0,Math.round(Date.now()/1000-ts));if(s<60)return s+'s ago';if(s<3600)return Math.floor(s/60)+'m ago';return Math.floor(s/3600)+'h ago'}
+function _statusPill(st){const cls=st==='approved'?'pill-ok':(st==='pending'?'pill-warn':'pill-err');return '<span class="pill '+cls+'">'+esc(st)+'</span>'}
+
+function renderRadar(d){
+  if(!d)return;
+  const inst=d.instance||{},fw=d.firewall||{},cnt=d.counts||{};
+  const pCount=cnt.pending||0;
+  ['radar-pending-badge','radar-subtab-badge'].forEach(id=>{const b=$(id);if(b){b.textContent=String(pCount);b.hidden=(pCount===0)}});
+  if($('radar-identity-pill'))$('radar-identity-pill').textContent=(inst.name||'instance')+' · '+(inst.id||'');
+  if($('radar-fw-mode-pill'))$('radar-fw-mode-pill').textContent=fw.mode||'manual';
+  if($('radar-pending-count'))$('radar-pending-count').textContent=pCount+' pending';
+  if($('radar-approved-count'))$('radar-approved-count').textContent=(cnt.approved||0)+' approved';
+  if($('radar-banned-count'))$('radar-banned-count').textContent=String(cnt.rejected_or_banned||0);
+
+  if(!radarFwLoaded){
+    $('fw-mode').value=fw.mode||'manual';
+    $('fw-max-peers').value=fw.max_peers??32;
+    $('fw-max-workers').value=fw.max_workers??16;
+    $('fw-max-coordinators').value=fw.max_coordinators??8;
+    $('fw-max-brokers').value=fw.max_brokers??4;
+    $('fw-lan-discovery').checked=fw.lan_discovery!==false;
+    $('fw-lan-port').value=fw.lan_discovery_port??8709;
+    $('fw-allowlist').value=(fw.allowlist||[]).join('\n');
+    $('fw-denylist').value=(fw.denylist||[]).join('\n');
+    radarFwLoaded=true;
+  }
+
+  const pend=d.pending||[];
+  $('radar-pending-list').innerHTML=pend.length?pend.map(p=>{
+    const caps=_fmtCaps(p.capabilities);
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('pending')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' ('+esc(_fmtRoles(p.roles))+')'+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-act="approve" data-peer-id="'+esc(p.instance_id)+'">Approve</button><button type="button" class="subtle" data-radar-act="reject" data-peer-id="'+esc(p.instance_id)+'">Reject</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
+  }).join(''):'No pending knocks.';
+
+  const appr=d.approved||[];
+  $('radar-approved-list').innerHTML=appr.length?appr.map(p=>{
+    const caps=_fmtCaps(p.capabilities);
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('approved')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' · Last seen '+esc(_fmtAgo(p.last_seen))+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="subtle" data-radar-act="revoke" data-peer-id="'+esc(p.instance_id)+'">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
+  }).join(''):'No approved peers yet.';
+
+  const ban=d.rejected_or_banned||[];
+  $('radar-banned-list').innerHTML=ban.length?ban.map(p=>{
+    const unbanBtn=p.status==='banned'?'<button type="button" class="subtle" data-radar-act="unban" data-peer-id="'+esc(p.instance_id)+'">Unban</button>':'';
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill(p.status)+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions">'+unbanBtn+'</div></div>';
+  }).join(''):'None.';
+
+  const out=d.outbound||[];
+  $('radar-outbound-list').innerHTML=out.length?out.map(l=>{
+    const pollBtn=l.status==='pending'?'<button type="button" class="subtle" data-radar-poll="'+esc(l.key)+'">Poll</button>':'';
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(l.target_name||l.target_address)+'</b> <span class="small muted">'+esc(l.target_address)+'</span> '+_statusPill(l.status)+'</div><div class="small muted">Role: '+esc(l.resolved_role)+(l.last_error?' · '+esc(l.last_error):'')+'</div></div><div class="radar-actions">'+pollBtn+'</div></div>';
+  }).join(''):'No outbound peer connections yet.';
+
+  const lr=d.lan_radar||{};
+  if($('radar-lan-status')){
+    $('radar-lan-status').textContent=lr.running?('UDP :'+lr.port+' active'):(lr.error?('UDP error: '+lr.error):'UDP stopped');
+    $('radar-lan-status').className='pill '+(lr.running?'good':(lr.error?'warn':''));
+  }
+  if($('radar-loopback-warn'))$('radar-loopback-warn').hidden=!d.loopback_only;
+
+  const disc=d.discovered||[];
+  $('radar-discovered-list').innerHTML=disc.length?disc.map(p=>{
+    const caps=_fmtCaps(p.capabilities);
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">'+esc(p.address)+'</span></div><div class="small muted">'+esc(_fmtRoles(p.roles))+(caps?' · '+esc(caps):'')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-quick-connect="'+esc(p.address)+'">Connect</button></div></div>';
+  }).join(''):'No LAN peers discovered yet.';
+}
+
+async function loadRadar(force){
+  if(force)radarFwLoaded=false;
+  const d=await api(force?'/api/radar/state?scan=1':'/api/radar/state');
+  renderRadar(d);
+  return d;
+}
+
+$('radar-refresh-btn').onclick=async()=>{
+  $('radar-connect-msg').textContent='Scanning LAN …';
+  try{
+    const d=await loadRadar(true);
+    const disc=(d.discovered||[]).length,appr=(d.approved||[]).length;
+    $('radar-connect-msg').textContent='Radar refreshed ('+disc+' LAN peer'+(disc===1?'':'s')+', '+appr+' approved)';
+  }catch(err){$('radar-connect-msg').textContent=err.message}
+};
+
+$('radar-connect-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('radar-connect-msg').textContent='Connecting …';
+  try{
+    const res=await api('/api/radar/connect',{address:$('radar-target').value.trim(),role:$('radar-target-role').value});
+    const st=res.link?res.link.status:'done';
+    $('radar-connect-msg').textContent=st==='approved'?'Connected & approved!':(st==='pending'?'Knock sent — awaiting approval on remote instance':'Status: '+st);
+    if(res.state)renderRadar(res.state);
+  }catch(err){$('radar-connect-msg').textContent=err.message}
+};
+
+$('radar-fw-form').onsubmit=async e=>{
+  e.preventDefault();
+  $('radar-fw-msg').textContent='Saving …';
+  try{
+    const linesOf=id=>$(id).value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const d=await api('/api/radar/firewall',{
+      mode:$('fw-mode').value,
+      max_peers:Number($('fw-max-peers').value),
+      max_workers:Number($('fw-max-workers').value),
+      max_coordinators:Number($('fw-max-coordinators').value),
+      max_brokers:Number($('fw-max-brokers').value),
+      lan_discovery:$('fw-lan-discovery').checked,
+      lan_discovery_port:Number($('fw-lan-port').value),
+      allowlist:linesOf('fw-allowlist'),
+      denylist:linesOf('fw-denylist'),
+    });
+    radarFwLoaded=false;
+    renderRadar(d);
+    $('radar-fw-msg').textContent='Firewall policy saved';
+  }catch(err){$('radar-fw-msg').textContent=err.message}
+};
+
+$('net-panel-radar').addEventListener('click',async e=>{
+  const actBtn=e.target.closest('[data-radar-act]');
+  if(actBtn){
+    try{
+      const res=await api('/api/radar/peers/'+encodeURIComponent(actBtn.dataset.peerId)+'/'+actBtn.dataset.radarAct,{});
+      if(res.state)renderRadar(res.state);
+      tick();
+    }catch(err){alert(err.message)}
+    return;
+  }
+  const pollBtn=e.target.closest('[data-radar-poll]');
+  if(pollBtn){
+    try{
+      const res=await api('/api/radar/outbound/'+encodeURIComponent(pollBtn.dataset.radarPoll)+'/poll',{});
+      if(res.state)renderRadar(res.state);
+    }catch(err){alert(err.message)}
+    return;
+  }
+  const qcBtn=e.target.closest('[data-radar-quick-connect]');
+  if(qcBtn){
+    $('radar-target').value=qcBtn.dataset.radarQuickConnect;
+    $('radar-connect-form').requestSubmit();
+  }
+});
+
+// ── Phase 9: Hardware Audit & First-Run Setup Wizard ────────────────────────
+let wizardData=null,wizardStep=1,wizardSelectedPreset='laptop-cpu',wizardCheckedOnce=false;
+
+function renderAuditInto(audit,gridEl,reasonsEl){
+  if(!audit||!gridEl)return;
+  const cpu=audit.cpu||{},ram=audit.ram||{},disk=audit.disk||{},rec=audit.recommendation||{},gpus=audit.gpus||{};
+  const gpuNames=[];
+  (gpus.nvidia&&gpus.nvidia.gpus||[]).forEach(g=>gpuNames.push('NVIDIA '+g.name+(g.vram_mib?' ('+(g.vram_mib/1024).toFixed(1)+' GB)':'')));
+  (gpus.amd&&gpus.amd.gpus||[]).forEach(g=>gpuNames.push('AMD '+g.name+(g.vram_mib?' ('+(g.vram_mib/1024).toFixed(1)+' GB)':'')));
+  if(gpus.apple_mps&&gpus.apple_mps.available)gpuNames.push('Apple Silicon MPS');
+  (gpus.intel_vulkan&&gpus.intel_vulkan.intel_gpus||[]).forEach(n=>gpuNames.push('Intel '+n));
+  const items=[
+    ['OS / Arch',(audit.os&&audit.os.distro||'Unknown')+' ('+(audit.os&&audit.os.arch||'?')+')'],
+    ['CPU',(cpu.model||'Unknown')+' · '+(cpu.logical_cores||'?')+' threads'],
+    ['RAM',(ram.total_gib||0).toFixed(1)+' GB total ('+(ram.available_gib||0).toFixed(1)+' GB free)'],
+    ['Disk Free',(disk.free_gib||0).toFixed(1)+' GB free'],
+    ['GPU(s)',gpuNames.length?gpuNames.join('; '):'None detected (CPU only)'],
+    ['Recommended Backend',(rec.backend||'cpu').toUpperCase()+' (~'+(rec.wheel_size_mb||250)+' MB)'+(rec.vulkan_available?' · Vulkan':'')],
+    ['Recommended Preset',(rec.preset||'laptop-cpu')+' (role: '+(rec.role||'coordinator')+')'],
+  ];
+  gridEl.innerHTML=items.map(([k,v])=>'<div class="audit-kv"><div class="k">'+esc(k)+'</div><div class="v">'+esc(v)+'</div></div>').join('');
+  if(reasonsEl){
+    const lines=[...(rec.reasons||[]).map(r=>'• '+r),...(rec.warnings||[]).map(w=>'⚠ '+w)];
+    reasonsEl.innerHTML=lines.map(l=>'<div>'+esc(l)+'</div>').join('');
+  }
+}
+
+async function loadHardwareAudit(){
+  try{
+    const audit=await api('/api/hardware/audit');
+    renderAuditInto(audit,$('hw-audit-grid'),$('hw-audit-reasons'));
+  }catch(e){
+    if($('hw-audit-grid'))$('hw-audit-grid').textContent='Hardware audit unavailable: '+e.message;
+  }
+}
+
+function updateWizardStepUI(){
+  for(let i=1;i<=5;i++){
+    const el=$('wiz-step-'+i);
+    if(el)el.hidden=(i!==wizardStep);
+    const pill=document.querySelector('[data-wiz-pill="'+i+'"]');
+    if(pill){
+      pill.classList.toggle('active',i===wizardStep);
+      pill.classList.toggle('done',i<wizardStep);
+    }
+  }
+  $('wiz-back').hidden=(wizardStep===1);
+  $('wiz-next').hidden=(wizardStep===5);
+  $('wiz-finish').hidden=(wizardStep!==5);
+}
+
+function renderWizardPresets(presets,recommended){
+  const grid=$('wiz-preset-grid');
+  if(!grid)return;
+  const list=Array.isArray(presets)?presets:[];
+  grid.innerHTML=list.map(p=>{
+    const name=p.name||p.id||'';
+    const isRec=(name===recommended);
+    const sel=(name===wizardSelectedPreset);
+    const desc=p.description||'';
+    const params=p.summary&&p.summary.total_params?((p.summary.total_params/1e6).toFixed(2)+'M params'):'';
+    const mem=p.summary&&p.summary.est_ram_mb?('~'+Math.round(p.summary.est_ram_mb)+' MB'):'';
+    return '<button type="button" class="wiz-preset-card'+(sel?' selected':'')+'" data-wiz-preset="'+esc(name)+'">'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>'+esc(name)+'</b>'+(isRec?'<span class="pill">Recommended</span>':'')+'</div>'
+      +'<div class="small muted" style="margin-top:4px">'+esc(desc)+'</div>'
+      +(params||mem?'<div class="small" style="margin-top:6px;opacity:.85">'+esc([params,mem].filter(Boolean).join(' · '))+'</div>':'')
+      +'</button>';
+  }).join('');
+}
+
+async function openWizard(force=false){
+  try{
+    wizardData=await api('/api/wizard');
+  }catch(e){return}
+  if(!force&&wizardData.setup_completed)return;
+  const rec=(wizardData.hardware_audit&&wizardData.hardware_audit.recommendation)||{};
+  wizardStep=1;
+  wizardSelectedPreset=wizardData.preset||rec.preset||'laptop-cpu';
+  renderAuditInto(wizardData.hardware_audit,$('wiz-hw-grid'),$('wiz-hw-reasons'));
+  $('wiz-instance-name').value=(wizardData.instance&&wizardData.instance.name)||'';
+  const r=wizardData.roles||{};
+  $('wiz-role').value=(r.broker&&!r.coordinator)?'broker':((r.worker&&!r.coordinator)?'worker':'coordinator');
+  $('wiz-device').value=(wizardData.hardware&&wizardData.hardware.device)||rec.device_pref||'auto';
+  renderWizardPresets(wizardData.presets,rec.preset);
+  const fw=wizardData.firewall||{};
+  $('wiz-fw-mode').value=fw.mode||'manual';
+  $('wiz-fw-max-peers').value=fw.max_peers!=null?fw.max_peers:32;
+  $('wiz-fw-lan').checked=fw.lan_discovery!==false;
+  $('wiz-agent-mode').value='skip';
+  updateWizardAgentFields();
+  $('wiz-status').textContent='';
+  updateWizardStepUI();
+  $('wizard-modal').hidden=false;
+}
+
+function closeWizard(){if($('wizard-modal'))$('wizard-modal').hidden=true}
+
+function updateWizardAgentFields(){
+  const m=$('wiz-agent-mode').value;
+  const show=(m==='openai_compatible'||m==='anthropic');
+  ['wiz-ag-f1','wiz-ag-f2','wiz-ag-f3','wiz-ag-f4'].forEach(id=>{if($(id))$(id).hidden=!show});
+  if($('wiz-ag-f3'))$('wiz-ag-f3').hidden=(m!=='openai_compatible');
+}
+
+if($('wiz-agent-mode'))$('wiz-agent-mode').onchange=updateWizardAgentFields;
+if($('wiz-preset-grid'))$('wiz-preset-grid').addEventListener('click',e=>{
+  const card=e.target.closest('[data-wiz-preset]');
+  if(!card)return;
+  wizardSelectedPreset=card.dataset.wizPreset;
+  const rec=(wizardData&&wizardData.hardware_audit&&wizardData.hardware_audit.recommendation&&wizardData.hardware_audit.recommendation.preset)||'';
+  renderWizardPresets(wizardData?wizardData.presets:[],rec);
+});
+if($('wiz-back'))$('wiz-back').onclick=()=>{if(wizardStep>1){wizardStep--;updateWizardStepUI()}};
+if($('wiz-next'))$('wiz-next').onclick=()=>{if(wizardStep<5){wizardStep++;updateWizardStepUI()}};
+if($('wiz-close-x'))$('wiz-close-x').onclick=closeWizard;
+if($('open-wizard-btn'))$('open-wizard-btn').onclick=()=>openWizard(true);
+if($('hw-open-wizard'))$('hw-open-wizard').onclick=()=>openWizard(true);
+if($('hw-audit-refresh'))$('hw-audit-refresh').onclick=()=>loadHardwareAudit();
+
+if($('wiz-skip'))$('wiz-skip').onclick=async()=>{
+  $('wiz-status').textContent='Skipping …';
+  try{await api('/api/wizard/complete',{skip:true});closeWizard()}catch(e){$('wiz-status').textContent=e.message}
+};
+
+if($('wiz-finish'))$('wiz-finish').onclick=async()=>{
+  $('wiz-status').textContent='Saving setup …';
+  const agMode=$('wiz-agent-mode').value;
+  const payload={
+    instance_name:$('wiz-instance-name').value.trim(),
+    role:$('wiz-role').value,
+    device:$('wiz-device').value,
+    preset:wizardSelectedPreset,
+    firewall:{
+      mode:$('wiz-fw-mode').value,
+      max_peers:Number($('wiz-fw-max-peers').value)||32,
+      lan_discovery:$('wiz-fw-lan').checked,
+    },
+    agent:agMode==='skip'||agMode==='chatgpt_oauth'?{skip:true}:{
+      provider_type:agMode,
+      provider_name:$('wiz-agent-name').value.trim(),
+      model:$('wiz-agent-model').value.trim(),
+      base_url:$('wiz-agent-url').value.trim(),
+      api_key_env:$('wiz-agent-key-env').value.trim(),
+    },
+  };
+  try{
+    await api('/api/wizard/complete',payload);
+    closeWizard();
+    rolesLoaded=false;
+    loadRoles().catch(()=>{});
+    loadHardwareAudit().catch(()=>{});
+    if(typeof loadTraining==='function')loadTraining().catch(()=>{});
+    if(typeof tick==='function')tick();
+  }catch(e){$('wiz-status').textContent=e.message}
+};
+
+// Trigger hardware audit & first-run wizard check once authenticated
+setTimeout(()=>{
+  if(!wizardCheckedOnce){
+    wizardCheckedOnce=true;
+    loadHardwareAudit().catch(()=>{});
+    openWizard(false).catch(()=>{});
+  }
+},600);

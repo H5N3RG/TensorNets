@@ -1234,7 +1234,25 @@ def too_large(_):
     return H().send({"error": "Request too large"}, code=413)
 
 
+
+_ALLOWED_ASSETS = {
+    "app.css": "text/css; charset=utf-8",
+    "app.js": "application/javascript; charset=utf-8",
+}
+
+
+def serve_asset(name):
+    content_type = _ALLOWED_ASSETS.get(name)
+    if content_type is None:
+        return server_auth.json_response({"error": "Not found"}, code=404)
+    path = server_state.ROOT / "assets" / name
+    if not path.is_file():
+        return server_auth.json_response({"error": "Not found"}, code=404)
+    return server_auth.json_response(path.read_bytes(), kind=content_type, code=200)
+
+
 def register_routes(app):
+    app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)
     app.add_url_rule('/pairing/accept', methods=['POST'], view_func=panel_pairing)
     app.add_url_rule('/api/radar/knock', methods=['POST'], view_func=api_radar_knock)

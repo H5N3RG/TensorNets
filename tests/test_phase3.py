@@ -476,9 +476,9 @@ class NodeAndSetupTest(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "cpu")
 
     def test_ui_has_hardware_controls(self):
-        html = (ROOT / "ui.html").read_text(encoding="utf-8")
+        combined = (ROOT / "ui.html").read_text(encoding="utf-8") + "\n" + (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
         for needle in ('id="role-precision"', 'id="role-merge-device"', 'value="xpu"', 'value="mps"', "workerHardware"):
-            self.assertIn(needle, html)
+            self.assertIn(needle, combined)
 
 
 if __name__ == "__main__":

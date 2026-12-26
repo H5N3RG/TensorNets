@@ -270,9 +270,8 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
     def test_ui_html_has_no_missing_dom_ids(self):
         html = (config.ROOT / "ui.html").read_text(encoding="utf-8")
         html_ids = set(re.findall(r'\bid=["\']([^"\']+)["\']', html))
-        script_idx = html.find("<script>")
-        self.assertGreater(script_idx, 0)
-        script = html[script_idx:]
+        script = (config.ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+        self.assertGreater(len(script), 100)
         referenced = set(re.findall(r"\$\(['\"]([A-Za-z0-9_-]+)['\"]\)", script))
         missing = sorted(referenced - html_ids)
         self.assertEqual(missing, [], f"Missing DOM IDs in ui.html: {missing}")
