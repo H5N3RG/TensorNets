@@ -16,6 +16,7 @@ import config
 import core
 import server
 import server_state
+import server_training
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
@@ -373,7 +374,7 @@ class MergeDeviceTest(ApiTestBase):
                                       "hyperparameters": {"eval_rounds": 2, "steps": {"router": 2}}})
         server_state.settings["training"] = t
         (self.root / "corpus.txt").write_bytes(b"merge device test corpus text " * 400)
-        rid, rdir, _ = server.ensure_active_run()
+        rid, rdir, _ = server_training.ensure_active_run()
         core.seed_all(0)
         (rdir / "trunk.pt").write_bytes(core.pack(core.Trunk(t), kind="trunk", run_id=rid, training=t))
         for i in range(2):
@@ -391,18 +392,18 @@ class MergeDeviceTest(ApiTestBase):
             return orig(*a, **kw)
 
         with mock.patch.object(core, "evaluate", spy):
-            server.merge(rid)
+            server_training.merge(rid)
         self.assertTrue(server_state.result["status"].startswith("Done"), server_state.result)
         self.assertEqual(server_state.result["device"], "cpu")
         self.assertTrue(seen and set(seen) == {"cpu"})
-        self.assertTrue((server.run_dir_for(rid) / "merged.safetensors").is_file())
+        self.assertTrue((server_training.run_dir_for(rid) / "merged.safetensors").is_file())
 
     def test_merge_device_resolution(self):
         server_state.settings["hardware"]["merge_device"] = "auto"
-        self.assertEqual(server.merge_device()[0], core.device("auto"))
+        self.assertEqual(server_training.merge_device()[0], core.device("auto"))
         with Backends(xpu=True):
             server_state.settings["hardware"]["merge_device"] = "xpu"
-            self.assertEqual(server.merge_device()[0], "xpu")
+            self.assertEqual(server_training.merge_device()[0], "xpu")
 
 
 class NodeAndSetupTest(unittest.TestCase):

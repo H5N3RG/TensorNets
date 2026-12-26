@@ -10,6 +10,7 @@ import agent
 import config
 import server
 import server_state
+import server_training
 
 
 class HarnessPersistenceTest(unittest.TestCase):
@@ -153,8 +154,8 @@ class HarnessPersistenceTest(unittest.TestCase):
     def test_metrics_persist_and_reload(self):
         run_id, rdir = self.make_run()
         server_state.active_run_id = run_id
-        server.curve("trunk", 1, 2.5, run_id=run_id)
-        server.curve("trunk", 2, 2.1, run_id=run_id)
+        server_training.curve("trunk", 1, 2.5, run_id=run_id)
+        server_training.curve("trunk", 2, 2.1, run_id=run_id)
         path = rdir / "metrics.jsonl"
         self.assertTrue(path.is_file())
         lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -199,7 +200,7 @@ class HarnessPersistenceTest(unittest.TestCase):
 
     def test_legacy_flat_run_metrics_path(self):
         (server_state.RUN / "trunk.pt").write_bytes(b"legacy")
-        server.curve("trunk", 3, 1.25, run_id="legacy")
+        server_training.curve("trunk", 3, 1.25, run_id="legacy")
         self.assertTrue((server_state.RUN / "metrics.jsonl").is_file())
         resp = self.client.get("/api/runs/legacy/metrics", headers=self.headers)
         self.assertEqual(resp.status_code, 200)

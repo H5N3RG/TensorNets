@@ -35,6 +35,7 @@ import radar
 import tokenizer
 import server_auth
 import server_state
+import server_training
 
 
 
@@ -115,344 +116,48 @@ def own_capabilities():
     return server_state.coordinator_capabilities
 
 
-def corpus_path(training=None):
-    t = training or server_state.settings["training"]
-    rel = t["corpus"]["path"]
-    p = Path(rel)
-    return p if p.is_absolute() else server_state.ROOT / p
 
 
-def shards_dir_path(training=None):
-    t = training or server_state.settings["training"]
-    rel = (t.get("corpus") or {}).get("shards_dir") or ""
-    if not rel:
-        return None
-    p = Path(rel)
-    return p if p.is_absolute() else server_state.ROOT / p
 
 
-def corpus_sha256(training=None):
-    sdir = shards_dir_path(training)
-    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
-        return hashlib.sha256((sdir / dataset.MANIFEST_NAME).read_bytes()).hexdigest()
-    p = corpus_path(training)
-    if not p.is_file():
-        return ""
-    return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def corpus_ready(training=None):
-    t = training or server_state.settings["training"]
-    sdir = shards_dir_path(t)
-    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
-        return True
-    p = corpus_path(t)
-    min_b = t["corpus"]["min_bytes"]
-    return p.is_file() and p.stat().st_size >= min_b
 
 
-def has_legacy_files():
-    return any(server_state.RUN.glob("*.pt")) or (server_state.RUN / "merged.safetensors").is_file()
 
 
-def valid_run_id(value):
-    if not isinstance(value, str) or value in (".", "..") or not server_state._RUN_ID_RE.match(value):
-        raise ValueError("Invalid run_id")
-    return value
 
 
-def run_dir_for(run_id):
-    if run_id == "legacy":
-        return server_state.RUN
-    valid_run_id(run_id)
-    return server_state.RUN / run_id
 
 
-def load_run_meta(run_id):
-    if run_id == "legacy":
-        t = config.default_training()
-        return {
-            "run_id": "legacy",
-            "arch_hash": server_state.DEFAULT_ARCH_HASH,
-            "training": t,
-            "corpus_sha256": "",
-            "created_at": "",
-        }
-    rdir = run_dir_for(run_id)
-    meta_file = rdir / "run.json"
-    if not meta_file.is_file():
-        raise ValueError(f"Unknown run: {run_id}")
-    data = json.loads(meta_file.read_text(encoding="utf-8"))
-    data["training"] = config.validate_training(data["training"])
-    data["arch_hash"] = config.arch_hash(data["training"])
-    return data
 
 
-def list_runs():
-    runs = []
-    if server_state.RUN.is_dir():
-        for d in sorted(server_state.RUN.iterdir(), key=lambda p: p.name, reverse=True):
-            if d.is_dir() and (d / "run.json").is_file():
-                try:
-                    meta = load_run_meta(d.name)
-                    runs.append({
-                        "run_id": d.name,
-                        "arch_hash": meta["arch_hash"],
-                        "created_at": meta.get("created_at", ""),
-                        "legacy": False,
-                    })
-                except Exception:
-                    pass
-    if has_legacy_files():
-        runs.append({
-            "run_id": "legacy",
-            "arch_hash": server_state.DEFAULT_ARCH_HASH,
-            "created_at": "",
-            "legacy": True,
-        })
-    return runs
 
 
-def detect_initial_run():
-    want_hash = config.arch_hash(server_state.settings["training"])
-    for r in list_runs():
-        if r["arch_hash"] == want_hash:
-            server_state.active_run_id = r["run_id"]
-            return server_state.active_run_id
-    server_state.active_run_id = None
-    return None
 
 
-def active_run_dir():
-    if server_state.active_run_id is None:
-        return None
-    return run_dir_for(server_state.active_run_id)
 
 
-def ensure_active_run():
-    """Return (run_id, run_dir, training) for the active config, creating run/<run_id>/ if needed."""
-    training = config.validate_training(server_state.settings["training"])
-    ah = config.arch_hash(training)
-    if server_state.active_run_id is not None:
-        try:
-            meta = load_run_meta(server_state.active_run_id)
-            if meta["arch_hash"] == ah:
-                rdir = run_dir_for(server_state.active_run_id)
-                rdir.mkdir(parents=True, exist_ok=True)
-                return server_state.active_run_id, rdir, meta["training"]
-        except ValueError:
-            pass
-    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    base_id = f"{ts}-{ah[:8]}"
-    run_id = base_id
-    suffix = 2
-    while (server_state.RUN / run_id).exists():
-        run_id = f"{base_id}-{suffix}"
-        suffix += 1
-    rdir = server_state.RUN / run_id
-    rdir.mkdir(parents=True, exist_ok=False)
-    meta = {
-        "run_id": run_id,
-        "arch_hash": ah,
-        "training": training,
-        "corpus_sha256": corpus_sha256(),
-        "created_at": ts,
-    }
-    (rdir / "run.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    server_state.active_run_id = run_id
-    server_state.event("Coordinator", f"Created run {run_id} ({config.arch_summary(training)})")
-    return run_id, rdir, training
 
 
-def allowed_upload_names(training):
-    n_experts = len(training["experts"])
-    return {"trunk", "baseline", *(f"expert{i}" for i in range(n_experts))}
 
 
-def num_experts():
-    return len(server_state.settings["training"]["experts"])
 
 
-detect_initial_run()
+server_training.detect_initial_run()
 server_state.restore_persisted_history()
 
 
-def shards(training=None, *, run_dir=None):
-    t = training or server_state.settings["training"]
-    n = len(t["experts"])
-    hp = t["hyperparameters"]
-    sdir = shards_dir_path(t)
-    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
-        ds = dataset.ShardDataset(sdir)
-        return ds.split(n=n, train_val_split=hp["train_val_split"], ctx_len=t["model"]["ctx_len"])
-    raw = corpus_path(t).read_bytes()
-    if (t.get("tokenizer") or {}).get("type", "byte") == "bpe":
-        rdir = run_dir or active_run_dir()
-        if rdir is not None:
-            tok = tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=corpus_path(t))
-        else:
-            found = tokenizer.resolve_tokenizer_path(t)
-            tok = tokenizer.BPETokenizer.from_file(found) if found else tokenizer.BPETokenizer.train([corpus_path(t)], vocab_size=t["tokenizer"]["vocab_size"])
-        data = np.asarray(tok.encode(raw), dtype=np.int64)
-    else:
-        data = raw
-    return core.split(
-        data,
-        n=n,
-        train_val_split=hp["train_val_split"],
-        ctx_len=t["model"]["ctx_len"],
-    )
 
 
-def merge_device():
-    """Resolve hardware.merge_device for merge/evaluation, falling back to cpu with a log note."""
-    with server_state.lock:
-        want = (server_state.settings.get("hardware") or {}).get("merge_device", "auto")
-        precision = (server_state.settings.get("hardware") or {}).get("precision", "auto")
-    dev = core.resolve_device_or_cpu(want, log=lambda m: server_state.event("Merge", m, "WARN"), purpose=f"Merge device {want!r}")
-    return dev, precision
 
 
-def merge(run_id):
-    try:
-        server_state.result.clear()
-        mdev, mprec = merge_device()
-        mprec_resolved, mnote = core.resolve_precision(mprec, mdev)
-        server_state.event("Merge", f"Merge and evaluation on {mdev} ({core.backend_of(mdev)}), precision {mprec_resolved}" + (f" ({mnote})" if mnote else ""))
-        server_state.result["device"] = mdev
-        server_state.result["status"] = "Evaluating experts …"
-        server_state.event("Merge", "Evaluating experts against the trunk")
-        meta = load_run_meta(run_id)
-        training = meta["training"]
-        rdir = run_dir_for(run_id)
-        n_experts = len(training["experts"])
-        d_model = training["model"]["d_model"]
-        ctx_len = training["model"]["ctx_len"]
-        hp = training["hyperparameters"]
-        eval_rounds = hp["eval_rounds"]
-        eval_bs = hp["eval_batch_size"]
-        seed = hp["seed"]
-
-        sh = shards(training, run_dir=rdir)
-        run_tok = tokenizer.ensure_run_tokenizer(training, rdir, corpus_path=corpus_path(training) if corpus_path(training).is_file() else None)
-        trunk = core.unpack(
-            core.Trunk(training),
-            (rdir / "trunk.pt").read_bytes(),
-            expected_training=training,
-            label="trunk.pt",
-        ).eval().to(mdev)
-        trunk.requires_grad_(False)
-
-        good, good_slots, gate = [], [], []
-        for i in range(n_experts):
-            f = rdir / f"expert{i}.pt"
-            if not f.exists():
-                continue
-            e = core.unpack(
-                core.expert(i, training),
-                f.read_bytes(),
-                expected_training=training,
-                label=f"expert{i}.pt",
-            ).eval().requires_grad_(False).to(mdev)
-            a = core.evaluate(lambda x: core.logits(trunk, x), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-            b = core.evaluate(lambda x: core.logits(trunk, x, [e]), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-            # Keep legacy response keys for compatibility with existing panels.
-            gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
-            server_state.event("Merge", f"Expert {i}: Loss {a:.4f} → {b:.4f}; {'accepted' if b < a else 'rejected'}")
-            if b < a:
-                good.append(e)
-                good_slots.append(i)
-        server_state.result["gate"] = gate
-        val = core.join_shards(v for _, v in sh)
-        tr = core.join_shards(t for t, _ in sh)
-        router = None
-        if len(good) > 1:
-            server_state.result["status"] = "Training router …"
-            server_state.event("Merge", "Training router for accepted experts")
-            core.seed_all(seed)
-            router = nn.Linear(d_model, len(good)).to(mdev)
-            core.train(
-                router.parameters(),
-                lambda x: core.logits(trunk, x, good, router),
-                tr,
-                hp["steps"]["router"],
-                mdev,
-                lambda s, n, l: curve("router", s, l),
-                lr=hp["lr"]["router"],
-                size=hp["batch_size"]["router"],
-                ctx_len=ctx_len,
-                grad_clip=hp["grad_clip"],
-                weight_decay=hp["weight_decay"],
-                seed=seed,
-                precision=mprec_resolved,
-                grad_accum_steps=hp.get("grad_accum_steps", 1),
-                warmup_steps=hp.get("warmup_steps", 0),
-                min_lr_ratio=hp.get("min_lr_ratio", 1.0),
-            )
-        server_state.result["stamm"] = core.evaluate(lambda x: core.logits(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-        server_state.result["merged"] = core.evaluate(lambda x: core.logits(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-        base = rdir / "baseline.pt"
-        if base.exists():
-            m = core.unpack(
-                core.baseline_model(training),
-                base.read_bytes(),
-                expected_training=training,
-                label="baseline.pt",
-            ).eval().to(mdev)
-            tr_m, exps, rtr = core.baseline_parts(m, n_experts)
-            server_state.result["baseline"] = core.evaluate(lambda x: core.logits(tr_m, x, exps, rtr), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-        server_state.result["snapshot"] = inference.export_merged(
-            rdir / "merged.safetensors",
-            trunk,
-            good_slots,
-            good,
-            router,
-            training=training,
-            run_id=run_id,
-            corpus_sha256=meta.get("corpus_sha256") or corpus_sha256(training),
-            tokenizer_sha256=run_tok.sha256(),
-        )
-        server_state.result["status"] = f"Done: {len(good)} experts accepted; Safetensors saved."
-        server_state.event("Merge", server_state.result["status"])
-    except Exception as ex:
-        server_state.result["status"] = f"Error: {ex}"
-        server_state.event("Merge", str(ex), "ERROR")
 
 
-def curve(name, step, loss, run_id=None):
-    with server_state.lock:
-        c = server_state.curves.setdefault(name, [])
-        if c and step <= c[-1][0]:
-            c.clear()
-        c.append([step, round(loss, 4)])
-        rid = run_id or server_state.active_run_id
-    try:
-        rdir = server_state._persist_dir_for(rid)
-        if rdir is not None:
-            rdir.mkdir(parents=True, exist_ok=True)
-            server_state._append_jsonl(rdir / server_state.METRICS_FILE, {
-                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "run_id": rid,
-                "name": str(name),
-                "step": int(step),
-                "loss": round(float(loss), 6),
-            })
-    except Exception:
-        pass
 
 
-def valid_name(value):
-    if not isinstance(value, str) or not value.strip() or len(value) > 80 or any(ord(c) < 32 for c in value):
-        raise ValueError("Invalid worker name")
-    return value.strip()
 
 
-def merge_job(run_id):
-    try:
-        merge(run_id)
-    finally:
-        with server_state.lock:
-            server_state.merge_running = False
 
 
 app = Flask(__name__, static_folder=None)
@@ -964,21 +669,6 @@ def run_federation_loop(stop):
 app.config["MAX_CONTENT_LENGTH"] = 50_000_000
 
 
-def _handle_upload(rdir, run_id, training, name, raw):
-    if name not in allowed_upload_names(training):
-        return {"error": f"Invalid upload artifact name: {name}"}, 400
-    meta, _ = core.inspect_checkpoint(raw)
-    core.verify_checkpoint_arch(meta, training, label=f"{name}.pt")
-    if meta is not None and run_id != "legacy" and meta.get("run_id") and meta["run_id"] != run_id:
-        raise ValueError(f"Checkpoint run_id ({meta['run_id']}) does not match target run ({run_id}).")
-    with server_state.lock:
-        rdir.mkdir(parents=True, exist_ok=True)
-        path = rdir / f"{name}.pt"
-        tmp = rdir / f".{name}.tmp"
-        tmp.write_bytes(raw)
-        os.replace(tmp, path)
-    server_state.event("Coordinator", f"Weights uploaded: {name} ({len(raw):,} Bytes)")
-    return {}, 200
 
 
 class H:
@@ -1022,12 +712,12 @@ class H:
                     return s.send({"error": "Method not allowed"}, code=405)
                 if action == "upload" and request.method != "POST":
                     return s.send({"error": "Method not allowed"}, code=405)
-                meta = load_run_meta(rid)
-                rdir = run_dir_for(rid)
+                meta = server_training.load_run_meta(rid)
+                rdir = server_training.run_dir_for(rid)
                 if action == "corpus":
-                    if not corpus_ready(meta["training"]):
+                    if not server_training.corpus_ready(meta["training"]):
                         return s.send({"error": "Corpus missing"}, code=409)
-                    return s.send(corpus_path(meta["training"]).read_bytes(), "application/octet-stream")
+                    return s.send(server_training.corpus_path(meta["training"]).read_bytes(), "application/octet-stream")
                 if action == "trunk":
                     tpath = rdir / "trunk.pt"
                     if not tpath.exists():
@@ -1045,7 +735,7 @@ class H:
                     if size > 2_500_000_000:
                         return s.send({"error": "Request too large"}, code=413)
                     raw = request.get_data(cache=False)
-                    body, code = _handle_upload(rdir, rid, meta["training"], q.get("name", ""), raw)
+                    body, code = server_training._handle_upload(rdir, rid, meta["training"], q.get("name", ""), raw)
                     return s.send(body, code=code)
             except (ValueError, KeyError, TypeError) as ex:
                 return s.send({"error": str(ex)}, code=400)
@@ -1334,7 +1024,7 @@ class H:
                         smp["usable"] = smp["bytes"] >= min_b
                     return s.send({
                         "samples": samples,
-                        "corpus_ready": corpus_ready(),
+                        "corpus_ready": server_training.corpus_ready(),
                         "corpus_source": server_state.settings["training"]["corpus"]["source"],
                     })
             if u.path == "/api/corpus/sample":
@@ -1355,12 +1045,12 @@ class H:
                 with server_state.lock:
                     if server_state.jobs or server_state.active or server_state.merge_running:
                         return s.send({"error": "A job is running"}, code=409)
-                    if corpus_ready() and not replace:
+                    if server_training.corpus_ready() and not replace:
                         return s.send({"error": "Corpus already exists; confirm replacement"}, code=409)
-                    rdir = active_run_dir()
-                    if corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
+                    rdir = server_training.active_run_dir()
+                    if server_training.corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
                         return s.send({"error": "Weights already exist: do not change the corpus during an experiment"}, code=409)
-                    dst = corpus_path()
+                    dst = server_training.corpus_path()
                     if dst.resolve() == src.resolve():
                         pass
                     else:
@@ -1371,7 +1061,7 @@ class H:
                     config.save({**server_state.settings, "training": training})
                     server_state.settings["training"] = training
                 server_state.event("Coordinator", f"Starter corpus loaded: {sample_id} ({len(data):,} Bytes)")
-                return s.send({"bytes": len(data), "sample": sample_id, "corpus_ready": corpus_ready(), "sha256": corpus_sha256()})
+                return s.send({"bytes": len(data), "sample": sample_id, "corpus_ready": server_training.corpus_ready(), "sha256": server_training.corpus_sha256()})
             if u.path == "/api/training":
                 if request.method in ("POST", "PUT"):
                     d = json.loads(raw)
@@ -1430,13 +1120,13 @@ class H:
                             "busy": server_state.active.get(n),
                             "error": server_state.worker_errors.get(n, ""),
                         }
-                    rdir = active_run_dir()
+                    rdir = server_training.active_run_dir()
                     files = [f.stem for f in rdir.glob("*.pt")] if rdir is not None and rdir.is_dir() else []
                     inf_models = inference.available(rdir) if rdir is not None and rdir.is_dir() else []
                     state_curves = server_state.curves
                     curves_run_id = server_state.active_run_id if server_state.curves else None
                     if not server_state.curves:
-                        fallback_rid = server_state.active_run_id if (server_state.active_run_id and (run_dir_for(server_state.active_run_id) / server_state.METRICS_FILE).is_file()) else server_state.latest_persisted_run_id(server_state.METRICS_FILE)
+                        fallback_rid = server_state.active_run_id if (server_state.active_run_id and (server_training.run_dir_for(server_state.active_run_id) / server_state.METRICS_FILE).is_file()) else server_state.latest_persisted_run_id(server_state.METRICS_FILE)
                         if fallback_rid:
                             _, loaded_curves = server_state.load_run_metrics(fallback_rid)
                             if loaded_curves:
@@ -1449,14 +1139,14 @@ class H:
                         "result": server_state.result,
                         "queued": server_state.jobs,
                         "files": files,
-                        "corpus_ready": corpus_ready(),
+                        "corpus_ready": server_training.corpus_ready(),
                         "merge_running": server_state.merge_running,
                         "roles": config.roles_compat_view(server_state.settings),
                         "inference_models": inf_models,
                         "run_id": server_state.active_run_id,
                         "arch_hash": config.arch_hash(server_state.settings["training"]),
                         "training": server_state.settings["training"],
-                        "runs": list_runs(),
+                        "runs": server_training.list_runs(),
                         "hardware": dict(server_state.settings["hardware"]),
                         "capabilities": own_capabilities(),
                     })
@@ -1505,7 +1195,7 @@ class H:
                     })
             if u.path == "/api/join":
                 d = json.loads(raw)
-                name = valid_name(d["name"])
+                name = server_training.valid_name(d["name"])
                 port = d["port"]
                 if type(port) is not int or not 1 <= port <= 65535:
                     raise ValueError("Invalid worker port")
@@ -1522,7 +1212,7 @@ class H:
                 server_state.event(name, f"Registered · {peer}")
                 return s.send({"registered": True, "name": name})
             if u.path == "/api/model":
-                rdir = active_run_dir()
+                rdir = server_training.active_run_dir()
                 path = (rdir / "merged.safetensors") if rdir is not None else (server_state.RUN / "merged.safetensors")
                 if not path.is_file():
                     return s.send({"error": "Merge the model first"}, code=409)
@@ -1535,7 +1225,7 @@ class H:
                         return s.send({"error": "Coordinator is busy; wait for training or merge to finish"}, code=409)
                     if not server_state.inference_lock.acquire(blocking=False):
                         return s.send({"error": "Inference is already running"}, code=409)
-                    rdir = active_run_dir()
+                    rdir = server_training.active_run_dir()
                 try:
                     if rdir is None or not rdir.is_dir():
                         raise ValueError("This model variant has not been trained or saved yet")
@@ -1549,7 +1239,7 @@ class H:
                 d = json.loads(raw)
                 address = d["address"]
                 host, port, info = pairing.inspect(address, server_state.active_address["bind_host"])
-                name = valid_name(info["name"])
+                name = server_training.valid_name(info["name"])
                 peer = f"{host}:{port}"
                 with server_state.lock:
                     old = server_state.settings["workers"].get(name, {})
@@ -1567,10 +1257,10 @@ class H:
                 return s.send({"name": name, "endpoint": peer, "paired": True})
             if u.path == "/api/worker":
                 d = json.loads(raw)
-                name = valid_name(d["name"])
+                name = server_training.valid_name(d["name"])
                 slot = d.get("slot")
                 enabled = d["enabled"]
-                n_exp = num_experts()
+                n_exp = server_training.num_experts()
                 if type(enabled) is not bool or (slot is not None and (type(slot) is not int or not 0 <= slot < n_exp)):
                     raise ValueError(f"Invalid worker selection (slot must be 0..{n_exp - 1})")
                 if enabled and slot is None:
@@ -1588,11 +1278,11 @@ class H:
                 return s.send({})
             if u.path == "/api/poll":
                 d = json.loads(raw)
-                name = valid_name(d["name"])
+                name = server_training.valid_name(d["name"])
                 req_peer_id = request.headers.get("X-Peer-Id", "").strip()
                 slot = d.get("slot")
                 proto = d.get("protocol", 1)
-                n_exp = num_experts()
+                n_exp = server_training.num_experts()
                 if slot is not None and (type(slot) is not int or not 0 <= slot < n_exp):
                     raise ValueError(f"Invalid slot (expected 0..{n_exp - 1})")
                 with server_state.lock:
@@ -1641,7 +1331,7 @@ class H:
                     return s.send({"job": job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)
-                name = valid_name(d["name"])
+                name = server_training.valid_name(d["name"])
                 req_peer_id = request.headers.get("X-Peer-Id", "").strip()
                 with server_state.lock:
                     if req_peer_id and name not in server_state.nodes:
@@ -1659,7 +1349,7 @@ class H:
                     pj = server_state.active.get(d.get("name")) or server_state.jobs.get(d.get("name"))
                     if isinstance(pj, dict):
                         progress_run = pj.get("run_id")
-                curve(d["job"], d["step"], d["loss"], run_id=progress_run)
+                server_training.curve(d["job"], d["step"], d["loss"], run_id=progress_run)
                 server_state.event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN")
                 with server_state.lock:
                     if d["name"] in server_state.nodes:
@@ -1667,7 +1357,7 @@ class H:
                 return s.send({})
             if u.path == "/api/job-done":
                 d = json.loads(raw)
-                name = valid_name(d["name"])
+                name = server_training.valid_name(d["name"])
                 with server_state.lock:
                     completed_job = server_state.active.pop(name, None)
                     if d.get("error"):
@@ -1683,13 +1373,13 @@ class H:
                 typ = d["type"]
                 if typ not in {"trunk", "expert", "baseline", "merge"}:
                     raise ValueError("Unknown job type")
-                if not corpus_ready():
+                if not server_training.corpus_ready():
                     return s.send({"error": "Upload a corpus in the panel first"}, code=409)
                 # Validate that corpus can be split for the configured architecture.
-                shards(server_state.settings["training"])
+                server_training.shards(server_state.settings["training"])
                 if typ == "merge":
                     with server_state.lock:
-                        rdir = active_run_dir()
+                        rdir = server_training.active_run_dir()
                         if rdir is None or not (rdir / "trunk.pt").exists():
                             return s.send({"error": "Train the trunk first"}, code=409)
                         if server_state.merge_running or server_state.active or server_state.jobs or server_state.inference_lock.locked():
@@ -1697,14 +1387,14 @@ class H:
                         server_state.merge_running = True
                         rid = server_state.active_run_id
                     server_state.event("Coordinator", "Merge started")
-                    threading.Thread(target=merge_job, args=(rid,), daemon=True).start()
+                    threading.Thread(target=server_training.merge_job, args=(rid,), daemon=True).start()
                     return s.send({})
                 with server_state.lock:
                     if typ == "expert":
-                        rdir = active_run_dir()
+                        rdir = server_training.active_run_dir()
                         if rdir is None or not (rdir / "trunk.pt").exists():
                             return s.send({"error": "Train the trunk first"}, code=409)
-                    name = valid_name(d["node"])
+                    name = server_training.valid_name(d["node"])
                     pref = server_state.settings["workers"].get(name)
                     if not pref or not pref["enabled"] or pref["slot"] is None:
                         return s.send({"error": "Enable the worker and assign a slot first"}, code=409)
@@ -1736,12 +1426,12 @@ class H:
                     steps = int(d.get("steps") or default_steps)
                     if not 1 <= steps <= 1_000_000:
                         raise ValueError("Invalid step count")
-                    rid, rdir_active, run_training = ensure_active_run()
+                    rid, rdir_active, run_training = server_training.ensure_active_run()
                     if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
                         tokenizer.ensure_run_tokenizer(
                             run_training,
                             rdir_active,
-                            corpus_path=corpus_path(run_training) if corpus_path(run_training).is_file() else None,
+                            corpus_path=server_training.corpus_path(run_training) if server_training.corpus_path(run_training).is_file() else None,
                         )
                     run_ah = config.arch_hash(run_training)
                     job_id = f"j-{next(server_state._job_seq):06d}"
@@ -1779,30 +1469,30 @@ class H:
                 with server_state.lock:
                     if server_state.jobs or server_state.active or server_state.merge_running:
                         return s.send({"error": "A job is running"}, code=409)
-                    if corpus_ready() and q.get("replace") != "yes":
+                    if server_training.corpus_ready() and q.get("replace") != "yes":
                         return s.send({"error": "Corpus already exists; confirm replacement"}, code=409)
-                    rdir = active_run_dir()
-                    if corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
+                    rdir = server_training.active_run_dir()
+                    if server_training.corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
                         return s.send({"error": "Weights already exist: do not change the corpus during an experiment"}, code=409)
-                    dst = corpus_path()
+                    dst = server_training.corpus_path()
                     temp = dst.parent / ".corpus-upload.tmp"
                     temp.write_bytes(raw)
                     os.replace(temp, dst)
                 server_state.event("Coordinator", f"Corpus saved ({len(raw):,} Bytes)")
                 return s.send({"bytes": len(raw)})
             if u.path == "/api/corpus":
-                if not corpus_ready():
+                if not server_training.corpus_ready():
                     return s.send({"error": "Corpus missing"}, code=409)
-                return s.send(corpus_path().read_bytes(), "application/octet-stream")
+                return s.send(server_training.corpus_path().read_bytes(), "application/octet-stream")
             if u.path == "/api/trunk":
-                rdir = active_run_dir()
+                rdir = server_training.active_run_dir()
                 if rdir is None or not (rdir / "trunk.pt").exists():
                     return s.send({"error": "Trunk missing"}, code=409)
                 return s.send((rdir / "trunk.pt").read_bytes(), "application/octet-stream")
             if u.path == "/api/upload":
                 with server_state.lock:
-                    rid, rdir, run_training = ensure_active_run()
-                body, code = _handle_upload(rdir, rid, run_training, q.get("name", ""), raw)
+                    rid, rdir, run_training = server_training.ensure_active_run()
+                body, code = server_training._handle_upload(rdir, rid, run_training, q.get("name", ""), raw)
                 return s.send(body, code=code)
             return s.send({"error": "Unknown endpoint"}, code=404)
         except (ValueError, KeyError, TypeError) as ex:
@@ -1896,7 +1586,7 @@ def panel_pairing():
 def federation_artifact_transfer(run_id, name):
     """Direct Coordinator-to-Coordinator artifact transfer authenticated by lease token (or local X-Token)."""
     h = H()
-    if not valid_run_id(run_id) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) or ".." in name:
+    if not server_training.valid_run_id(run_id) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) or ".." in name:
         return h.send({"error": "Invalid run_id or artifact name"}, code=400)
     lease_tok = request.headers.get("X-Lease-Token", "")
     local_tok = request.headers.get("X-Token", "")
@@ -1913,8 +1603,8 @@ def federation_artifact_transfer(run_id, name):
     fed_dir = server_state.RUN / run_id / "federation"
     if request.method == "GET":
         candidates = [fed_dir / name, server_state.RUN / run_id / name]
-        if name == "corpus.txt" and corpus_ready():
-            candidates.append(corpus_path())
+        if name == "corpus.txt" and server_training.corpus_ready():
+            candidates.append(server_training.corpus_path())
         target = next((p for p in candidates if p.is_file()), None)
         if target is None:
             return h.send({"error": f"Artifact not found: {name}"}, code=404)
@@ -1967,15 +1657,15 @@ def list_openai_models():
     seen = set()
     with server_state.lock:
         act_id = server_state.active_run_id
-    runs = list_runs()
+    runs = server_training.list_runs()
     by_id = {r["run_id"]: r for r in runs}
 
     def add_run_variants(rid, prefix):
-        rdir = run_dir_for(rid)
+        rdir = server_training.run_dir_for(rid)
         if not rdir.is_dir():
             return
         try:
-            meta = load_run_meta(rid)
+            meta = server_training.load_run_meta(rid)
             training = meta["training"]
             ah = meta["arch_hash"]
         except Exception:
@@ -2028,27 +1718,27 @@ def resolve_openai_model(requested):
     name = str(requested or "").strip()
     if not name or name in ("default", "tensornets", "tensornets:default"):
         first = models[0]
-        return first["run_id"], run_dir_for(first["run_id"]), first["variant"], first["id"]
+        return first["run_id"], server_training.run_dir_for(first["run_id"]), first["variant"], first["id"]
 
     for m in models:
         if m["id"] == name:
-            return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+            return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
 
     if ":" in name:
         prefix, variant = name.split(":", 1)
         if prefix == "tensornets":
             for m in models:
                 if m["variant"] == variant:
-                    return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+                    return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
         else:
             for m in models:
                 if m["run_id"] == prefix and m["variant"] == variant:
-                    return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+                    return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
     else:
         # Plain variant name like "merged", "trunk", "expert0", "baseline"
         for m in models:
             if m["variant"] == name:
-                return m["run_id"], run_dir_for(m["run_id"]), m["variant"], m["id"]
+                return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
 
     raise KeyError(f"Model '{name}' not found")
 
@@ -2621,14 +2311,14 @@ def _agent_tool_assign_worker_slots(args):
 
 
 def _corpus_status(training):
-    sdir = shards_dir_path(training)
+    sdir = server_training.shards_dir_path(training)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
         return {"ready": True, "path": str(sdir), "bytes": size, "kind": "shards"}
-    p = corpus_path(training)
+    p = server_training.corpus_path(training)
     size = p.stat().st_size if p.is_file() else 0
     return {
-        "ready": corpus_ready(training),
+        "ready": server_training.corpus_ready(training),
         "path": str(p),
         "bytes": size,
         "min_bytes": training["corpus"]["min_bytes"],
@@ -2712,7 +2402,7 @@ def _agent_tool_training_preflight(args):
         blockers.append(f"Corpus is missing or too small: {corpus['path']}")
     else:
         try:
-            shards(training)
+            server_training.shards(training)
         except Exception as ex:
             blockers.append(f"Corpus cannot be split for the configured architecture: {ex}")
     if not roles.get("coordinator", True):
@@ -2737,7 +2427,7 @@ def _agent_tool_training_preflight(args):
 
 def _agent_tool_list_runs(args):
     runs = []
-    for r in list_runs():
+    for r in server_training.list_runs():
         rdir = server_state._persist_dir_for(r["run_id"])
         runs.append({
             **r,
@@ -2753,7 +2443,7 @@ def _agent_tool_get_run_metrics(args):
     if not rid:
         rid = server_state.active_run_id or server_state.latest_persisted_run_id(server_state.METRICS_FILE) or ""
         if not rid:
-            runs = list_runs()
+            runs = server_training.list_runs()
             rid = runs[0]["run_id"] if runs else ""
     if not rid:
         return {"run_id": None, "curves": {}, "summary": {}, "records": [], "persisted": False, "message": "No runs found."}
@@ -3281,7 +2971,7 @@ def api_runs_list():
     if err:
         return err
     runs = []
-    for r in list_runs():
+    for r in server_training.list_runs():
         rdir = server_state._persist_dir_for(r["run_id"])
         runs.append({
             **r,
@@ -3575,7 +3265,7 @@ if __name__ == "__main__":
     ap.add_argument("--local-worker-name", default=f"{socket.gethostname()} (lokal)")
     ap.add_argument("--local-worker-device", type=str, default="auto", help="auto, cpu, cuda, cuda:<index>, xpu, xpu:<index> or mps")
     a = ap.parse_args()
-    server_state.local_worker_name = valid_name(a.local_worker_name)
+    server_state.local_worker_name = server_training.valid_name(a.local_worker_name)
     if a.no_local_worker:
         server_state.settings["roles"]["worker"] = False
     try:
@@ -3594,7 +3284,7 @@ if __name__ == "__main__":
     print(f"Panel: http://{cfg['network']['advertise_host']}:{port} (Bind: {host}:{port})", flush=True)
     if a.print_token:
         print(f"Token: {server_state.TOKEN}", flush=True)
-    if not corpus_ready():
+    if not server_training.corpus_ready():
         print("No corpus found; upload one in the panel.", flush=True)
     # Bind first; do not spawn a local worker if the service port is unusable.
     server = create_server(app, host=host, port=port, threads=8, max_request_body_size=50_000_000)

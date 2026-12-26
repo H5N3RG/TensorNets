@@ -15,6 +15,7 @@ import core
 import inference
 import server
 import server_state
+import server_training
 
 
 def tiny_training(n_experts=2, d_model=32, n_layers=2, n_heads=4, ctx_len=16, seed=7):
@@ -410,7 +411,7 @@ class CoordinatorApiSmokeTest(unittest.TestCase):
     def test_legacy_run_detection(self):
         # Put a legacy flat trunk.pt in run/
         (self.run_dir / "trunk.pt").write_bytes(core.pack(core.Trunk()))
-        server.detect_initial_run()
+        server_training.detect_initial_run()
         st = self.client.get("/api/state", headers=self.headers).get_json()
         self.assertEqual(st["run_id"], "legacy")
         self.assertIn("trunk", st["files"])

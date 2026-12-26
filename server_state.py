@@ -39,9 +39,9 @@ def _persist_dir_for(run_id):
     """Directory that holds per-run metrics/logs (legacy flat runs live directly in run/)."""
     if not run_id:
         return None
-    import server
+    import server_training
     try:
-        return server.run_dir_for(run_id)
+        return server_training.run_dir_for(run_id)
     except ValueError:
         return None
 
@@ -91,11 +91,11 @@ def read_jsonl(path):
 
 
 def _run_exists(run_id):
-    import server
+    import server_training
     if run_id == "legacy":
-        return server.has_legacy_files() or (RUN / METRICS_FILE).is_file() or (RUN / LOGS_FILE).is_file()
+        return server_training.has_legacy_files() or (RUN / METRICS_FILE).is_file() or (RUN / LOGS_FILE).is_file()
     try:
-        server.valid_run_id(run_id)
+        server_training.valid_run_id(run_id)
     except ValueError:
         return False
     return (RUN / run_id / "run.json").is_file()
@@ -103,9 +103,9 @@ def _run_exists(run_id):
 
 def latest_persisted_run_id(filename):
     """Most recent run (by creation time, then name) that has the given persisted file."""
-    import server
+    import server_training
     best = None
-    for r in server.list_runs():
+    for r in server_training.list_runs():
         rdir = _persist_dir_for(r["run_id"])
         if rdir is None or not (rdir / filename).is_file():
             continue
@@ -117,12 +117,12 @@ def latest_persisted_run_id(filename):
 
 def _log_target_run_id():
     """Run that new log entries are persisted to: the active run, else the most recent run."""
-    import server
+    import server_training
     if active_run_id is not None:
         return active_run_id
     if _persist_state["log_run_id"] and _run_exists(_persist_state["log_run_id"]):
         return _persist_state["log_run_id"]
-    runs = server.list_runs()
+    runs = server_training.list_runs()
     if not runs:
         return None
     best = max(runs, key=lambda r: (str(r.get("created_at") or ""), r["run_id"]))

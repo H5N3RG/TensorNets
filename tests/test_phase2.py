@@ -14,6 +14,7 @@ import config
 import core
 import server
 import server_state
+import server_training
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
@@ -188,7 +189,7 @@ class StarterCorpusApiTest(ApiTestBase):
 
     def test_sample_activation_blocked_once_weights_exist(self):
         self.assertEqual(self.client.post("/api/corpus/sample", headers=self.headers, json={}).status_code, 200)
-        rid, rdir, _ = server.ensure_active_run()
+        rid, rdir, _ = server_training.ensure_active_run()
         (rdir / "trunk.pt").write_bytes(b"x")
         r = self.client.post("/api/corpus/sample?replace=yes", headers=self.headers, json={})
         self.assertEqual(r.status_code, 409)
