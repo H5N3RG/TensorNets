@@ -36,6 +36,8 @@ import tokenizer
 import server_auth
 import server_state
 import server_training
+import server_federation
+import server_openai
 import server_workers
 
 
@@ -120,6 +122,8 @@ server_state.restore_persisted_history()
 
 
 app = Flask(__name__, static_folder=None)
+server_federation.register_routes(app)
+server_openai.register_routes(app)
 
 
 
@@ -161,277 +165,13 @@ broker.register_broker_routes(
 
 
 
-def _default_http_json(method, url, payload=None, headers=None, timeout=10):
-    hdrs = dict(headers or {})
-    data = None
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as ex:
-        raw = ex.read().decode("utf-8", errors="replace")
-        try:
-            body = json.loads(raw) if raw.strip() else {"error": str(ex)}
-        except ValueError:
-            body = {"error": raw or str(ex)}
-        return ex.code, body
 
 
-class FederationClient:
-    """Outbound Coordinator -> Broker client and lease-token registry."""
-
-    def __init__(self, http_fn=None):
-        self._lock = threading.RLock()
-        self._http = http_fn or _default_http_json
-        self.network_id = None
-        self.registered_broker_url = ""
-        self.last_heartbeat = None
-        self.last_error = ""
-        self.pending_leases = {}
-        self.active_leases = {}
-        self.requested_runs = {}
-        self.lease_tokens = {}  # token -> {run_id, lease_id, expires_at}
-
-    def _broker_endpoint(self):
-        with server_state.lock:
-            brk = dict(server_state.settings["broker"])
-            url = config.active_broker_url(server_state.settings)
-            net_name = brk.get("network_name") or socket.gethostname()
-            adv = f"http://{server_state.settings['network']['advertise_host']}:{server_state.active_address['port']}"
-        return url, brk, net_name, adv
-
-    def is_configured(self):
-        with server_state.lock:
-            if not server_state.settings["roles"].get("coordinator"):
-                return False
-            brk = server_state.settings["broker"]
-            if not brk.get("enabled"):
-                return False
-            url = config.active_broker_url(server_state.settings)
-            tok = brk.get("token", "")
-        if not url:
-            return False
-        if tok:
-            return True
-        return server_state.radar_manager.get_outbound_auth(url) is not None
-
-    def _call(self, method, path, payload=None):
-        url, brk, _, _ = self._broker_endpoint()
-        if not url:
-            raise ValueError("No active Broker URL is configured.")
-        tok = brk.get("token", "")
-        peer_auth = server_state.radar_manager.get_outbound_auth(url)
-        headers = {}
-        if peer_auth is not None:
-            headers["X-Peer-Id"] = peer_auth[0]
-            headers["X-Peer-Secret"] = peer_auth[1]
-        elif tok:
-            headers["X-Broker-Token"] = tok
-        else:
-            raise ValueError("Broker is not authenticated: connect via Radar & Firewall or configure a broker token.")
-        full_url = f"{url}{path}"
-        code, data = self._http(method, full_url, payload=payload, headers=headers)
-        if code >= 400:
-            msg = data.get("error", f"Broker HTTP {code}") if isinstance(data, dict) else f"Broker HTTP {code}"
-            raise RuntimeError(msg)
-        return data
-
-    def register_lease_token(self, run_id, lease_id, token, expires_at=None):
-        if not token or not run_id:
-            return
-        with self._lock:
-            self.lease_tokens[token] = {
-                "run_id": run_id,
-                "lease_id": lease_id,
-                "expires_at": expires_at or (time.time() + 3600),
-            }
-
-    def authorize_lease_token(self, run_id, provided_token):
-        if not isinstance(provided_token, str) or not provided_token:
-            return False
-        now = time.time()
-        with self._lock:
-            for tok, info in list(self.lease_tokens.items()):
-                if info.get("expires_at", 0) < now:
-                    del self.lease_tokens[tok]
-                    continue
-                if info["run_id"] == run_id and secrets.compare_digest(tok.encode("utf-8"), provided_token.encode("utf-8")):
-                    return True
-        return False
-
-    def register(self):
-        url, brk, net_name, adv = self._broker_endpoint()
-        payload = {
-            "name": net_name,
-            "advertise_url": adv,
-            "inference_base_url": f"{adv}/v1",
-            "inference_models": advertised_inference_models(),
-            "capabilities": server_workers.aggregate_worker_capabilities(),
-            "share_capacity": bool(brk.get("share_capacity", True)),
-            "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
-        }
-        with self._lock:
-            if self.network_id and self.registered_broker_url == url:
-                payload["network_id"] = self.network_id
-        try:
-            res = self._call("POST", "/api/broker/v1/networks/register", payload)
-            with self._lock:
-                self.network_id = res["network_id"]
-                self.registered_broker_url = url
-                self.last_heartbeat = time.time()
-                self.last_error = ""
-            server_state.event("Federation", f"Registered network {net_name} ({self.network_id}) with {url}")
-            return res
-        except Exception as ex:
-            with self._lock:
-                self.last_error = str(ex)
-            raise
-
-    def heartbeat(self):
-        url, brk, _, adv = self._broker_endpoint()
-        with self._lock:
-            nid = self.network_id
-            reg_url = self.registered_broker_url
-        if not nid or reg_url != url:
-            self.register()
-            with self._lock:
-                nid = self.network_id
-        payload = {
-            "advertise_url": adv,
-            "inference_base_url": f"{adv}/v1",
-            "inference_models": advertised_inference_models(),
-            "capabilities": server_workers.aggregate_worker_capabilities(),
-            "share_capacity": bool(brk.get("share_capacity", True)),
-            "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
-        }
-        try:
-            res = self._call("POST", f"/api/broker/v1/networks/{nid}/heartbeat", payload)
-        except Exception as ex:
-            with self._lock:
-                self.last_error = str(ex)
-            raise
-        pending = res.get("pending_leases") or []
-        active_list = res.get("active_leases") or []
-        with self._lock:
-            self.last_heartbeat = time.time()
-            self.last_error = ""
-            self.pending_leases = {l["lease_id"]: l for l in pending}
-            self.active_leases = {l["lease_id"]: l for l in active_list}
-            for l in pending + active_list:
-                self.register_lease_token(l.get("run_id"), l.get("lease_id"), l.get("lease_token"), l.get("expires_at"))
-        if brk.get("auto_accept_leases"):
-            for l in pending:
-                try:
-                    self.accept_lease(l["lease_id"])
-                except Exception as ex:
-                    server_state.event("Federation", f"Auto-accept failed for {l['lease_id']}: {ex}", "WARN")
-        return res
-
-    def request_run(self, *, training=None, requested_slots=None, resource_requirements=None, artifacts=None, include_requester=False):
-        with server_state.lock:
-            t_spec = training if training is not None else server_state.settings["training"]
-        t_spec = config.validate_training(t_spec)
-        with self._lock:
-            nid = self.network_id or ""
-        payload = {
-            "requester_network_id": nid,
-            "training": t_spec,
-            "arch_hash": config.arch_hash(t_spec),
-            "include_requester": bool(include_requester),
-        }
-        if requested_slots is not None:
-            payload["requested_slots"] = requested_slots
-        if resource_requirements is not None:
-            payload["resource_requirements"] = resource_requirements
-        if artifacts is not None:
-            payload["artifacts"] = artifacts
-        res = self._call("POST", "/api/broker/v1/runs/request", payload)
-        with self._lock:
-            self.requested_runs[res["run_id"]] = res
-            for l in res.get("leases") or []:
-                self.register_lease_token(res["run_id"], l.get("lease_id"), l.get("lease_token"), l.get("expires_at"))
-        server_state.event("Federation", f"Requested federated run {res['run_id']} ({res.get('status')})")
-        return res
-
-    def accept_lease(self, lease_id):
-        res = self._call("POST", f"/api/broker/v1/leases/{lease_id}/accept", {})
-        lease = res.get("lease")
-        if lease:
-            with self._lock:
-                self.pending_leases.pop(lease_id, None)
-                self.active_leases[lease_id] = lease
-                self.register_lease_token(lease.get("run_id"), lease_id, lease.get("lease_token"), lease.get("expires_at"))
-        server_state.event("Federation", f"Accepted lease {lease_id}")
-        return res
-
-    def decline_lease(self, lease_id, reason=""):
-        res = self._call("POST", f"/api/broker/v1/leases/{lease_id}/decline", {"reason": reason})
-        with self._lock:
-            self.pending_leases.pop(lease_id, None)
-            self.active_leases.pop(lease_id, None)
-        server_state.event("Federation", f"Declined lease {lease_id}")
-        return res
-
-    def report_lease_status(self, lease_id, status, metrics=None):
-        payload = {"status": status}
-        if metrics is not None:
-            payload["metrics"] = metrics
-        res = self._call("POST", f"/api/broker/v1/leases/{lease_id}/status", payload)
-        lease = res.get("lease")
-        if lease:
-            with self._lock:
-                if status in ("done", "failed"):
-                    self.active_leases.pop(lease_id, None)
-                else:
-                    self.active_leases[lease_id] = lease
-        return res
-
-    def register_artifact(self, run_id, descriptor):
-        return self._call("POST", f"/api/broker/v1/runs/{run_id}/artifacts", descriptor)
-
-    def fetch_broker_runs(self):
-        return self._call("GET", "/api/broker/v1/runs")
-
-    def discover_inference_models(self):
-        return self._call("GET", "/api/broker/v1/inference/models")
-
-    def status(self):
-        url, brk, net_name, _ = self._broker_endpoint()
-        with self._lock:
-            return {
-                "configured": self.is_configured(),
-                "broker_url": url,
-                "network_name": net_name,
-                "network_id": self.network_id,
-                "registered": bool(self.network_id and self.registered_broker_url == url),
-                "last_heartbeat": self.last_heartbeat,
-                "last_error": self.last_error,
-                "pending_leases": list(self.pending_leases.values()),
-                "active_leases": list(self.active_leases.values()),
-                "requested_runs": list(self.requested_runs.values()),
-            }
 
 
-server_state.federation = FederationClient()
+server_state.federation = server_federation.FederationClient()
 
 
-def run_federation_loop(stop):
-    """Periodic outbound heartbeat loop when Coordinator federation is enabled."""
-    while not stop.is_set():
-        if server_state.federation.is_configured():
-            try:
-                server_state.federation.heartbeat()
-            except Exception as ex:
-                server_state.event("Federation", f"Broker heartbeat error: {ex}", "WARN")
-            with server_state.lock:
-                interval = max(1, int(server_state.settings["broker"].get("heartbeat_interval_s", 15)))
-            stop.wait(interval)
-        else:
-            stop.wait(2.0)
 app.config["MAX_CONTENT_LENGTH"] = 50_000_000
 
 
@@ -1324,60 +1064,6 @@ def panel_pairing():
             return h.send({"error": "Invalid pairing request"}, code=400)
 
 
-@app.route("/api/federation/runs/<run_id>/artifacts/<name>", methods=["GET", "PUT", "POST"])
-def federation_artifact_transfer(run_id, name):
-    """Direct Coordinator-to-Coordinator artifact transfer authenticated by lease token (or local X-Token)."""
-    h = H()
-    if not server_training.valid_run_id(run_id) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) or ".." in name:
-        return h.send({"error": "Invalid run_id or artifact name"}, code=400)
-    lease_tok = request.headers.get("X-Lease-Token", "")
-    local_tok = request.headers.get("X-Token", "")
-    authorized = (
-        server_state.federation.authorize_lease_token(run_id, lease_tok)
-        or secrets.compare_digest(local_tok.encode("utf-8"), server_state.TOKEN.encode("utf-8"))
-        or server_state.radar_manager.verify_peer_request(
-            request.headers.get("X-Peer-Id", ""),
-            request.headers.get("X-Peer-Secret", ""),
-        )
-    )
-    if not authorized:
-        return h.send({"error": "Invalid or expired lease token"}, code=403)
-    fed_dir = server_state.RUN / run_id / "federation"
-    if request.method == "GET":
-        candidates = [fed_dir / name, server_state.RUN / run_id / name]
-        if name == "corpus.txt" and server_training.corpus_ready():
-            candidates.append(server_training.corpus_path())
-        target = next((p for p in candidates if p.is_file()), None)
-        if target is None:
-            return h.send({"error": f"Artifact not found: {name}"}, code=404)
-        data = target.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        return Response(
-            data,
-            status=200,
-            content_type="application/octet-stream",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-                "X-Artifact-Sha256": digest,
-            },
-        )
-    size = request.content_length or 0
-    if size < 0 or size > 50_000_000:
-        return h.send({"error": "Artifact too large (max 50 MB)"}, code=413)
-    raw = request.get_data(cache=False)
-    if len(raw) > 50_000_000:
-        return h.send({"error": "Artifact too large (max 50 MB)"}, code=413)
-    digest = hashlib.sha256(raw).hexdigest()
-    expected = (request.headers.get("X-Artifact-Sha256") or request.args.get("sha256") or "").strip().lower()
-    if expected and not secrets.compare_digest(digest, expected):
-        return h.send({"error": f"Artifact sha256 mismatch: expected {expected}, got {digest}"}, code=400)
-    fed_dir.mkdir(parents=True, exist_ok=True)
-    dst = fed_dir / name
-    tmp = fed_dir / f".{name}.{secrets.token_hex(4)}.tmp"
-    tmp.write_bytes(raw)
-    os.replace(tmp, dst)
-    return h.send({"run_id": run_id, "name": name, "sha256": digest, "size_bytes": len(raw)}, code=200)
 
 
 
@@ -1386,273 +1072,22 @@ def federation_artifact_transfer(run_id, name):
 
 
 
-def _run_created_unix(rdir):
-    try:
-        return int(rdir.stat().st_mtime)
-    except OSError:
-        return int(time.time())
 
 
-def list_openai_models():
-    """List all locally available trained variants in OpenAI /v1/models format."""
-    entries = []
-    seen = set()
-    with server_state.lock:
-        act_id = server_state.active_run_id
-    runs = server_training.list_runs()
-    by_id = {r["run_id"]: r for r in runs}
-
-    def add_run_variants(rid, prefix):
-        rdir = server_training.run_dir_for(rid)
-        if not rdir.is_dir():
-            return
-        try:
-            meta = server_training.load_run_meta(rid)
-            training = meta["training"]
-            ah = meta["arch_hash"]
-        except Exception:
-            training = None
-            ah = by_id.get(rid, {}).get("arch_hash", "")
-        created = _run_created_unix(rdir)
-        for m in inference.available(rdir, training=training):
-            mid = f"{prefix}:{m['id']}"
-            if mid in seen:
-                continue
-            seen.add(mid)
-            entries.append({
-                "id": mid,
-                "object": "model",
-                "created": created,
-                "owned_by": "tensornets",
-                "run_id": rid,
-                "variant": m["id"],
-                "arch_hash": ah,
-            })
-
-    if act_id and act_id in by_id:
-        add_run_variants(act_id, "tensornets")
-    elif runs:
-        add_run_variants(runs[0]["run_id"], "tensornets")
-
-    for r in runs:
-        add_run_variants(r["run_id"], r["run_id"])
-    return entries
 
 
-def advertised_inference_models():
-    """Compact model list advertised by this Coordinator to a Federation Broker."""
-    return [
-        {
-            "id": m["id"],
-            "run_id": m["run_id"],
-            "variant": m["variant"],
-            "arch_hash": m["arch_hash"],
-        }
-        for m in list_openai_models()
-    ]
 
 
-def resolve_openai_model(requested):
-    """Resolve an OpenAI model string to (run_id, run_dir, variant, resolved_model_id)."""
-    models = list_openai_models()
-    if not models:
-        raise KeyError("No trained models are available yet")
-    name = str(requested or "").strip()
-    if not name or name in ("default", "tensornets", "tensornets:default"):
-        first = models[0]
-        return first["run_id"], server_training.run_dir_for(first["run_id"]), first["variant"], first["id"]
-
-    for m in models:
-        if m["id"] == name:
-            return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
-
-    if ":" in name:
-        prefix, variant = name.split(":", 1)
-        if prefix == "tensornets":
-            for m in models:
-                if m["variant"] == variant:
-                    return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
-        else:
-            for m in models:
-                if m["run_id"] == prefix and m["variant"] == variant:
-                    return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
-    else:
-        # Plain variant name like "merged", "trunk", "expert0", "baseline"
-        for m in models:
-            if m["variant"] == name:
-                return m["run_id"], server_training.run_dir_for(m["run_id"]), m["variant"], m["id"]
-
-    raise KeyError(f"Model '{name}' not found")
 
 
-def _run_openai_generate(model_name, prompt, *, max_tokens=128, temperature=0.8, top_k=40, seed=42, stop=None):
-    with server_state.lock:
-        if not server_state.settings["roles"].get("coordinator"):
-            return None, server_auth._openai_error("This instance's coordinator role is disabled", code=409, err_type="server_error")
-        if server_state.merge_running or server_state.local_worker_name in server_state.active:
-            return None, server_auth._openai_error("Coordinator is busy; wait for training or merge to finish", code=409, err_type="server_error")
-        if not server_state.inference_lock.acquire(blocking=False):
-            return None, server_auth._openai_error("Inference is already running", code=409, err_type="server_error")
-    try:
-        try:
-            rid, rdir, variant, resolved_id = resolve_openai_model(model_name)
-        except KeyError as ex:
-            return None, server_auth._openai_error(str(ex), code=404, err_type="invalid_request_error", err_code="model_not_found")
-        generated = inference.generate(
-            rdir,
-            variant,
-            prompt,
-            max_bytes=max_tokens,
-            temperature=temperature,
-            top_k=top_k,
-            seed=seed,
-            stop=stop,
-            max_limit=2048,
-        )
-        generated["resolved_model"] = resolved_id
-        generated["run_id"] = rid
-        server_state.event("Inference", f"/v1 {resolved_id}: {generated['generated_tokens']} tokens in {generated['seconds']} s")
-        return generated, None
-    except ValueError as ex:
-        return None, server_auth._openai_error(str(ex), code=400)
-    except Exception as ex:
-        server_state.event("Inference", f"/v1 error: {ex}", "ERROR")
-        return None, server_auth._openai_error(str(ex), code=500, err_type="server_error")
-    finally:
-        server_state.inference_lock.release()
 
 
-def _parse_openai_json():
-    size = request.content_length or 0
-    if size < 0 or size > 2_000_000:
-        return None, server_auth._openai_error("Request body too large", code=413)
-    raw = request.get_data(cache=False)
-    if len(raw) > 2_000_000:
-        return None, server_auth._openai_error("Request body too large", code=413)
-    try:
-        d = json.loads(raw) if raw.strip() else {}
-    except Exception:
-        return None, server_auth._openai_error("Invalid JSON body", code=400)
-    if not isinstance(d, dict):
-        return None, server_auth._openai_error("Request body must be a JSON object", code=400)
-    if d.get("stream"):
-        return None, server_auth._openai_error("Streaming (stream=true) is not supported yet; set stream=false.", code=400)
-    return d, None
 
 
-@app.route("/v1/models", methods=["GET"])
-def openai_list_models():
-    err = server_auth._authorize_openai(request)
-    if err:
-        return err
-    return H().send({"object": "list", "data": list_openai_models()})
 
 
-@app.route("/v1/completions", methods=["POST"])
-def openai_completions():
-    err = server_auth._authorize_openai(request)
-    if err:
-        return err
-    d, perr = _parse_openai_json()
-    if perr:
-        return perr
-    prompt = d.get("prompt")
-    if isinstance(prompt, list):
-        if len(prompt) != 1 or not isinstance(prompt[0], str):
-            return server_auth._openai_error("prompt must be a string or single-element list of strings", code=400)
-        prompt = prompt[0]
-    if not isinstance(prompt, str) or not prompt.strip():
-        return server_auth._openai_error("prompt is required and must be a non-empty string", code=400)
-    max_tokens = d.get("max_tokens", 128)
-    temperature = d.get("temperature", 0.8)
-    top_k = d.get("top_k", 40)
-    seed = d.get("seed", 42)
-    stop = d.get("stop")
-    generated, gerr = _run_openai_generate(
-        d.get("model"),
-        prompt,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        top_k=top_k,
-        seed=seed,
-        stop=stop,
-    )
-    if gerr:
-        return gerr
-    pt = int(generated["prompt_tokens"])
-    ct = int(generated["generated_tokens"])
-    return H().send({
-        "id": f"cmpl-{secrets.token_hex(12)}",
-        "object": "text_completion",
-        "created": int(time.time()),
-        "model": generated["resolved_model"],
-        "choices": [
-            {
-                "text": generated["continuation"],
-                "index": 0,
-                "logprobs": None,
-                "finish_reason": generated["finish_reason"],
-            }
-        ],
-        "usage": {
-            "prompt_tokens": pt,
-            "completion_tokens": ct,
-            "total_tokens": pt + ct,
-        },
-    })
 
 
-@app.route("/v1/chat/completions", methods=["POST"])
-def openai_chat_completions():
-    err = server_auth._authorize_openai(request)
-    if err:
-        return err
-    d, perr = _parse_openai_json()
-    if perr:
-        return perr
-    try:
-        prompt = inference.format_chat_messages(d.get("messages"))
-    except ValueError as ex:
-        return server_auth._openai_error(str(ex), code=400)
-    max_tokens = d.get("max_tokens", 128)
-    temperature = d.get("temperature", 0.8)
-    top_k = d.get("top_k", 40)
-    seed = d.get("seed", 42)
-    stop = d.get("stop")
-    generated, gerr = _run_openai_generate(
-        d.get("model"),
-        prompt,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        top_k=top_k,
-        seed=seed,
-        stop=stop,
-    )
-    if gerr:
-        return gerr
-    pt = int(generated["prompt_tokens"])
-    ct = int(generated["generated_tokens"])
-    return H().send({
-        "id": f"chatcmpl-{secrets.token_hex(12)}",
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": generated["resolved_model"],
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": generated["continuation"],
-                },
-                "finish_reason": generated["finish_reason"],
-            }
-        ],
-        "usage": {
-            "prompt_tokens": pt,
-            "completion_tokens": ct,
-            "total_tokens": pt + ct,
-        },
-    })
 
 
 
@@ -1814,7 +1249,7 @@ def _agent_tool_get_federation_status(args):
 
 
 def _agent_tool_list_federated_models(args):
-    local_models = list_openai_models()
+    local_models = server_openai.list_openai_models()
     fed = {}
     try:
         fed = _internal_api("GET", "/api/federation/inference/models")
@@ -1831,7 +1266,7 @@ def _agent_tool_run_inference(args):
     max_tokens = int((args or {}).get("max_tokens") or 80)
     temperature = float((args or {}).get("temperature") if (args or {}).get("temperature") is not None else 0.8)
     if ":" in model:
-        generated, gerr = _run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature)
+        generated, gerr = server_openai._run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature)
         if gerr is not None:
             raise RuntimeError("Inference failed for requested model")
         return generated
@@ -2943,7 +2378,7 @@ if __name__ == "__main__":
     try:
         thread = threading.Thread(target=server_workers.run_local_worker, args=(stop, host, port, server_state.local_worker_name, a.local_worker_device), daemon=True)
         thread.start()
-        fed_thread = threading.Thread(target=run_federation_loop, args=(stop,), daemon=True)
+        fed_thread = threading.Thread(target=server_federation.run_federation_loop, args=(stop,), daemon=True)
         fed_thread.start()
         if server_state.settings["firewall"].get("lan_discovery", True) and os.environ.get("TN_NO_LAN_RADAR") != "1":
             server_state.lan_radar.start(port=server_state.settings["firewall"].get("lan_discovery_port", 8709))

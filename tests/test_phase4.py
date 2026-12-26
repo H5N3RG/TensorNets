@@ -17,6 +17,7 @@ import broker
 import cli
 import config
 import server
+import server_federation
 import server_state
 
 
@@ -65,7 +66,7 @@ def isolated_server(isolated_state, monkeypatch):
     monkeypatch.setattr(server_state.broker_service, "networks", {})
     monkeypatch.setattr(server_state.broker_service, "runs", {})
     monkeypatch.setattr(server_state.broker_service, "leases", {})
-    fed = server.FederationClient()
+    fed = server_federation.FederationClient()
     monkeypatch.setattr(server_state, "federation", fed)
     return server
 
@@ -388,7 +389,7 @@ def test_end_to_end_two_coordinators_one_broker_and_direct_artifact_transfer(iso
         "network_name": "coord-A",
         "share_capacity": False,
     })
-    coord_a_client = server.FederationClient(http_fn=broker_transport)
+    coord_a_client = server_federation.FederationClient(http_fn=broker_transport)
     server_state.federation = coord_a_client
     coord_a_http = server.app.test_client()
 
@@ -546,7 +547,7 @@ def test_broker_lease_ttl_expiry_and_auto_accept(isolated_server):
         "max_concurrent_leases": 5,
         "auto_accept_leases": True,
     })
-    fed = server.FederationClient(http_fn=b_transport)
+    fed = server_federation.FederationClient(http_fn=b_transport)
     server_state.federation = fed
     reg = fed.register()
 
