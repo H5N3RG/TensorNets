@@ -180,6 +180,189 @@ def _clean_metrics(raw):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Broker Index (tracker-style, read-only view for authenticated coordinators)
+# ---------------------------------------------------------------------------
+
+INDEX_NETWORK_FIELDS = (
+    "network_id", "network_name", "status", "online", "last_seen",
+    "worker_count", "online_workers", "hardware", "runs",
+)
+INDEX_HARDWARE_FIELDS = ("backends", "precisions", "total_vram_gb", "total_ram_gb")
+INDEX_RUN_FIELDS = (
+    "run_id", "label", "kind", "status", "model_parameters", "model_size",
+    "slots_total", "slots_occupied", "slots_free",
+)
+INDEX_TOP_FIELDS = ("generated_at", "offline_timeout_s", "networks", "summary")
+INDEX_SUMMARY_FIELDS = ("total_networks", "online_networks", "offline_networks", "total_workers")
+
+_INDEX_RUN_STATUSES = ("open", "running")
+_INDEX_RUN_KINDS = ("local", "federated")
+_INDEX_BACKENDS = frozenset({"cuda", "rocm", "xpu", "mps", "cpu", "directml", "vulkan"})
+_INDEX_PRECISIONS = frozenset({"fp32", "fp16", "bf16", "fp8", "int8", "int4", "tf32"})
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+_IPV4_RE = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
+_IPV6_RE = re.compile(r"(?:[0-9a-fA-F]{0,4}:){2,}[0-9a-fA-F:.]{0,}")
+_MAX_INDEX_RUNS = 64
+
+
+def _contains_address_or_path(text):
+    """True if text looks like it embeds an IP address, URL, or filesystem path."""
+    if _IPV4_RE.search(text) or "://" in text or "/" in text or "\\" in text:
+        return True
+    m = _IPV6_RE.search(text)
+    return bool(m and ":" in m.group(0))
+
+
+def safe_network_name(name):
+    """Return a display-safe network name (redacts IP addresses, URLs, and paths)."""
+    text = "".join(c for c in str(name or "") if ord(c) >= 32 and ord(c) != 127).strip()[:64]
+    if not text:
+        return "unnamed-network"
+    if _contains_address_or_path(text):
+        return "redacted-network"
+    return text
+
+
+def format_model_size(params):
+    n = int(params or 0)
+    if n <= 0:
+        return "unknown"
+    if n >= 1_000_000_000:
+        return f"{n / 1_000_000_000:.2f}B params"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M params"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}K params"
+    return f"{n} params"
+
+
+def _nonneg_int(value, maximum=10_000_000_000_000_000):
+    if type(value) is bool:
+        return 0
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if type(value) is not int or value < 0:
+        return 0
+    return min(value, maximum)
+
+
+def _nonneg_float(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    v = float(value)
+    if v != v or v < 0 or v == float("inf"):
+        return 0.0
+    return round(v, 2)
+
+
+def clean_index_runs(raw):
+    """Sanitize coordinator-advertised run summaries; returns None if not a list."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for item in raw[:_MAX_INDEX_RUNS]:
+        if not isinstance(item, dict):
+            continue
+        run_id = str(item.get("run_id", "") or "").strip()
+        if not _SAFE_ID_RE.match(run_id) or ".." in run_id or _contains_address_or_path(run_id):
+            continue
+        status = str(item.get("status", "") or "").strip().lower()
+        if status not in _INDEX_RUN_STATUSES:
+            continue
+        total = _nonneg_int(item.get("slots_total"), 10_000)
+        occupied = min(_nonneg_int(item.get("slots_occupied"), 10_000), total)
+        out.append({
+            "run_id": run_id,
+            "kind": "local",
+            "status": status,
+            "model_parameters": _nonneg_int(item.get("model_parameters")),
+            "slots_total": total,
+            "slots_occupied": occupied,
+            "slots_free": total - occupied,
+        })
+    return out
+
+
+def _index_run_view(run):
+    kind = run.get("kind") if run.get("kind") in _INDEX_RUN_KINDS else "local"
+    status = run.get("status") if run.get("status") in _INDEX_RUN_STATUSES else "open"
+    params = _nonneg_int(run.get("model_parameters"))
+    total = _nonneg_int(run.get("slots_total"), 10_000)
+    occupied = min(_nonneg_int(run.get("slots_occupied"), 10_000), total)
+    run_id = str(run.get("run_id", ""))
+    if not _SAFE_ID_RE.match(run_id) or _contains_address_or_path(run_id):
+        run_id = "run"
+    return {
+        "run_id": run_id,
+        "label": "Federated run" if kind == "federated" else "Local run",
+        "kind": kind,
+        "status": status,
+        "model_parameters": params,
+        "model_size": format_model_size(params),
+        "slots_total": total,
+        "slots_occupied": occupied,
+        "slots_free": total - occupied,
+    }
+
+
+def _index_hardware_view(caps):
+    caps = caps if isinstance(caps, dict) else {}
+    backends = caps.get("backends") if isinstance(caps.get("backends"), list) else []
+    precisions = caps.get("precisions") if isinstance(caps.get("precisions"), list) else []
+    return {
+        "backends": sorted({b for b in backends if isinstance(b, str) and b in _INDEX_BACKENDS}),
+        "precisions": sorted({p for p in precisions if isinstance(p, str) and p in _INDEX_PRECISIONS}),
+        "total_vram_gb": _nonneg_float(caps.get("total_vram_gb")),
+        "total_ram_gb": _nonneg_float(caps.get("total_ram_gb")),
+    }
+
+
+def sanitize_index(raw):
+    """Rebuild a broker index response from the strict field allowlist.
+
+    Used by Coordinators before handing a (possibly untrusted or older) Broker
+    response to the UI, so unknown keys and unsafe strings never reach the panel.
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    networks = []
+    for net in raw.get("networks") if isinstance(raw.get("networks"), list) else []:
+        if not isinstance(net, dict):
+            continue
+        nid = str(net.get("network_id", "") or "")
+        if not _SAFE_ID_RE.match(nid) or _contains_address_or_path(nid):
+            nid = ""
+        online = bool(net.get("online")) and net.get("status") != "offline"
+        runs = []
+        for run in net.get("runs") if isinstance(net.get("runs"), list) else []:
+            if isinstance(run, dict):
+                runs.append(_index_run_view(run))
+        hw = net.get("hardware") if isinstance(net.get("hardware"), dict) else {}
+        networks.append({
+            "network_id": nid,
+            "network_name": safe_network_name(net.get("network_name", net.get("name", ""))),
+            "status": "online" if online else "offline",
+            "online": online,
+            "last_seen": _nonneg_float(net.get("last_seen")),
+            "worker_count": _nonneg_int(net.get("worker_count"), 100_000),
+            "online_workers": _nonneg_int(net.get("online_workers"), 100_000),
+            "hardware": _index_hardware_view(hw),
+            "runs": runs[:_MAX_INDEX_RUNS],
+        })
+    online_cnt = sum(1 for n in networks if n["online"])
+    return {
+        "generated_at": _nonneg_float(raw.get("generated_at")),
+        "offline_timeout_s": _nonneg_int(raw.get("offline_timeout_s"), 1_000_000),
+        "networks": networks,
+        "summary": {
+            "total_networks": len(networks),
+            "online_networks": online_cnt,
+            "offline_networks": len(networks) - online_cnt,
+            "total_workers": sum(n["online_workers"] for n in networks if n["online"]),
+        },
+    }
+
+
 class BrokerService:
     """Thread-safe in-memory Federation Broker control plane."""
 
@@ -409,6 +592,10 @@ class BrokerService:
                 "registered_at": existing["registered_at"] if existing else now,
                 "last_heartbeat": now,
             }
+            index_runs = clean_index_runs(body.get("runs")) if "runs" in body else None
+            if index_runs is None:
+                index_runs = list(existing.get("index_runs", [])) if existing else []
+            net["index_runs"] = index_runs
             self.networks[nid] = net
         self._on_event(f"Network registered: {name} ({nid})")
         return {
@@ -452,6 +639,10 @@ class BrokerService:
                 net["inference_base_url"] = _validate_http_url(body["inference_base_url"], "inference_base_url")
             if "inference_models" in body and body["inference_models"] is not None:
                 net["inference_models"] = _clean_inference_models(body["inference_models"])
+            if "runs" in body and body["runs"] is not None:
+                index_runs = clean_index_runs(body["runs"])
+                if index_runs is not None:
+                    net["index_runs"] = index_runs
             net["last_heartbeat"] = now
             self._expire_leases(now)
             pending = [
@@ -521,6 +712,88 @@ class BrokerService:
                     "total_vram_gb": round(total_vram, 2),
                     "total_ram_gb": round(total_ram, 2),
                     "backends": sorted(backends),
+                },
+            }
+
+    def _federated_index_runs(self, network_id):
+        """Open/running federated runs requested by this network, summarized safely."""
+        out = []
+        for run in self.runs.values():
+            if run.get("requester_network_id") != network_id:
+                continue
+            status = run.get("status")
+            if status in ("queued", "matched"):
+                view_status = "open"
+            elif status == "running":
+                view_status = "running"
+            else:
+                continue
+            requested = list(run.get("requested_slots") or [])
+            occupied_slots = {
+                self.leases[lid]["slot"]
+                for lid in run.get("lease_ids", [])
+                if lid in self.leases and self.leases[lid]["status"] in ("pending", "accepted", "running", "done")
+            }
+            total = len(requested)
+            occupied = len([s for s in requested if s in occupied_slots])
+            params = 0
+            try:
+                import core  # lazy: keeps the standalone Broker free of a hard torch dependency at import
+                params = int(core.count_parameters(run["training"])["total"])
+            except Exception:
+                params = 0
+            out.append({
+                "run_id": run["run_id"],
+                "kind": "federated",
+                "status": view_status,
+                "model_parameters": params,
+                "slots_total": total,
+                "slots_occupied": occupied,
+                "slots_free": max(0, total - occupied),
+            })
+        return out
+
+    def index(self):
+        """Tracker-style index of participating networks, built only from allowlisted fields.
+
+        Never includes tokens, URLs, IP addresses, filesystem paths, or corpus data.
+        """
+        now = self._now()
+        with self._lock:
+            self._expire_leases(now)
+            networks = []
+            for nid, net in sorted(self.networks.items(), key=lambda kv: str(kv[1].get("name", "")).lower()):
+                online = self._is_online(net, now)
+                caps = net.get("capabilities") or {}
+                runs = []
+                seen_ids = set()
+                for r in list(net.get("index_runs") or []) + self._federated_index_runs(nid):
+                    view = _index_run_view(r)
+                    if view["run_id"] in seen_ids:
+                        continue
+                    seen_ids.add(view["run_id"])
+                    runs.append(view)
+                networks.append({
+                    "network_id": nid if _SAFE_ID_RE.match(str(nid)) else "",
+                    "network_name": safe_network_name(net.get("name", "")),
+                    "status": "online" if online else "offline",
+                    "online": bool(online),
+                    "last_seen": round(float(net.get("last_heartbeat", 0.0) or 0.0), 2),
+                    "worker_count": _nonneg_int(caps.get("worker_count"), 100_000),
+                    "online_workers": _nonneg_int(caps.get("online_workers"), 100_000),
+                    "hardware": _index_hardware_view(caps),
+                    "runs": runs[:_MAX_INDEX_RUNS],
+                })
+            online_cnt = sum(1 for n in networks if n["online"])
+            return {
+                "generated_at": round(now, 2),
+                "offline_timeout_s": int(self.offline_timeout_s),
+                "networks": networks,
+                "summary": {
+                    "total_networks": len(networks),
+                    "online_networks": online_cnt,
+                    "offline_networks": len(networks) - online_cnt,
+                    "total_workers": sum(n["online_workers"] for n in networks if n["online"]),
                 },
             }
 
@@ -905,6 +1178,13 @@ def register_broker_routes(app, service, enabled_fn=None, peer_auth_fn=None):
         if err:
             return err
         return _json_response(service.list_networks(), code=200)
+
+    @app.route("/api/broker/v1/index", methods=["GET"])
+    def broker_index():
+        err = _guard()
+        if err:
+            return err
+        return _json_response(service.index(), code=200)
 
     @app.route("/api/broker/v1/inference/models", methods=["GET"])
     def broker_list_inference_models():

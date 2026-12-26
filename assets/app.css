@@ -1344,3 +1344,13 @@ details.advanced h3 {
   border-color:var(--accent,#1f7a53);
   box-shadow:0 0 0 2px #1f7a5330
 }
+
+/* Network -> Index (Broker tracker view) */
+.bidx-search{flex:1;min-width:220px}
+.bidx-scroll{overflow-x:auto;margin-top:10px}
+.bidx-table{width:100%;border-collapse:collapse;font-size:13px}
+.bidx-table th,.bidx-table td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border,#2a2f3a);vertical-align:top}
+.bidx-table th{font-weight:600;white-space:nowrap}
+.bidx-run{margin:0 0 6px}
+.bidx-run:last-child{margin-bottom:0}
+.bidx-empty{padding:18px;border:1px dashed var(--border,#2a2f3a);border-radius:8px;text-align:center}

@@ -48,6 +48,7 @@
 <div class="subtabs" role="tablist" aria-label="Network sections">
   <button type="button" role="tab" id="net-tab-btn-radar" data-net-tab="radar" aria-selected="true">Radar &amp; Firewall <span id="radar-subtab-badge" class="nav-badge" hidden>0</span></button>
   <button type="button" role="tab" id="net-tab-btn-federation" data-net-tab="federation" aria-selected="false">Federation / Broker</button>
+  <button type="button" role="tab" id="net-tab-btn-index" data-net-tab="index" aria-selected="false">Index</button>
   <button type="button" role="tab" id="net-tab-btn-bind" data-net-tab="bind" aria-selected="false">Bind &amp; Ports</button>
 </div>
 
@@ -130,6 +131,15 @@
 <div class="card" id="fed-broker-card" hidden><div class="cardhead"><h2>Broker Control Plane</h2><span id="fed-broker-summary" class="pill">0 networks</span></div><p class="small muted">This instance has the <b>Broker</b> role enabled. Coordinators authenticate with the Broker token below (separate from your local worker token).</p><div class="controls"><label class="field" style="flex:1">Broker token<input id="fed-broker-token" type="text" readonly></label><button id="fed-copy-broker-token" type="button" class="subtle">Copy token</button></div><h3>Connected networks</h3><div id="fed-networks-list" class="muted small">No networks registered yet.</div><h3>Broker runs</h3><div id="fed-broker-runs-list" class="muted small">No federated runs yet.</div></div>
 <div class="card"><div class="cardhead"><h2>Request federated run</h2><span class="small muted">Uses current training configuration</span></div><form id="fed-run-form"><div class="grid"><label class="field">Requested slots (blank = all experts)<input id="fed-req-slots" type="number" min="1" max="64" step="1" placeholder="All experts"></label><label class="field">Minimum VRAM (GB, optional)<input id="fed-req-vram" type="number" min="0" step="0.5" placeholder="Any"></label><label class="field">Preferred backend (optional)<select id="fed-req-backend"><option value="">Any backend</option><option value="cuda">CUDA</option><option value="rocm">ROCm</option><option value="xpu">Intel XPU</option><option value="mps">Apple MPS</option><option value="cpu">CPU</option></select></label><label class="field"><span><input id="fed-req-include-self" type="checkbox"> Allow matching own network</span><span class="small">Include this Coordinator if it shares capacity.</span></label></div><div class="controls"><button class="primary" type="submit">Request federated run</button><span id="fed-run-msg" class="status-text"></span></div></form><div id="fed-requested-runs" class="small muted" style="margin-top:10px"></div></div>
 <div class="card"><div class="cardhead"><h2>Leases</h2><span id="fed-lease-count" class="pill">0 leases</span></div><div id="fed-leases-list" class="muted small">No pending or active leases.</div></div>
+</div>
+
+<div id="net-panel-index" hidden>
+<div class="card"><div class="cardhead"><h2>Broker Index</h2><span id="bidx-state-pill" class="pill">Loading …</span></div>
+<p class="muted">Participating Coordinator networks known to the Broker, like a BitTorrent tracker. Read-only: shows network status, workers, aggregated hardware and open or running runs. Tokens, addresses, paths and corpus contents are never listed.</p>
+<div class="controls"><label class="field bidx-search">Search<input id="bidx-search" type="search" placeholder="Filter by network, status, hardware or run …" autocomplete="off"></label><button id="bidx-refresh" type="button" class="subtle">Refresh</button><span id="bidx-updated" class="small muted"></span></div>
+<p id="bidx-state" role="status" class="status-text"></p>
+<div id="bidx-table" class="bidx-scroll"></div>
+<p class="small muted" id="bidx-auto">Updates automatically while this view is open.</p></div>
 </div>
 
 <div id="net-panel-bind" hidden>

@@ -6,12 +6,13 @@ const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
 const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
 let currentNetTab='radar',radarFwLoaded=false;
 function setNetTab(tab) {
-  if(!['radar','federation','bind'].includes(tab))tab='radar';
+  if(!['radar','federation','index','bind'].includes(tab))tab='radar';
   currentNetTab=tab;
-  ['radar','federation','bind'].forEach(t=>{const btn=$('net-tab-btn-'+t),pnl=$('net-panel-'+t);if(btn)btn.setAttribute('aria-selected',String(t===tab));if(pnl)pnl.hidden=(t!==tab)});
+  ['radar','federation','index','bind'].forEach(t=>{const btn=$('net-tab-btn-'+t),pnl=$('net-panel-'+t);if(btn)btn.setAttribute('aria-selected',String(t===tab));if(pnl)pnl.hidden=(t!==tab)});
   if(tab==='radar')loadRadar(true).catch(()=>{});
   if(tab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);
-  if(tab==='bind')loadConfig().catch(e=>$('network-info').textContent=e.message)
+  if(tab==='bind')loadConfig().catch(e=>$('network-info').textContent=e.message);
+  if(tab==='index')loadBrokerIndex().catch(()=>{})
 }
 function page(p) {
   if(p==='federation') {
@@ -27,7 +28,8 @@ function page(p) {
   if(p==='network') {
     loadRadar(true).catch(()=>{});
     loadConfig().catch(e=>$('network-info').textContent=e.message);
-    if(currentNetTab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message)
+    if(currentNetTab==='federation')loadFederation(true).catch(e=>$('fed-config-msg').textContent=e.message);
+    if(currentNetTab==='index')loadBrokerIndex().catch(()=>{})
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
 if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
@@ -581,6 +583,42 @@ catch(e) {
 }
 };
 
+
+let bidxData=null,bidxLoading=false;
+function brokerIndexVisible(){const pg=$('page-network'),pnl=$('net-panel-index');return !!pg&&!pg.hidden&&currentNetTab==='index'&&!!pnl&&!pnl.hidden&&!document.hidden}
+function bidxTime(ts){const n=Number(ts);if(!n)return '–';const d=new Date(n*1000),age=Math.max(0,Math.round(Date.now()/1000-n));const rel=age<60?age+' s ago':(age<3600?Math.round(age/60)+' min ago':Math.round(age/3600)+' h ago');return d.toLocaleString()+' ('+rel+')'}
+function bidxHardware(n){const h=n.hardware||{},parts=[];const b=(h.backends||[]).map(x=>String(x).toUpperCase());if(b.length)parts.push(b.join('/'));if(h.total_vram_gb)parts.push(h.total_vram_gb+' GB VRAM');if(h.total_ram_gb)parts.push(h.total_ram_gb+' GB RAM');if((h.precisions||[]).length)parts.push((h.precisions||[]).join(', '));return parts.join(' · ')||'–'}
+function bidxRunsText(n){return (n.runs||[]).map(r=>[r.label,r.run_id,r.status,r.model_size,r.slots_occupied+'/'+r.slots_total].join(' ')).join(' ')}
+function bidxRunsHtml(n){const runs=n.runs||[];if(!runs.length)return '<span class="muted">No open or running runs</span>';return runs.map(r=>'<div class="bidx-run"><span class="pill '+(r.status==='running'?'warn':'')+'">'+esc(r.status)+'</span> <b>'+esc(r.label||'Run')+'</b> <span class="small muted">'+esc(r.run_id)+'</span><div class="small">'+esc(r.model_size||'unknown')+' · slots '+esc(r.slots_occupied??0)+' occupied / '+esc(r.slots_free??0)+' free ('+esc(r.slots_total??0)+' total)</div></div>').join('')}
+function renderBrokerIndex(){
+  const d=bidxData;if(!d)return;
+  const st=d.state||'unreachable',idx=d.index||{},nets=idx.networks||[],sum=idx.summary||{};
+  const pill=$('bidx-state-pill'),msg=$('bidx-state'),box=$('bidx-table');
+  pill.className='pill '+(st==='ok'?'good':(st==='empty'?'':'warn'));
+  pill.textContent={ok:'Broker reachable',empty:'Broker reachable · empty',no_broker:'No broker configured',unreachable:'Broker unreachable'}[st]||st;
+  if(st==='no_broker'){msg.textContent=d.message||'No broker configured.';box.innerHTML='<div class="bidx-empty"><b>No broker configured</b><div class="small muted">'+esc(d.message||'')+'</div></div>';return}
+  if(st==='unreachable'){msg.textContent=d.message||'Broker unreachable.';box.innerHTML='<div class="bidx-empty"><b>Broker unreachable</b><div class="small muted">'+esc(d.message||'')+'</div></div>';return}
+  if(st==='empty'||!nets.length){msg.textContent=d.message||'The Broker index is empty.';box.innerHTML='<div class="bidx-empty"><b>Index is empty</b><div class="small muted">The Broker is reachable, but no networks are registered yet.</div></div>';return}
+  const q=($('bidx-search').value||'').trim().toLowerCase();
+  const rows=nets.filter(n=>!q||[n.network_name,n.status,bidxHardware(n),bidxRunsText(n),String(n.worker_count??'')].join(' ').toLowerCase().includes(q));
+  msg.textContent=(sum.online_networks??0)+' online / '+(sum.total_networks??nets.length)+' networks · '+(sum.total_workers??0)+' online workers'+(d.source==='local_broker'?' · served by this instance\'s Broker':'')+(q?' · '+rows.length+' matching "'+q+'"':'');
+  if(!rows.length){box.innerHTML='<div class="bidx-empty muted">No networks match your search.</div>';return}
+  box.innerHTML='<table class="bidx-table"><thead><tr><th>Network</th><th>Status</th><th>Last seen</th><th>Workers</th><th>Hardware</th><th>Open / running runs</th></tr></thead><tbody>'+rows.map(n=>'<tr><td><b>'+esc(n.network_name)+'</b></td><td><span class="pill '+(n.online?'good':'warn')+'">'+esc(n.online?'online':'offline')+'</span></td><td class="small">'+esc(bidxTime(n.last_seen))+'</td><td>'+esc(n.online_workers??0)+' online / '+esc(n.worker_count??0)+'</td><td class="small">'+esc(bidxHardware(n))+'</td><td>'+bidxRunsHtml(n)+'</td></tr>').join('')+'</tbody></table>'
+}
+async function loadBrokerIndex(){
+  if(bidxLoading)return;
+  bidxLoading=true;
+  try{
+    bidxData=await api('/api/federation/index');
+  }catch(e){
+    bidxData={state:'unreachable',message:'Could not load the Broker index from this Coordinator: '+e.message,index:{networks:[]}}
+  }finally{bidxLoading=false}
+  renderBrokerIndex();
+  $('bidx-updated').textContent='Updated '+new Date().toLocaleTimeString()
+}
+$('bidx-refresh').onclick=()=>loadBrokerIndex();
+$('bidx-search').oninput=()=>renderBrokerIndex();
+document.addEventListener('visibilitychange',()=>{if(brokerIndexVisible())loadBrokerIndex().catch(()=>{})});
 let fedFormLoaded=false;
 async function loadFederation(force){
 const d=await api('/api/federation/status'),bc=d.broker_config||{},cl=d.client||{};
@@ -654,6 +692,7 @@ async function tick() {
     await loadRoles();
     await loadRadar(false).catch(()=>{});
     if(!$('page-network').hidden&&currentNetTab==='federation')await loadFederation(false)
+    if(brokerIndexVisible())await loadBrokerIndex()
   }
   catch(e) {
     $('status').textContent=e.message;

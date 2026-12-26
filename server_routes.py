@@ -96,7 +96,7 @@ class H:
                 server_state.event("Coordinator", f"{u.path}: {ex}", "ERROR")
                 return s.send({"error": str(ex)}, code=500)
 
-        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware", "/api/federation/status", "/api/federation/inference/models"}
+        get_paths = {"/api/logs", "/api/state", "/api/config", "/api/training", "/api/model", "/api/roles", "/api/corpus", "/api/trunk", "/api/schema", "/api/presets", "/api/samples", "/api/hardware", "/api/federation/status", "/api/federation/inference/models", "/api/federation/index"}
         post_paths = {"/api/config", "/api/training", "/api/infer", "/api/roles", "/api/hardware", "/api/remote", "/api/join", "/api/worker", "/api/pair", "/api/poll", "/api/progress", "/api/heartbeat", "/api/job-done", "/api/start", "/api/upload", "/api/corpus-upload", "/api/presets/apply", "/api/corpus/sample", "/api/federation/config", "/api/federation/register", "/api/federation/runs/request"}
         put_paths = {"/api/training"}
         all_paths = get_paths | post_paths | put_paths
@@ -237,7 +237,7 @@ class H:
                     server_state.pair_window.clear()
                 server_state.event("Instance", f"Remote coordinator {address}: {'Registration confirmed' if tok else 'Target saved'}")
                 return s.send(server_workers.role_status())
-            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/federation/status", "/api/federation/config", "/api/federation/inference/models"} and not server_state.settings["roles"]["coordinator"]:
+            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/federation/status", "/api/federation/config", "/api/federation/inference/models", "/api/federation/index"} and not server_state.settings["roles"]["coordinator"]:
                 return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
             if u.path == "/api/federation/status":
                 with server_state.lock:
@@ -252,6 +252,8 @@ class H:
                     "broker_runs": server_state.broker_service.list_runs() if brk_role else None,
                 }
                 return s.send(out_status)
+            if u.path == "/api/federation/index":
+                return s.send(server_state.federation.broker_index_for_ui())
             if u.path == "/api/federation/inference/models":
                 if server_state.federation.is_configured():
                     try:

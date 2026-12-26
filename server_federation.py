@@ -42,6 +42,54 @@ def _default_http_json(method, url, payload=None, headers=None, timeout=10):
         return ex.code, body
 
 
+def advertised_index_runs():
+    """Summarize this Coordinator's open/running local run for the Broker index.
+
+    Only safe scalars are reported: run id, status, parameter count and expert slot
+    occupancy. No corpus names, paths, worker names or addresses are included.
+    """
+    import core
+    with server_state.lock:
+        rid = server_state.active_run_id
+        if not rid:
+            return []
+        try:
+            meta = server_training.load_run_meta(rid)
+            rdir = server_training.run_dir_for(rid)
+        except (ValueError, OSError):
+            return []
+        training = meta["training"]
+        n_exp = len(training["experts"])
+        jobs = [j for j in [*server_state.jobs.values(), *server_state.active.values()] if isinstance(j, dict)]
+        run_jobs = [j for j in jobs if j.get("run_id", rid) == rid]
+        busy_slots = {j.get("slot") for j in run_jobs if j.get("type") == "expert"}
+        running = bool(run_jobs) or bool(server_state.merge_running)
+    occupied = 0
+    for i in range(n_exp):
+        done = False
+        try:
+            done = (rdir / f"expert{i}.pt").is_file()
+        except OSError:
+            done = False
+        if done or i in busy_slots:
+            occupied += 1
+    try:
+        params = int(core.count_parameters(training)["total"])
+    except Exception:
+        params = 0
+    free = max(0, n_exp - occupied)
+    if not running and free == 0:
+        return []
+    return [{
+        "run_id": rid,
+        "status": "running" if running else "open",
+        "model_parameters": params,
+        "slots_total": n_exp,
+        "slots_occupied": occupied,
+        "slots_free": free,
+    }]
+
+
 class FederationClient:
     """Outbound Coordinator -> Broker client and lease-token registry."""
 
@@ -134,6 +182,7 @@ class FederationClient:
             "capabilities": server_workers.aggregate_worker_capabilities(),
             "share_capacity": bool(brk.get("share_capacity", True)),
             "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
+            "runs": advertised_index_runs(),
         }
         with self._lock:
             if self.network_id and self.registered_broker_url == url:
@@ -168,6 +217,7 @@ class FederationClient:
             "capabilities": server_workers.aggregate_worker_capabilities(),
             "share_capacity": bool(brk.get("share_capacity", True)),
             "max_concurrent_leases": int(brk.get("max_concurrent_leases", 2)),
+            "runs": advertised_index_runs(),
         }
         try:
             res = self._call("POST", f"/api/broker/v1/networks/{nid}/heartbeat", payload)
@@ -259,6 +309,69 @@ class FederationClient:
 
     def discover_inference_models(self):
         return self._call("GET", "/api/broker/v1/inference/models")
+
+    def fetch_index(self):
+        """Fetch the Broker index; returns (http_code, body). code 0 means connection failure."""
+        url, brk, _, _ = self._broker_endpoint()
+        if not url:
+            raise ValueError("No active Broker URL is configured.")
+        tok = brk.get("token", "")
+        peer_auth = server_state.radar_manager.get_outbound_auth(url)
+        headers = {}
+        if peer_auth is not None:
+            headers["X-Peer-Id"] = peer_auth[0]
+            headers["X-Peer-Secret"] = peer_auth[1]
+        elif tok:
+            headers["X-Broker-Token"] = tok
+        else:
+            return 401, {"error": "not authenticated"}
+        try:
+            return self._http("GET", f"{url}/api/broker/v1/index", payload=None, headers=headers, timeout=6)
+        except Exception:
+            return 0, {"error": "unreachable"}
+
+    def broker_index_for_ui(self):
+        """Structured, token-free Broker index status for the Network -> Index panel."""
+        with server_state.lock:
+            coordinator = bool(server_state.settings["roles"].get("coordinator"))
+            enabled = bool(server_state.settings["broker"].get("enabled"))
+            local_broker = bool(server_state.settings["roles"].get("broker", False))
+            url = config.active_broker_url(server_state.settings)
+        empty_index = broker.sanitize_index({})
+        if coordinator and enabled and url:
+            code, data = self.fetch_index()
+            if code == 200 and isinstance(data, dict) and isinstance(data.get("networks"), list):
+                index = broker.sanitize_index(data)
+                if not index["networks"]:
+                    return {"state": "empty", "source": "broker",
+                            "message": "The Broker is reachable, but no networks are registered yet.", "index": index}
+                return {"state": "ok", "source": "broker", "message": "", "index": index}
+            if code in (401, 403):
+                msg = "The Broker rejected this Coordinator's credentials."
+            elif code == 404:
+                msg = "The Broker does not offer an index (it may run an older TensorNets version)."
+            elif code == 409:
+                msg = "The Broker role is disabled on the configured Broker."
+            elif code and code >= 400:
+                msg = f"The Broker returned an error (HTTP {int(code)})."
+            elif code and code != 200:
+                msg = f"Unexpected Broker response (HTTP {int(code)})."
+            else:
+                msg = "The Broker could not be reached (connection failed or timed out)."
+            return {"state": "unreachable", "source": "broker", "message": msg, "index": empty_index}
+        if local_broker:
+            index = broker.sanitize_index(server_state.broker_service.index())
+            if not index["networks"]:
+                return {"state": "empty", "source": "local_broker",
+                        "message": "This instance's Broker has no registered networks yet.", "index": index}
+            return {"state": "ok", "source": "local_broker", "message": "", "index": index}
+        if url and not enabled:
+            msg = "No Broker configured: federation is disabled. Enable the federation client under Federation / Broker."
+        elif url and not coordinator:
+            msg = "No Broker configured: the coordinator role is disabled on this instance."
+        else:
+            msg = "No Broker configured. Set a Broker URL under Federation / Broker or connect via Radar & Firewall."
+        return {"state": "no_broker", "source": "none", "message": msg, "index": empty_index}
 
     def status(self):
         url, brk, net_name, _ = self._broker_endpoint()
