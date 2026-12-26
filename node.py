@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import config
 import core
+import data_providers
 import dataset
 import pairing
 import tokenizer
@@ -45,47 +46,54 @@ ap.add_argument("--listen", nargs="?", const="", default=None, metavar="IP:PORT"
 ap.add_argument("--pair-timeout", type=int, default=300)
 ap.add_argument("--allow-coordinator", help="Optionally allow pairing only from this coordinator IP")
 ap.add_argument("--re-pair", action="store_true", help="Explicitly replace existing pairing")
-a = ap.parse_args()
-try:
-    dev = core.device(a.device)
-except ValueError as ex:
-    ap.error(str(ex))
-caps = core.collect_capabilities(a.device)
-caps["protocol"] = PROTOCOL
+a = None
+dev = "cpu"
+caps = {"protocol": PROTOCOL, "backend": "cpu", "device_name": "cpu"}
 
 
 def local_precision():
-    if a.precision:
+    if a is not None and a.precision:
         return a.precision
     try:
         return config.load()["hardware"].get("precision", "auto")
     except Exception:
         return "auto"
-if not a.name:
-    stored = pairing.load_worker() if a.server is None else None
-    a.name = (stored or {}).get("name") or socket.gethostname()
-if a.server and a.listen is not None:
-    ap.error("Specify either a server URL or --listen, not both")
-if a.re_pair and a.listen is None:
-    ap.error("--re-pair requires --listen")
-if a.listen is not None:
-    if not 1 <= a.pair_timeout <= 900:
-        ap.error("Pairing timeout must be 1–900 seconds")
+
+
+def _init_cli():
+    global a, dev, caps
+    a = ap.parse_args()
     try:
-        paired = pairing.listen(a.listen or f"{config.lan_ip()}:8700", a.name, dev, a.pair_timeout, a.allow_coordinator, a.re_pair)
-    except (OSError, ValueError, TimeoutError) as ex:
+        dev = core.device(a.device)
+    except ValueError as ex:
         ap.error(str(ex))
-    a.server = paired["server"]
-    os.environ["TN_TOKEN"] = paired["token"]
-elif a.server is None:
-    paired = pairing.load_worker()
-    if not paired:
-        ap.error("Specify a server URL or pair using --listen")
-    a.server = paired["server"]
-    os.environ["TN_TOKEN"] = paired["token"]
-a.server = a.server.rstrip("/")
-if not os.environ.get("TN_TOKEN") and not (os.environ.get("TN_PEER_ID") and os.environ.get("TN_PEER_SECRET")):
-    ap.error("Set TN_TOKEN or TN_PEER_ID + TN_PEER_SECRET (via Radar & Firewall)")
+    caps = core.collect_capabilities(a.device)
+    caps["protocol"] = PROTOCOL
+    if not a.name:
+        stored = pairing.load_worker() if a.server is None else None
+        a.name = (stored or {}).get("name") or socket.gethostname()
+    if a.server and a.listen is not None:
+        ap.error("Specify either a server URL or --listen, not both")
+    if a.re_pair and a.listen is None:
+        ap.error("--re-pair requires --listen")
+    if a.listen is not None:
+        if not 1 <= a.pair_timeout <= 900:
+            ap.error("Pairing timeout must be 1–900 seconds")
+        try:
+            paired = pairing.listen(a.listen or f"{config.lan_ip()}:8700", a.name, dev, a.pair_timeout, a.allow_coordinator, a.re_pair)
+        except (OSError, ValueError, TimeoutError) as ex:
+            ap.error(str(ex))
+        a.server = paired["server"]
+        os.environ["TN_TOKEN"] = paired["token"]
+    elif a.server is None:
+        paired = pairing.load_worker()
+        if not paired:
+            ap.error("Specify a server URL or pair using --listen")
+        a.server = paired["server"]
+        os.environ["TN_TOKEN"] = paired["token"]
+    a.server = a.server.rstrip("/")
+    if not os.environ.get("TN_TOKEN") and not (os.environ.get("TN_PEER_ID") and os.environ.get("TN_PEER_SECRET")):
+        ap.error("Set TN_TOKEN or TN_PEER_ID + TN_PEER_SECRET (via Radar & Firewall)")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -147,26 +155,55 @@ def run(job):
 
     shard = job.get("shard")
     shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else n_experts
-    shards_dir = (training.get("corpus") or {}).get("shards_dir") or ""
-    sdir_path = Path(shards_dir) if shards_dir else None
-    if sdir_path is not None and not sdir_path.is_absolute():
-        sdir_path = config.ROOT / sdir_path
-
-    if sdir_path is not None and (sdir_path / dataset.MANIFEST_NAME).is_file():
-        corpus_data = dataset.ShardDataset(sdir_path)
-    else:
-        raw_corpus = call(corpus_path)
+    dataset_manifest = job.get("dataset_manifest")
+    if isinstance(dataset_manifest, dict) and dataset_manifest.get("provider") == "huggingface":
         if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
             if tokenizer_path:
                 tok = tokenizer.BPETokenizer.from_json(call(tokenizer_path))
             else:
                 tok = tokenizer.load_tokenizer(training)
-            corpus_data = np.asarray(tok.encode(raw_corpus), dtype=np.int64)
         else:
-            corpus_data = raw_corpus
+            tok = tokenizer.ByteTokenizer()
+        hf_cfg = training.get("hf_dataset") or {}
+        cache_dir = None
+        if run_id and dataset_manifest.get("mode") in ("local", "distributed"):
+            cache_dir = config.ROOT / "run" / run_id / "hf_cache"
+        print(
+            f"Streaming Hugging Face manifest {dataset_manifest.get('manifest_id', '?')} "
+            f"(shard {dataset_manifest.get('shard_index', 0)}/{dataset_manifest.get('shard_count', 1)}, "
+            f"mode={dataset_manifest.get('mode', 'distributed')})",
+            flush=True,
+        )
+        streamer = data_providers.HFManifestStreamer(
+            dataset_manifest,
+            tok,
+            cache_dir=cache_dir,
+            hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
+        )
+        hf_train, hf_val = streamer.materialize_tokens(ctx_len=ctx_len)
+        sh = [(hf_train, hf_val) for _ in range(shard_count)]
+        all_train = hf_train
+    else:
+        shards_dir = (training.get("corpus") or {}).get("shards_dir") or ""
+        sdir_path = Path(shards_dir) if shards_dir else None
+        if sdir_path is not None and not sdir_path.is_absolute():
+            sdir_path = config.ROOT / sdir_path
 
-    sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
-    all_train = core.join_shards(x for x, _ in sh)
+        if sdir_path is not None and (sdir_path / dataset.MANIFEST_NAME).is_file():
+            corpus_data = dataset.ShardDataset(sdir_path)
+        else:
+            raw_corpus = call(corpus_path)
+            if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+                if tokenizer_path:
+                    tok = tokenizer.BPETokenizer.from_json(call(tokenizer_path))
+                else:
+                    tok = tokenizer.load_tokenizer(training)
+                corpus_data = np.asarray(tok.encode(raw_corpus), dtype=np.int64)
+            else:
+                corpus_data = raw_corpus
+
+        sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
+        all_train = core.join_shards(x for x, _ in sh)
 
     def report(s, n, l):
         print(f"TRAIN {label} · Step {s}/{n} · Loss {l:.5f}", flush=True)
@@ -236,11 +273,6 @@ def run(job):
     call(upload_path, payload)
 
 
-print(f"{a.name} running on {dev} · {caps['backend']} · {caps['device_name']}", flush=True)
-last_assignment = None
-pending_done = None
-
-
 def heartbeat(stop):
     while not stop.wait(5):
         try:
@@ -249,36 +281,45 @@ def heartbeat(stop):
             pass  # training/progress can recover a temporary connection loss
 
 
-while True:
-    try:
-        if pending_done is not None:
-            call("/api/job-done", pending_done)
-            pending_done = None
-        if a.stop_file and Path(a.stop_file).exists():
+def main():
+    _init_cli()
+    print(f"{a.name} running on {dev} · {caps['backend']} · {caps['device_name']}", flush=True)
+    last_assignment = None
+    pending_done = None
+    while True:
+        try:
+            if pending_done is not None:
+                call("/api/job-done", pending_done)
+                pending_done = None
+            if a.stop_file and Path(a.stop_file).exists():
+                break
+            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps}))
+            assignment = data.get("assignment")
+            if assignment != last_assignment:
+                print("Panel assignment:", assignment, flush=True)
+                last_assignment = assignment
+            if data["job"]:
+                pending_done = {"name": a.name}
+                stop = threading.Event()
+                thread = threading.Thread(target=heartbeat, args=(stop,), daemon=True)
+                thread.start()
+                try:
+                    run(data["job"])
+                except Exception as ex:
+                    pending_done["error"] = str(ex)
+                    print("Training failed:", ex, flush=True)
+                finally:
+                    stop.set()
+                call("/api/job-done", pending_done)
+                pending_done = None
+        except Exception as ex:
+            print("Error:", ex, flush=True)
+            if a.once:
+                raise
+        if a.once or (pending_done is None and a.stop_file and Path(a.stop_file).exists()):
             break
-        data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps}))
-        assignment = data.get("assignment")
-        if assignment != last_assignment:
-            print("Panel assignment:", assignment, flush=True)
-            last_assignment = assignment
-        if data["job"]:
-            pending_done = {"name": a.name}
-            stop = threading.Event()
-            thread = threading.Thread(target=heartbeat, args=(stop,), daemon=True)
-            thread.start()
-            try:
-                run(data["job"])
-            except Exception as ex:
-                pending_done["error"] = str(ex)
-                print("Training failed:", ex, flush=True)
-            finally:
-                stop.set()
-            call("/api/job-done", pending_done)
-            pending_done = None
-    except Exception as ex:
-        print("Error:", ex, flush=True)
-        if a.once:
-            raise
-    if a.once or (pending_done is None and a.stop_file and Path(a.stop_file).exists()):
-        break
-    time.sleep(3)
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

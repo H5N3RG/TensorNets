@@ -14,6 +14,7 @@ from flask import Response, request, send_file
 
 import config
 import core
+import data_providers
 import inference
 import pairing
 import radar
@@ -729,9 +730,20 @@ class H:
                 if typ not in {"trunk", "expert", "baseline", "merge"}:
                     raise ValueError("Unknown job type")
                 if not server_training.corpus_ready():
+                    if server_training.is_hf_provider():
+                        return s.send({"error": "Configure at least one Hugging Face dataset source first"}, code=409)
                     return s.send({"error": "Upload a corpus in the panel first"}, code=409)
-                # Validate that corpus can be split for the configured architecture.
-                server_training.shards(server_state.settings["training"])
+                # Validate that corpus or HF manifest is ready for the configured architecture.
+                if server_training.is_hf_provider():
+                    tok_hash_check = server_training.tokenizer_sha256_for_run(server_state.settings["training"])
+                    data_providers.build_dataset_manifest(
+                        server_state.settings["training"],
+                        tok_hash_check,
+                        shard_index=0,
+                        shard_count=max(1, len(server_state.settings["training"]["experts"])),
+                    )
+                else:
+                    server_training.shards(server_state.settings["training"])
                 if typ == "merge":
                     with server_state.lock:
                         rdir = server_training.active_run_dir()
@@ -791,13 +803,23 @@ class H:
                     run_ah = config.arch_hash(run_training)
                     job_id = f"j-{next(server_state._job_seq):06d}"
                     job_artifacts = {
-                        "corpus": f"/api/runs/{rid}/corpus",
                         "trunk": f"/api/runs/{rid}/trunk",
                         "upload": f"/api/runs/{rid}/upload?name={label}",
                     }
                     if (run_training.get("tokenizer") or {}).get("type", "byte") == "bpe":
                         job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
-                    server_state.jobs[name] = {
+                    dataset_manifest = None
+                    if server_training.is_hf_provider(run_training):
+                        tok_hash = server_training.tokenizer_sha256_for_run(run_training, run_dir=rdir_active)
+                        dataset_manifest = data_providers.build_dataset_manifest(
+                            run_training,
+                            tok_hash,
+                            shard_index=slot,
+                            shard_count=max(1, len(run_training["experts"])),
+                        )
+                    else:
+                        job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
+                    job_payload = {
                         "job_id": job_id,
                         "run_id": rid,
                         "type": typ,
@@ -810,6 +832,9 @@ class H:
                         "shard": {"index": slot, "count": len(run_training["experts"])} if typ == "expert" else None,
                         "artifacts": job_artifacts,
                     }
+                    if dataset_manifest is not None:
+                        job_payload["dataset_manifest"] = dataset_manifest
+                    server_state.jobs[name] = job_payload
                     server_state.worker_errors.pop(name, None)
                     server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")
                 return s.send({})
@@ -1253,6 +1278,108 @@ def serve_asset(name):
     return server_auth.json_response(path.read_bytes(), kind=content_type, code=200)
 
 
+def api_data_hf_presets():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    with server_state.lock:
+        training = copy.deepcopy(server_state.settings["training"])
+    params = core.count_parameters(training)
+    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
+    hf_cfg = training.get("hf_dataset") or data_providers.default_hf_dataset()
+    return H().send({
+        "presets": list(data_providers.CURATED_HF_PRESETS),
+        "default_hf_dataset": data_providers.default_hf_dataset(),
+        "data_provider": training.get("data_provider", "local"),
+        "hf_dataset": hf_cfg,
+        "gated_warning": data_providers.gated_sources_warning(hf_cfg),
+        "model_params": params["total"],
+        "token_budget_recommendation": rec,
+    })
+
+
+def api_data_hf_search():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    q = (request.args.get("q") or "").strip()
+    try:
+        limit = int(request.args.get("limit") or 12)
+    except ValueError:
+        limit = 12
+    with server_state.lock:
+        hf_env = (server_state.settings["training"].get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN")
+    try:
+        results = data_providers.search_hf_datasets(q, limit=limit, hf_token_env=hf_env)
+        return H().send({"query": q, "results": results, "reachable": True})
+    except data_providers.HFHubError as ex:
+        return H().send({"query": q, "results": [], "reachable": False, "error": str(ex)}, code=502)
+
+
+def api_data_hf_info():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    repo_id = (request.args.get("repo_id") or "").strip()
+    if not repo_id:
+        return H().send({"error": "Query parameter repo_id is required."}, code=400)
+    with server_state.lock:
+        hf_env = (server_state.settings["training"].get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN")
+    try:
+        info = data_providers.inspect_hf_dataset(repo_id, hf_token_env=hf_env)
+        return H().send({"reachable": True, **info})
+    except ValueError as ex:
+        return H().send({"error": str(ex)}, code=400)
+    except data_providers.HFHubError as ex:
+        return H().send({"reachable": False, "repo_id": repo_id, "error": str(ex)}, code=502)
+
+
+def api_data_hf_manifest():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    raw = request.get_data() or b"{}"
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return H().send({"error": "Invalid JSON body."}, code=400)
+    if not isinstance(body, dict):
+        return H().send({"error": "JSON body must be an object."}, code=400)
+    with server_state.lock:
+        training = copy.deepcopy(server_state.settings["training"])
+    if isinstance(body.get("hf_dataset"), dict):
+        training["hf_dataset"] = body["hf_dataset"]
+    try:
+        training["hf_dataset"] = data_providers.validate_hf_dataset(training.get("hf_dataset"))
+        shard_index = int(body.get("shard_index", 0))
+        shard_count = int(body.get("shard_count", max(1, len(training["experts"]))))
+        try:
+            tok_hash = server_training.tokenizer_sha256_for_run(training)
+        except Exception:
+            tok_hash = tokenizer.ByteTokenizer().sha256()
+        manifest = data_providers.build_dataset_manifest(
+            training,
+            tok_hash,
+            shard_index=shard_index,
+            shard_count=shard_count,
+        )
+    except ValueError as ex:
+        return H().send({"error": str(ex)}, code=400)
+    params = core.count_parameters(training)
+    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
+    budget = manifest["token_budget"]
+    uint32_bytes = budget * 4
+    return H().send({
+        "manifest": manifest,
+        "gated_warning": data_providers.gated_sources_warning(training["hf_dataset"]),
+        "token_budget": budget,
+        "estimated_uint32_bytes": uint32_bytes,
+        "estimated_uint32_mb": round(uint32_bytes / (1024 * 1024), 2),
+        "estimated_uint32_gb": round(uint32_bytes / (1024 ** 3), 3),
+        "token_budget_recommendation": rec,
+    })
+
+
 def register_routes(app):
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)
@@ -1270,6 +1397,10 @@ def register_routes(app):
     app.add_url_rule('/api/hardware/audit', methods=['GET'], view_func=api_hardware_audit)
     app.add_url_rule('/api/wizard', methods=['GET'], view_func=api_wizard_state)
     app.add_url_rule('/api/wizard/complete', methods=['POST'], view_func=api_wizard_complete)
+    app.add_url_rule('/api/data/hf/presets', methods=['GET'], view_func=api_data_hf_presets)
+    app.add_url_rule('/api/data/hf/search', methods=['GET'], view_func=api_data_hf_search)
+    app.add_url_rule('/api/data/hf/info', methods=['GET'], view_func=api_data_hf_info)
+    app.add_url_rule('/api/data/hf/manifest', methods=['POST'], view_func=api_data_hf_manifest)
     app.add_url_rule('/', methods=['GET'], view_func=dispatch)
     app.add_url_rule('/api/<path:unused>', methods=['GET', 'POST', 'PUT'], view_func=dispatch)
     app.register_error_handler(413, too_large)

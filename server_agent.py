@@ -11,6 +11,7 @@ import agent
 import agent_auth
 import config
 import core
+import data_providers
 import dataset
 import server_auth
 import server_openai
@@ -411,6 +412,20 @@ def _agent_tool_assign_worker_slots(args):
 
 
 def _corpus_status(training):
+    if server_training.is_hf_provider(training):
+        hf = training.get("hf_dataset") or data_providers.default_hf_dataset()
+        sources = hf.get("sources") or []
+        return {
+            "ready": bool(sources),
+            "path": "huggingface",
+            "bytes": 0,
+            "kind": "huggingface",
+            "provider": "huggingface",
+            "mode": hf.get("mode", "distributed"),
+            "sources": len(sources),
+            "token_budget": hf.get("token_budget", 0),
+            "gated_warning": data_providers.gated_sources_warning(hf),
+        }
     sdir = server_training.shards_dir_path(training)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
@@ -499,7 +514,18 @@ def _agent_tool_training_preflight(args):
         blockers.append("No enabled worker with a slot is available to train trunk/baseline")
     corpus = _corpus_status(training)
     if not corpus["ready"]:
-        blockers.append(f"Corpus is missing or too small: {corpus['path']}")
+        if corpus.get("kind") == "huggingface":
+            blockers.append("Hugging Face data provider has no dataset sources configured")
+        else:
+            blockers.append(f"Corpus is missing or too small: {corpus['path']}")
+    elif corpus.get("kind") == "huggingface":
+        try:
+            tok_hash = server_training.tokenizer_sha256_for_run(training)
+            data_providers.build_dataset_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
+        except Exception as ex:
+            blockers.append(f"Hugging Face dataset manifest invalid: {ex}")
+        if corpus.get("gated_warning"):
+            warnings.append(corpus["gated_warning"])
     else:
         try:
             server_training.shards(training)

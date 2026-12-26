@@ -13,6 +13,7 @@ import torch.nn as nn
 
 import config
 import core
+import data_providers
 import dataset
 import inference
 import server_state
@@ -35,11 +36,46 @@ def shards_dir_path(training=None):
     return p if p.is_absolute() else server_state.ROOT / p
 
 
+def is_hf_provider(training=None):
+    t = training or server_state.settings["training"]
+    return (t.get("data_provider") or "local") == "huggingface"
+
+
+def tokenizer_sha256_for_run(training=None, *, run_dir=None):
+    t = training or server_state.settings["training"]
+    tok_type = (t.get("tokenizer") or {}).get("type", "byte")
+    if tok_type == "bpe":
+        rdir = run_dir or active_run_dir()
+        if rdir is not None and (rdir / tokenizer.TOKENIZER_FILENAME).is_file():
+            return tokenizer.BPETokenizer.from_file(rdir / tokenizer.TOKENIZER_FILENAME).sha256()
+        found = tokenizer.resolve_tokenizer_path(t)
+        if found is not None:
+            return tokenizer.BPETokenizer.from_file(found).sha256()
+        cp = corpus_path(t)
+        if rdir is not None and cp.is_file():
+            return tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=cp).sha256()
+        raise FileNotFoundError(
+            "BPE tokenizer requires a tokenizer.json path when using Hugging Face data without a local corpus."
+        )
+    return tokenizer.ByteTokenizer().sha256()
+
+
 def corpus_sha256(training=None):
-    sdir = shards_dir_path(training)
+    t = training or server_state.settings["training"]
+    if is_hf_provider(t):
+        hf = t.get("hf_dataset") or {}
+        if not hf.get("sources"):
+            return ""
+        try:
+            tok_hash = tokenizer_sha256_for_run(t)
+        except Exception:
+            tok_hash = tokenizer.ByteTokenizer().sha256()
+        manifest = data_providers.build_dataset_manifest(t, tok_hash, shard_index=0, shard_count=max(1, len(t["experts"])))
+        return manifest["manifest_id"]
+    sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         return hashlib.sha256((sdir / dataset.MANIFEST_NAME).read_bytes()).hexdigest()
-    p = corpus_path(training)
+    p = corpus_path(t)
     if not p.is_file():
         return ""
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -47,6 +83,9 @@ def corpus_sha256(training=None):
 
 def corpus_ready(training=None):
     t = training or server_state.settings["training"]
+    if is_hf_provider(t):
+        hf = t.get("hf_dataset") or {}
+        return bool(hf.get("sources"))
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         return True
@@ -181,6 +220,22 @@ def shards(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
     n = len(t["experts"])
     hp = t["hyperparameters"]
+    if is_hf_provider(t):
+        rdir = run_dir or active_run_dir()
+        tok = tokenizer.load_tokenizer(t, run_dir=rdir)
+        tok_hash = tok.sha256()
+        cache_dir = (rdir / "hf_cache") if rdir is not None else None
+        out = []
+        for idx in range(n):
+            manifest = data_providers.build_dataset_manifest(t, tok_hash, shard_index=idx, shard_count=n)
+            streamer = data_providers.HFManifestStreamer(
+                manifest,
+                tok,
+                cache_dir=cache_dir,
+                hf_token_env=(t.get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN"),
+            )
+            out.append(streamer.materialize_tokens(ctx_len=t["model"]["ctx_len"]))
+        return out
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         ds = dataset.ShardDataset(sdir)

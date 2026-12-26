@@ -146,7 +146,100 @@
 <div class="card"><h2>Server and addresses</h2><p id="network-info" class="muted">Loading configuration …</p><form id="network-form"><div class="grid"><label class="field">Bind IP (after restart)<input id="bind-host" required placeholder="192.168.1.10"></label><label class="field">Port (after restart)<input id="port" type="number" min="1" max="65535" required></label><label class="field">Advertised worker address / DNS<input id="advertise-host" required></label><label class="field">WAN IP (optional, for future use)<input id="wan-ip" placeholder="Not configured yet"></label></div><h2 style="margin-top:22px">Broker servers · optional federation</h2><div class="grid"><label class="field span2">Broker server list (one URL per line)<textarea id="masters" placeholder="https://master.example.org"></textarea></label><label class="field span2">Active broker server<select id="master-index"><option value="">No broker server</option></select></label></div><p class="small muted">Persistent settings only; no public registration or port forwarding. Bind address and port changes take effect after restart.</p><button class="primary" type="submit">Save network settings</button> <span id="config-status" class="status-text"></span></form></div><div class="card"><h2>Alternative: manual worker connection</h2><pre class="join" id="join"></pre></div>
 </div>
 </section>
-<section class="page" id="page-data" hidden><div class="card"><h2>Training corpus</h2><p id="corpus-info" class="muted"></p><div class="controls"><input id="corpus-file" type="file" accept=".txt,text/plain"><button id="upload-corpus" class="primary">Upload corpus</button><button id="load-sample" type="button">Load starter corpus</button></div><p id="sample-info" class="small muted"></p><p id="sample-status" role="status" class="status-text"></p></div></section>
+<section class="page" id="page-data" hidden>
+<div class="card">
+  <div class="cardhead">
+    <h2>Data provider</h2>
+    <span class="pill" id="dp-active-pill">Local</span>
+  </div>
+  <p class="muted">Choose how workers receive training data. With <b>Hugging Face Hub</b>, the coordinator only shares a compact manifest and each worker streams its own disjoint shard directly.</p>
+  <div class="dp-switch" role="tablist" aria-label="Data provider">
+    <button type="button" class="dp-tab" id="dp-tab-local" data-dp="local" role="tab" aria-selected="true">Local Corpus / Shards</button>
+    <button type="button" class="dp-tab" id="dp-tab-hf" data-dp="huggingface" role="tab" aria-selected="false">Hugging Face Hub</button>
+  </div>
+</div>
+
+<div id="data-panel-local">
+  <div class="card">
+    <h2>Training corpus</h2>
+    <p id="corpus-info" class="muted"></p>
+    <div class="controls">
+      <input id="corpus-file" type="file" accept=".txt,text/plain">
+      <button id="upload-corpus" class="primary">Upload corpus</button>
+      <button id="load-sample" type="button">Load starter corpus</button>
+    </div>
+    <p id="sample-info" class="small muted"></p>
+    <p id="sample-status" role="status" class="status-text"></p>
+  </div>
+</div>
+
+<div id="data-panel-hf" hidden>
+  <div class="card">
+    <div class="cardhead">
+      <h2>Hugging Face dataset browser</h2>
+      <span class="small muted">Curated pretraining presets &amp; live Hub search</span>
+    </div>
+    <div class="controls">
+      <input id="hf-search-input" type="search" placeholder="Search Hugging Face datasets..." style="flex:1;min-width:220px">
+      <button type="button" id="hf-search-btn" class="primary">Search Hub</button>
+    </div>
+    <p id="hf-search-status" role="status" class="small status-text"></p>
+    <div id="hf-search-results" class="hf-results"></div>
+    <h3 style="margin-top:16px">Curated pretraining presets</h3>
+    <div id="hf-presets" class="hf-preset-grid"></div>
+  </div>
+
+  <div class="card">
+    <div class="cardhead">
+      <h2>Corpus mixer</h2>
+      <span class="small muted" id="hf-mixer-summary">No datasets selected</span>
+    </div>
+    <div id="hf-mix-bar" class="hf-mix-bar" aria-label="Normalized dataset mix"></div>
+    <div id="hf-mix-list" class="hf-mix-list"></div>
+    <p id="hf-gated-warn" class="small status-text" style="color:var(--warn)" hidden></p>
+  </div>
+
+  <div class="card">
+    <h2>Token budget &amp; acquisition mode</h2>
+    <div class="grid">
+      <label class="field">Global token budget (millions)
+        <div class="controls" style="margin-top:4px">
+          <input id="hf-budget-m" type="number" min="0.01" step="1" value="80" style="width:140px">
+          <button type="button" id="hf-budget-auto">Auto (20× params)</button>
+        </div>
+      </label>
+      <label class="field">Validation split ratio (0.01–0.20)
+        <input id="hf-val-ratio" type="number" min="0.01" max="0.20" step="0.01" value="0.05">
+      </label>
+      <label class="field">Deterministic seed
+        <input id="hf-seed" type="number" min="0" step="1" value="42">
+      </label>
+      <label class="field">Optional token env var (never raw secret)
+        <input id="hf-token-env" type="text" value="HF_TOKEN" placeholder="HF_TOKEN">
+      </label>
+    </div>
+    <p id="hf-budget-estimate" class="small muted" style="margin-top:10px"></p>
+    <div class="hf-modes" role="radiogroup" aria-label="Data acquisition mode">
+      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="distributed" checked> <span><b>Distributed – Worker shards (Recommended)</b><br><span class="small muted">Each worker streams its own deterministic disjoint shard directly from Hugging Face (zero coordinator bottleneck).</span></span></label>
+      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="stream"> <span><b>Streaming – On demand</b><br><span class="small muted">Stream directly without keeping a local tokenized shard cache on workers.</span></span></label>
+      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="local"> <span><b>Local cache</b><br><span class="small muted">Materialize and reuse local uint32 tokenized cache files per worker.</span></span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardhead">
+      <h2>Dataset manifest preview</h2>
+      <div class="controls">
+        <button type="button" id="hf-manifest-refresh">Refresh preview</button>
+        <button type="button" id="hf-manifest-copy">Copy manifest</button>
+        <button type="button" id="hf-save-btn" class="primary">Save data provider</button>
+      </div>
+    </div>
+    <pre id="hf-manifest-preview" class="join">Add at least one dataset source to generate a manifest.</pre>
+    <p id="hf-save-status" role="status" class="status-text"></p>
+  </div>
+</div>
+</section>
 <section class="page" id="page-training" hidden>
 <div class="card"><div class="cardhead"><h2>Training presets</h2><span class="pill" id="training-preset-pill">default</span></div>
 <p class="muted">Pick a preset to fill in the architecture and hyperparameters. <b>default</b> matches the classic TensorNets setup; <b>laptop-cpu</b> is a quick first run for beginners. Fine-tune anything under Advanced.</p>

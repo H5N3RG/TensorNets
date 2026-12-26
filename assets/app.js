@@ -32,7 +32,7 @@ function page(p) {
     if(currentNetTab==='index')loadBrokerIndex().catch(()=>{})
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
-if(p==='data')loadSamples().catch(()=>{});if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
+if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message)}
 document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
 async function api(path,body,method) {
   const m=method||(body===undefined?'GET':'POST');
@@ -392,7 +392,7 @@ function render(s) {
   $('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;
   $('metric-jobs').textContent=Object.keys(s.queued).length+list.filter(([,v])=>v.busy).length+(s.merge_running?1:0);
   $('metric-corpus').textContent=s.corpus_ready?'Ready':'Missing';
-  $('corpus-info').textContent=s.corpus_ready?'UTF-8 corpus ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB.';
+  $('corpus-info').textContent=s.corpus_ready?'Training data ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB or switch to Hugging Face Hub.';
   $('worker-count').textContent=list.length+' workers';
   $('merge').disabled=!s.roles?.coordinator||!s.corpus_ready||!s.files.includes('trunk')||s.merge_running||Object.keys(s.queued).length>0||list.some(([,v])=>v.busy);
   renderArchitecture(s);
@@ -1539,3 +1539,292 @@ setTimeout(()=>{
     openWizard(false).catch(()=>{});
   }
 },600);
+
+
+// ---- Modular Hugging Face Data Provider UI ----
+const HF_MIX_COLORS=['#147952','#2b6cb0','#b7791f','#805ad5','#c53030','#2c7a7b','#d69e2e','#3182ce'];
+let hfPanelState={
+  loaded:false,
+  dataProvider:'local',
+  presets:[],
+  recommendation:null,
+  modelParams:0,
+  hf:{mode:'distributed',token_budget:80000000,seed:42,val_ratio:0.05,hf_token_env:'HF_TOKEN',sources:[]},
+  lastManifest:null,
+};
+
+function setDataProviderTab(dp){
+  const active=(dp==='huggingface')?'huggingface':'local';
+  hfPanelState.dataProvider=active;
+  const isHf=active==='huggingface';
+  if($('data-panel-local'))$('data-panel-local').hidden=isHf;
+  if($('data-panel-hf'))$('data-panel-hf').hidden=!isHf;
+  if($('dp-active-pill'))$('dp-active-pill').textContent=isHf?'Hugging Face Hub':'Local';
+  if($('dp-tab-local'))$('dp-tab-local').setAttribute('aria-selected',isHf?'false':'true');
+  if($('dp-tab-hf'))$('dp-tab-hf').setAttribute('aria-selected',isHf?'true':'false');
+}
+
+function fmtUint32Size(tokens){
+  const bytes=Math.max(0,Number(tokens)||0)*4;
+  const mb=bytes/(1024*1024);
+  if(mb>=1024)return (mb/1024).toFixed(2)+' GB';
+  return mb.toFixed(1)+' MB';
+}
+
+function updateHfBudgetEstimate(){
+  const el=$('hf-budget-estimate');
+  if(!el)return;
+  const tok=Math.max(1024,Math.round((Number($('hf-budget-m')?.value)||0)*1e6));
+  hfPanelState.hf.token_budget=tok;
+  const rec=hfPanelState.recommendation;
+  const recTxt=rec?(' · Auto 20× recommendation for '+hfPanelState.modelParams.toLocaleString('en-US')+' params: '+(rec.recommended_tokens/1e6).toFixed(2)+'M tokens ('+fmtUint32Size(rec.recommended_tokens)+')'):'';
+  el.textContent='Estimated uint32 tokenized size: '+fmtUint32Size(tok)+' ('+tok.toLocaleString('en-US')+' tokens)'+recTxt;
+  renderHfMixer();
+}
+
+function renderHfPresets(){
+  const el=$('hf-presets');
+  if(!el)return;
+  el.innerHTML=(hfPanelState.presets||[]).map((p,i)=>`<div class="hf-preset-card">
+    <div class="hf-preset-head"><b>${esc(p.label||p.repo_id)}</b><span class="hf-badges"><span class="pill">${esc(p.license||'unknown')}</span>${p.gated?'<span class="pill hf-gated">gated</span>':''}</span></div>
+    <div class="small muted">${esc(p.repo_id)} · ${esc(p.config||'default')} / ${esc(p.split||'train')}</div>
+    <div class="small">${esc(p.description||'')}</div>
+    <div style="margin-top:6px"><button type="button" data-hf-add-preset="${i}">+ Add to mix</button></div>
+  </div>`).join('')||'<span class="muted">No curated presets available.</span>';
+}
+
+function renderHfMixer(){
+  const bar=$('hf-mix-bar');
+  const list=$('hf-mix-list');
+  const sum=$('hf-mixer-summary');
+  const warn=$('hf-gated-warn');
+  if(!bar||!list)return;
+  const srcs=hfPanelState.hf.sources||[];
+  if(!srcs.length){
+    bar.innerHTML='<div class="hf-mix-empty">No dataset sources selected</div>';
+    list.innerHTML='<p class="small muted">Add a curated preset above or search the Hugging Face Hub to build your corpus mix.</p>';
+    if(sum)sum.textContent='No datasets selected';
+    if(warn)warn.hidden=true;
+    return;
+  }
+  const totalW=srcs.reduce((a,s)=>a+Math.max(0.01,Number(s.weight)||1),0)||1;
+  const budgetM=(hfPanelState.hf.token_budget||0)/1e6;
+  bar.innerHTML=srcs.map((s,i)=>{
+    const pct=(Math.max(0.01,Number(s.weight)||1)/totalW)*100;
+    const col=HF_MIX_COLORS[i%HF_MIX_COLORS.length];
+    return `<div class="hf-mix-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${esc(s.repo_id)}: ${pct.toFixed(1)}%"></div>`;
+  }).join('');
+  list.innerHTML=srcs.map((s,i)=>{
+    const frac=Math.max(0.01,Number(s.weight)||1)/totalW;
+    const pct=(frac*100).toFixed(1);
+    const shareM=(budgetM*frac).toFixed(2);
+    const col=HF_MIX_COLORS[i%HF_MIX_COLORS.length];
+    return `<div class="hf-mix-row">
+      <div class="hf-mix-info">
+        <span class="hf-swatch" style="background:${col}"></span>
+        <div>
+          <b>${esc(s.repo_id)}</b> <span class="small muted">(${esc(s.config||'default')} · ${esc(s.split||'train')} · field: ${esc(s.text_field||'text')})</span>
+          <div class="small muted">${pct}% · ~${shareM}M tokens</div>
+        </div>
+      </div>
+      <div class="hf-mix-controls">
+        <input type="range" min="1" max="100" step="1" value="${Math.max(1,Math.round((Number(s.weight)||1)*10))}" data-hf-weight="${i}" aria-label="Weight for ${esc(s.repo_id)}">
+        <button type="button" data-hf-remove="${i}" title="Remove dataset">✕</button>
+      </div>
+    </div>`;
+  }).join('');
+  if(sum)sum.textContent=srcs.length+' dataset'+(srcs.length===1?'':'s')+' · '+budgetM.toFixed(2)+'M tokens total';
+  const gatedRepos=srcs.filter(s=>(hfPanelState.presets||[]).some(p=>p.repo_id===s.repo_id&&p.gated)||s.gated).map(s=>s.repo_id);
+  if(warn){
+    if(gatedRepos.length){
+      warn.hidden=false;
+      warn.textContent='Gated dataset selected ('+gatedRepos.join(', ')+'): ensure '+(hfPanelState.hf.hf_token_env||'HF_TOKEN')+' is set in worker environments.';
+    }else{
+      warn.hidden=true;
+    }
+  }
+}
+
+function addHfSource(src){
+  const existing=(hfPanelState.hf.sources||[]).find(s=>s.repo_id===src.repo_id&&(s.config||'')===(src.config||''));
+  if(existing){
+    $('hf-save-status').textContent=src.repo_id+' is already in the corpus mix.';
+    return;
+  }
+  hfPanelState.hf.sources.push({
+    repo_id:src.repo_id,
+    config:src.config||'default',
+    split:src.split||'train',
+    text_field:src.text_field||'text',
+    weight:1.0,
+    revision:src.revision||'main',
+  });
+  renderHfMixer();
+  refreshHfManifest().catch(()=>{});
+}
+
+async function refreshHfManifest(){
+  const pre=$('hf-manifest-preview');
+  if(!pre)return;
+  if(!(hfPanelState.hf.sources||[]).length){
+    hfPanelState.lastManifest=null;
+    pre.textContent='Add at least one dataset source to generate a manifest.';
+    return;
+  }
+  try{
+    const r=await api('/api/data/hf/manifest',{hf_dataset:hfPanelState.hf});
+    hfPanelState.lastManifest=r.manifest;
+    pre.textContent=JSON.stringify(r.manifest,null,2);
+    if($('hf-gated-warn')&&r.gated_warning){
+      $('hf-gated-warn').hidden=false;
+      $('hf-gated-warn').textContent=r.gated_warning;
+    }
+  }catch(err){
+    hfPanelState.lastManifest=null;
+    pre.textContent='Manifest error: '+err.message;
+  }
+}
+
+async function loadHfDataPanel(){
+  const r=await api('/api/data/hf/presets');
+  hfPanelState.presets=r.presets||[];
+  hfPanelState.recommendation=r.token_budget_recommendation||null;
+  hfPanelState.modelParams=r.model_params||0;
+  hfPanelState.hf=clone(r.hf_dataset||r.default_hf_dataset);
+  hfPanelState.loaded=true;
+  setDataProviderTab(r.data_provider||'local');
+  if($('hf-budget-m'))$('hf-budget-m').value=Math.max(0.01,Number(((hfPanelState.hf.token_budget||80000000)/1e6).toFixed(3)));
+  if($('hf-val-ratio'))$('hf-val-ratio').value=hfPanelState.hf.val_ratio||0.05;
+  if($('hf-seed'))$('hf-seed').value=hfPanelState.hf.seed??42;
+  if($('hf-token-env'))$('hf-token-env').value=hfPanelState.hf.hf_token_env??'HF_TOKEN';
+  document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{el.checked=(el.value===(hfPanelState.hf.mode||'distributed'));});
+  renderHfPresets();
+  updateHfBudgetEstimate();
+  await refreshHfManifest();
+}
+
+if($('dp-tab-local'))$('dp-tab-local').onclick=()=>{setDataProviderTab('local');};
+if($('dp-tab-hf'))$('dp-tab-hf').onclick=()=>{setDataProviderTab('huggingface');if(!hfPanelState.loaded)loadHfDataPanel().catch(()=>{});};
+
+if($('hf-presets'))$('hf-presets').onclick=e=>{
+  const btn=e.target.closest('[data-hf-add-preset]');
+  if(!btn)return;
+  const p=hfPanelState.presets[Number(btn.dataset.hfAddPreset)];
+  if(p)addHfSource(p);
+};
+
+if($('hf-mix-list')){
+  $('hf-mix-list').addEventListener('input',e=>{
+    const inp=e.target.closest('[data-hf-weight]');
+    if(!inp)return;
+    const idx=Number(inp.dataset.hfWeight);
+    if(hfPanelState.hf.sources[idx]){
+      hfPanelState.hf.sources[idx].weight=Math.max(0.1,Number(inp.value)/10);
+      renderHfMixer();
+    }
+  });
+  $('hf-mix-list').addEventListener('change',e=>{
+    if(e.target.closest('[data-hf-weight]'))refreshHfManifest().catch(()=>{});
+  });
+  $('hf-mix-list').onclick=e=>{
+    const btn=e.target.closest('[data-hf-remove]');
+    if(!btn)return;
+    hfPanelState.hf.sources.splice(Number(btn.dataset.hfRemove),1);
+    renderHfMixer();
+    refreshHfManifest().catch(()=>{});
+  };
+}
+
+if($('hf-budget-m'))$('hf-budget-m').addEventListener('input',updateHfBudgetEstimate);
+if($('hf-budget-m'))$('hf-budget-m').addEventListener('change',()=>refreshHfManifest().catch(()=>{}));
+if($('hf-val-ratio'))$('hf-val-ratio').addEventListener('change',()=>{hfPanelState.hf.val_ratio=Number($('hf-val-ratio').value)||0.05;refreshHfManifest().catch(()=>{});});
+if($('hf-seed'))$('hf-seed').addEventListener('change',()=>{hfPanelState.hf.seed=Math.max(0,Math.round(Number($('hf-seed').value)||0));refreshHfManifest().catch(()=>{});});
+if($('hf-token-env'))$('hf-token-env').addEventListener('change',()=>{hfPanelState.hf.hf_token_env=$('hf-token-env').value.trim();});
+document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{
+  el.addEventListener('change',()=>{if(el.checked){hfPanelState.hf.mode=el.value;refreshHfManifest().catch(()=>{});}});
+});
+
+if($('hf-budget-auto'))$('hf-budget-auto').onclick=()=>{
+  const rec=hfPanelState.recommendation;
+  if(!rec)return;
+  const m=Math.max(0.01,Number((rec.recommended_tokens/1e6).toFixed(3)));
+  if($('hf-budget-m'))$('hf-budget-m').value=m;
+  hfPanelState.hf.token_budget=rec.recommended_tokens;
+  updateHfBudgetEstimate();
+  refreshHfManifest().catch(()=>{});
+};
+
+async function runHfSearch(){
+  const q=($('hf-search-input')?.value||'').trim();
+  const st=$('hf-search-status');
+  const box=$('hf-search-results');
+  if(!box)return;
+  if(st)st.textContent='Searching Hugging Face Hub…';
+  try{
+    const r=await api('/api/data/hf/search?q='+encodeURIComponent(q)+'&limit=10');
+    const items=r.results||[];
+    if(st)st.textContent=items.length?(items.length+' dataset(s) found'):'No matching datasets found.';
+    box.innerHTML=items.map((it,i)=>`<div class="hf-result-row">
+      <div>
+        <b>${esc(it.repo_id)}</b>
+        <span class="hf-badges"><span class="pill">${esc(it.license||'unknown')}</span>${it.gated?'<span class="pill hf-gated">gated</span>':''}<span class="small muted">↓ ${(it.downloads||0).toLocaleString('en-US')}</span></span>
+        <div class="small muted">${esc(it.description||'')}</div>
+      </div>
+      <button type="button" data-hf-add-result="${esc(it.repo_id)}">+ Add</button>
+    </div>`).join('');
+  }catch(err){
+    if(st)st.textContent='Hugging Face Hub unreachable: '+err.message;
+    box.innerHTML='';
+  }
+}
+
+if($('hf-search-btn'))$('hf-search-btn').onclick=()=>{runHfSearch();};
+if($('hf-search-input'))$('hf-search-input').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runHfSearch();}});
+if($('hf-search-results'))$('hf-search-results').onclick=async e=>{
+  const btn=e.target.closest('[data-hf-add-result]');
+  if(!btn)return;
+  const rid=btn.dataset.hfAddResult;
+  btn.disabled=true;
+  try{
+    const info=await api('/api/data/hf/info?repo_id='+encodeURIComponent(rid));
+    addHfSource({
+      repo_id:rid,
+      config:info.suggested_config||'default',
+      split:info.suggested_split||'train',
+      text_field:info.suggested_text_field||'text',
+      gated:!!info.gated,
+    });
+  }catch(_){
+    addHfSource({repo_id:rid,config:'default',split:'train',text_field:'text'});
+  }finally{
+    btn.disabled=false;
+  }
+};
+
+if($('hf-manifest-refresh'))$('hf-manifest-refresh').onclick=()=>{refreshHfManifest();};
+if($('hf-manifest-copy'))$('hf-manifest-copy').onclick=async()=>{
+  if(!hfPanelState.lastManifest)return;
+  try{
+    await navigator.clipboard.writeText(JSON.stringify(hfPanelState.lastManifest,null,2));
+    $('hf-save-status').textContent='Manifest copied to clipboard.';
+  }catch(_){
+    $('hf-save-status').textContent='Copy failed; select text in the preview box.';
+  }
+};
+
+if($('hf-save-btn'))$('hf-save-btn').onclick=async()=>{
+  const st=$('hf-save-status');
+  if(st)st.textContent='Saving data provider…';
+  try{
+    const cur=await api('/api/training');
+    const next=clone(cur.training);
+    next.data_provider=hfPanelState.dataProvider;
+    next.hf_dataset=clone(hfPanelState.hf);
+    const saved=await api('/api/training',{training:next});
+    if(typeof loadTraining==='function')await loadTraining(true);
+    if(typeof tick==='function')tick();
+    if(st)st.textContent='Saved data provider ('+saved.training.data_provider+').';
+  }catch(err){
+    if(st)st.textContent='Save failed: '+err.message;
+  }
+};

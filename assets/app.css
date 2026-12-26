@@ -1354,3 +1354,138 @@ details.advanced h3 {
 .bidx-run{margin:0 0 6px}
 .bidx-run:last-child{margin-bottom:0}
 .bidx-empty{padding:18px;border:1px dashed var(--border,#2a2f3a);border-radius:8px;text-align:center}
+
+
+/* ---- Modular Hugging Face Data Provider ---- */
+.dp-switch {
+  display:flex;
+  gap:8px;
+  margin-top:8px
+}
+.dp-tab {
+  padding:8px 14px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--surface2);
+  color:var(--ink);
+  font-weight:600
+}
+.dp-tab[aria-selected="true"] {
+  background:var(--accent);
+  color:#fff;
+  border-color:var(--accent)
+}
+.hf-preset-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(240px,1fr));
+  gap:10px;
+  margin-top:8px
+}
+.hf-preset-card {
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:10px 12px;
+  background:var(--surface2);
+  display:flex;
+  flex-direction:column;
+  gap:4px
+}
+.hf-preset-head {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:6px
+}
+.hf-badges {
+  display:inline-flex;
+  gap:4px;
+  align-items:center;
+  flex-wrap:wrap
+}
+.pill.hf-gated {
+  color:var(--warn);
+  border-color:var(--warn)
+}
+.hf-results {
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  margin-top:8px
+}
+.hf-result-row {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:10px;
+  padding:8px 10px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--surface2)
+}
+.hf-mix-bar {
+  display:flex;
+  height:14px;
+  border-radius:7px;
+  overflow:hidden;
+  background:var(--surface2);
+  border:1px solid var(--line);
+  margin:8px 0 12px
+}
+.hf-mix-seg {
+  height:100%;
+  transition:width .15s ease
+}
+.hf-mix-empty {
+  width:100%;
+  text-align:center;
+  font-size:11px;
+  line-height:14px;
+  color:var(--muted)
+}
+.hf-mix-list {
+  display:flex;
+  flex-direction:column;
+  gap:8px
+}
+.hf-mix-row {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  padding:8px 10px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--surface2)
+}
+.hf-mix-info {
+  display:flex;
+  align-items:center;
+  gap:10px
+}
+.hf-swatch {
+  width:12px;
+  height:12px;
+  border-radius:3px;
+  flex:0 0 12px
+}
+.hf-mix-controls {
+  display:flex;
+  align-items:center;
+  gap:8px
+}
+.hf-modes {
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin-top:12px
+}
+.hf-mode-opt {
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  padding:8px 10px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--surface2);
+  cursor:pointer
+}

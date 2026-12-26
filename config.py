@@ -14,6 +14,97 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+DATA_PROVIDERS = ('local', 'huggingface')
+HF_MODES = ('distributed', 'stream', 'local')
+_HF_REPO_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?$')
+_HF_ENV_NAME_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
+_HF_SAFE_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:@+-]{1,128}$')
+
+
+def default_hf_dataset():
+    return {
+        'mode': 'distributed',
+        'token_budget': 80_000_000,
+        'seed': 42,
+        'val_ratio': 0.05,
+        'hf_token_env': 'HF_TOKEN',
+        'sources': [],
+    }
+
+
+def validate_hf_dataset(raw):
+    base = default_hf_dataset()
+    if raw is None:
+        return base
+    if not isinstance(raw, dict):
+        raise ValueError('training.hf_dataset must be an object.')
+    merged = {**base, **raw}
+    mode = merged.get('mode', 'distributed')
+    if mode not in HF_MODES:
+        raise ValueError(f"hf_dataset.mode must be one of {', '.join(HF_MODES)}, got {mode!r}.")
+    tb = merged.get('token_budget')
+    if isinstance(tb, bool) or not isinstance(tb, int) or tb < 1024 or tb > 10_000_000_000_000:
+        raise ValueError('hf_dataset.token_budget must be an integer between 1024 and 10000000000000.')
+    seed = merged.get('seed')
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2_147_483_647:
+        raise ValueError('hf_dataset.seed must be an integer between 0 and 2147483647.')
+    vr = merged.get('val_ratio')
+    if isinstance(vr, bool) or not isinstance(vr, (int, float)) or not math.isfinite(vr) or vr < 0.01 or vr > 0.2:
+        raise ValueError('hf_dataset.val_ratio must be a number between 0.01 and 0.2.')
+    env_val = merged.get('hf_token_env', 'HF_TOKEN')
+    if env_val is None:
+        env_name = 'HF_TOKEN'
+    elif not isinstance(env_val, str):
+        raise ValueError('hf_dataset.hf_token_env must be an environment variable name string.')
+    else:
+        env_name = env_val.strip()
+        if env_name and (env_name.startswith('hf_') or not _HF_ENV_NAME_RE.match(env_name)):
+            raise ValueError("hf_dataset.hf_token_env must be an environment variable name (e.g. 'HF_TOKEN'), never a raw token value.")
+    sources_raw = merged.get('sources')
+    if sources_raw is None:
+        sources_raw = []
+    if not isinstance(sources_raw, list) or len(sources_raw) > 32:
+        raise ValueError('hf_dataset.sources must be a list of at most 32 sources.')
+    sources = []
+    for idx, s in enumerate(sources_raw):
+        if not isinstance(s, dict):
+            raise ValueError(f'hf_dataset.sources[{idx}] must be an object.')
+        rid = s.get('repo_id')
+        if not isinstance(rid, str) or not rid.strip() or len(rid.strip()) > 160 or '..' in rid or not _HF_REPO_ID_RE.match(rid.strip()):
+            raise ValueError(f'Invalid Hugging Face dataset repo_id: {rid!r}')
+        cfg = '' if s.get('config') is None else s.get('config', '')
+        if not isinstance(cfg, str) or len(cfg) > 128 or (cfg.strip() and not _HF_SAFE_TOKEN_RE.match(cfg.strip())):
+            raise ValueError(f'hf_dataset.sources[{idx}].config is invalid.')
+        split = s.get('split', 'train')
+        if not isinstance(split, str) or not split.strip() or len(split) > 64 or not _HF_SAFE_TOKEN_RE.match(split.strip()):
+            raise ValueError(f'hf_dataset.sources[{idx}].split is invalid.')
+        tf = s.get('text_field', 'text')
+        if not isinstance(tf, str) or not tf.strip() or len(tf) > 64 or not _HF_SAFE_TOKEN_RE.match(tf.strip()):
+            raise ValueError(f'hf_dataset.sources[{idx}].text_field is invalid.')
+        w = s.get('weight', 1.0)
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0 or w > 1000:
+            raise ValueError(f'hf_dataset.sources[{idx}].weight must be a positive number.')
+        rev = 'main' if s.get('revision') is None else s.get('revision', 'main')
+        if not isinstance(rev, str) or len(rev) > 128 or (rev.strip() and not _HF_SAFE_TOKEN_RE.match(rev.strip())):
+            raise ValueError(f'hf_dataset.sources[{idx}].revision is invalid.')
+        sources.append({
+            'repo_id': rid.strip(),
+            'config': cfg.strip(),
+            'split': split.strip(),
+            'text_field': tf.strip(),
+            'weight': round(float(w), 6),
+            'revision': rev.strip() or 'main',
+        })
+    return {
+        'mode': mode,
+        'token_budget': int(tb),
+        'seed': int(seed),
+        'val_ratio': round(float(vr), 6),
+        'hf_token_env': env_name,
+        'sources': sources,
+    }
+
+
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / '.tensornets'
 CONFIG = STATE / 'config.json'
@@ -124,6 +215,7 @@ _DEFAULT_TRAINING = {
         'eval_batch_size': 8,
         'seed': 0,
     },
+    'data_provider': 'local',
     'corpus': {
         'source': 'upload',
         'path': 'corpus.txt',
@@ -131,6 +223,7 @@ _DEFAULT_TRAINING = {
         'min_bytes': 20001,
         'max_bytes': 50_000_000,
     },
+    'hf_dataset': default_hf_dataset(),
 }
 
 PRESETS = {
@@ -485,13 +578,20 @@ def validate_training(raw):
         'max_bytes': max_bytes,
     }
 
+    data_provider = merged.get('data_provider', 'local')
+    if data_provider not in DATA_PROVIDERS:
+        raise ValueError(f"training.data_provider must be one of {', '.join(DATA_PROVIDERS)}, got {data_provider!r}.")
+    clean_hf = validate_hf_dataset(merged.get('hf_dataset'))
+
     return {
         'preset': preset.strip(),
+        'data_provider': data_provider,
         'model': clean_model,
         'tokenizer': clean_tokenizer,
         'experts': clean_experts,
         'hyperparameters': clean_hp,
         'corpus': clean_corpus,
+        'hf_dataset': clean_hf,
     }
 
 
