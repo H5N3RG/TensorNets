@@ -5,3 +5,4 @@ run/
 corpus.txt
 __pycache__/
 *.pyc
+.tensornets-install.json

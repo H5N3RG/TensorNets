@@ -849,7 +849,9 @@ def cmd_start(args):
     if not foreground and role == "coordinator" and _systemd_unit_path().is_file() and _systemd_user_available():
         r = subprocess.run(["systemctl", "--user", "start", "tensornets.service"], capture_output=True, text=True, check=False)
         if r.returncode == 0:
-            print(f"Started tensornets.service via systemd ({config.panel_url(cfg)}).")
+            print("Started tensornets.service via systemd.")
+            print(f"  Panel : {config.panel_url(cfg)}")
+            print(f"  Token : {config.token()}")
             return 0
 
     if role == "broker":
@@ -870,7 +872,15 @@ def cmd_start(args):
 
     existing = _read_service_pid()
     if existing:
-        print(f"TensorNets is already running (pid {existing['pid']}, role={existing.get('role')}).")
+        running_role = existing.get("role") or role
+        print(f"TensorNets is already running (pid {existing['pid']}, role={running_role}).")
+        if running_role == "coordinator":
+            print(f"  Panel : {config.panel_url(cfg)}")
+            print(f"  Token : {config.token()}")
+        elif running_role == "broker":
+            label, url = _role_endpoint("broker", cfg, port_override=port)
+            print(f"  {label} : {url}")
+            print(f"  Token : {config.broker_token()}")
         return 0
 
     config.ensure_state()
@@ -908,6 +918,10 @@ def cmd_start(args):
     print(f"Started TensorNets ({role}) in background (pid {proc.pid}).")
     label, url = _role_endpoint(role, cfg, port_override=port)
     print(f"  {label} : {url}")
+    if role == "coordinator":
+        print(f"  Token : {config.token()}")
+    elif role == "broker":
+        print(f"  Token : {config.broker_token()}")
     if role == "worker":
         print("  Note  : Worker-only mode has no Web UI. Run 'tns start --role coordinator' for the Web UI panel.")
     print(f"  Logs  : {SERVICE_LOG_FILE}")
@@ -1094,14 +1108,431 @@ def cmd_train(args):
     return 1
 
 
-def cmd_update(args):
+DEFAULT_UPDATE_SOURCE = "https://github.com/H5N3RG/TensorNets.git"
+INSTALL_METADATA_NAME = ".tensornets-install.json"
+
+# Application files that an update may replace. User state is never touched.
+_UPDATE_TOP_FILES = (
+    "ui.html", "setup.sh", "tns", "requirements.txt", "README.md", "LICENSE", ".gitignore",
+)
+_UPDATE_DIRS = ("docs", "tests", "samples", "assets")
+_UPDATE_EXECUTABLES = ("setup.sh", "tns", "cli.py", "hardware.py")
+_PROTECTED_NAMES = {".tensornets", "run", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
+
+
+def _install_metadata_path() -> Path:
+    return config.ROOT / INSTALL_METADATA_NAME
+
+
+def _read_install_metadata() -> dict:
+    path = _install_metadata_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_install_metadata(meta: dict) -> None:
+    path = _install_metadata_path()
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _sanitize_source(url: str) -> str:
+    """Drop embedded credentials (user:token@) from an http(s) URL."""
+    url = (url or "").strip()
+    if "://" in url:
+        scheme, rest = url.split("://", 1)
+        host_part, slash, tail = rest.partition("/")
+        if "@" in host_part:
+            host_part = host_part.rsplit("@", 1)[1]
+        url = f"{scheme}://{host_part}{slash}{tail}"
+    return url
+
+
+def _short(sha) -> str:
+    sha = (sha or "").strip()
+    return sha[:7] if sha else "unknown"
+
+
+def _run_git(args, cwd=None, timeout=120):
     import subprocess
-    if (config.ROOT / ".git").exists():
-        r = subprocess.run(["git", "pull", "--ff-only"], cwd=str(config.ROOT), capture_output=True, text=True, check=False)
-        print(r.stdout.strip() or r.stderr.strip())
-        return r.returncode
-    print(f"TensorNets is installed at {config.ROOT} (not a git checkout). Re-run setup.sh from a newer release to update.")
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(["git", *args], 1, "", str(exc))
+
+
+def _git_available() -> bool:
+    import shutil
+    return shutil.which("git") is not None
+
+
+def _file_sha256(path: Path) -> str:
+    import hashlib
+    if not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _service_running() -> bool:
+    return _systemd_is_active() or (_read_service_pid() is not None)
+
+
+def _restart_after_update(args) -> str:
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    from types import SimpleNamespace
+
+    if not _service_running():
+        return "not running (start it with 'tns start')"
+    if getattr(args, "no_restart", False):
+        return "skipped (--no-restart); run 'tns restart' to load the new version"
+    buf_out, buf_err = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stdout(buf_out), redirect_stderr(buf_err):
+            rc = cmd_restart(SimpleNamespace(role=None, host=None, port=None, foreground=False, daemon=True))
+    except Exception as exc:  # noqa: BLE001 - report, never crash the update
+        return f"failed ({exc}); run 'tns restart' manually"
+    if rc == 0:
+        return "restarted"
+    detail = (buf_err.getvalue() or buf_out.getvalue()).strip().splitlines()
+    return "failed" + (f" ({detail[-1]})" if detail else "") + "; run 'tns restart' manually"
+
+
+def _install_requirements(args, changed: bool) -> str:
+    import subprocess
+    if not changed:
+        return "unchanged"
+    if getattr(args, "no_deps", False):
+        return "changed, skipped (--no-deps); run 'pip install -r requirements.txt' manually"
+    req = config.ROOT / "requirements.txt"
+    if not req.is_file():
+        return "requirements.txt missing"
+    print("requirements.txt changed; installing dependencies ...")
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(req)], check=False)
+    return "installed" if r.returncode == 0 else f"pip install failed (exit {r.returncode})"
+
+
+def _resolve_update_source(args, meta: dict):
+    source = getattr(args, "source", None) or meta.get("source_repo") or DEFAULT_UPDATE_SOURCE
+    branch = getattr(args, "branch", None) or meta.get("branch") or "main"
+    return _sanitize_source(str(source)), str(branch)
+
+
+def _local_source_path(source: str):
+    if source.startswith("file://"):
+        from urllib.parse import urlparse, unquote
+        return Path(unquote(urlparse(source).path))
+    if "://" in source or source.startswith("git@"):
+        return None
+    p = Path(source).expanduser()
+    return p if p.exists() else None
+
+
+def _is_bare_repo(path: Path) -> bool:
+    if (path / ".git").exists():
+        return False
+    return (path / "HEAD").is_file() and (path / "objects").is_dir()
+
+
+def _github_archive_url(source: str, branch: str):
+    from urllib.parse import quote
+    m = None
+    for prefix in ("https://github.com/", "http://github.com/", "git@github.com:"):
+        if source.startswith(prefix):
+            m = source[len(prefix):]
+            break
+    if not m:
+        return None
+    m = m.rstrip("/")
+    if m.endswith(".git"):
+        m = m[:-4]
+    parts = m.split("/")
+    if len(parts) != 2 or not all(parts):
+        return None
+    return f"https://github.com/{parts[0]}/{parts[1]}/archive/refs/heads/{quote(branch, safe='/')}.tar.gz"
+
+
+def _safe_extract_tar(tar_path: Path, dest: Path) -> None:
+    import tarfile
+    dest = dest.resolve()
+    with tarfile.open(tar_path, "r:*") as tf:
+        for member in tf.getmembers():
+            name = member.name
+            if name.startswith("/") or ".." in Path(name).parts:
+                raise ValueError(f"Refusing unsafe archive member: {name}")
+            target = (dest / name).resolve()
+            if target != dest and dest not in target.parents:
+                raise ValueError(f"Refusing archive member outside destination: {name}")
+            if member.issym() or member.islnk():
+                link = Path(member.linkname)
+                if link.is_absolute():
+                    raise ValueError(f"Refusing absolute link in archive: {name}")
+                base = target.parent if member.issym() else dest
+                resolved = (base / link).resolve()
+                if resolved != dest and dest not in resolved.parents:
+                    raise ValueError(f"Refusing link escaping destination: {name}")
+            if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                raise ValueError(f"Refusing special archive member: {name}")
+        try:
+            tf.extractall(dest, filter="data")
+        except TypeError:
+            tf.extractall(dest)
+
+
+def _find_app_root(path: Path) -> Path:
+    if (path / "cli.py").is_file() and (path / "config.py").is_file():
+        return path
+    subs = [p for p in sorted(path.iterdir()) if p.is_dir()] if path.is_dir() else []
+    for sub in subs:
+        if (sub / "cli.py").is_file() and (sub / "config.py").is_file():
+            return sub
+    raise ValueError(f"Downloaded source at {path} does not look like TensorNets (cli.py/config.py missing).")
+
+
+def _fetch_update_source(source: str, branch: str, tmp: Path):
+    """Materialize the update source under tmp. Returns (app_root, commit_sha)."""
+    local = _local_source_path(source)
+    dest = tmp / "src"
+    if local is not None and local.is_dir() and not (local / ".git").exists() and not _is_bare_repo(local):
+        import shutil
+        root = _find_app_root(local)
+        shutil.copytree(
+            root,
+            dest,
+            ignore=shutil.ignore_patterns(".git", ".tensornets", "run", "venv", ".venv", "__pycache__", "corpus", "corpus.txt"),
+            symlinks=False,
+        )
+        return dest, ""
+
+    if _git_available():
+        clone_src = str(local) if local is not None else source
+        r = _run_git(["clone", "--quiet", "--depth", "1", "--branch", branch, clone_src, str(dest)], timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError(f"git clone failed: {(r.stderr or r.stdout).strip()}")
+        rev = _run_git(["rev-parse", "HEAD"], cwd=dest)
+        sha = rev.stdout.strip() if rev.returncode == 0 else ""
+        return _find_app_root(dest), sha
+
+    archive = _github_archive_url(source, branch)
+    if not archive:
+        raise RuntimeError("git is not installed and the update source is not a GitHub repository or local directory.")
+    tar_path = tmp / "src.tar.gz"
+    req = urllib.request.Request(archive, headers={"User-Agent": "TensorNets-updater"})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tar_path, "wb") as fh:
+        while True:
+            chunk = resp.read(1 << 16)
+            if not chunk:
+                break
+            fh.write(chunk)
+    extract_dir = tmp / "extract"
+    extract_dir.mkdir()
+    _safe_extract_tar(tar_path, extract_dir)
+    return _find_app_root(extract_dir), ""
+
+
+def _remote_branch_sha(source: str, branch: str):
+    local = _local_source_path(source)
+    if local is not None and local.is_dir() and not (local / ".git").exists() and not _is_bare_repo(local):
+        return None, "local directory source has no git history"
+    if not _git_available():
+        return None, "git is not installed"
+    target = str(local) if local is not None else source
+    r = _run_git(["ls-remote", target, f"refs/heads/{branch}"], timeout=120)
+    if r.returncode != 0:
+        return None, (r.stderr or r.stdout).strip() or "git ls-remote failed"
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == f"refs/heads/{branch}":
+            return parts[0], ""
+    return None, f"branch '{branch}' not found at {source}"
+
+
+def _iter_update_files(src_root: Path):
+    for p in sorted(src_root.glob("*.py")):
+        if p.is_file():
+            yield p.relative_to(src_root)
+    for name in _UPDATE_TOP_FILES:
+        if (src_root / name).is_file():
+            yield Path(name)
+    for d in _UPDATE_DIRS:
+        base = src_root / d
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+                yield p.relative_to(src_root)
+
+
+def _sync_update_files(src_root: Path, dst_root: Path):
+    import shutil
+    changed = 0
+    total = 0
+    for rel in _iter_update_files(src_root):
+        if rel.parts[0] in _PROTECTED_NAMES or ".." in rel.parts:
+            continue
+        src = src_root / rel
+        if src.is_symlink():
+            continue
+        dst = dst_root / rel
+        total += 1
+        same = dst.is_file() and dst.read_bytes() == src.read_bytes()
+        if not same:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            changed += 1
+        if rel.name in _UPDATE_EXECUTABLES and len(rel.parts) == 1:
+            try:
+                os.chmod(dst, 0o755)
+            except OSError:
+                pass
+    return changed, total
+
+
+def _update_git_checkout(args):
+    root = config.ROOT
+    branch = getattr(args, "branch", None)
+    head = _run_git(["rev-parse", "HEAD"], cwd=root)
+    if head.returncode != 0:
+        print(f"git rev-parse failed: {head.stderr.strip()}", file=sys.stderr)
+        return 1
+    old = head.stdout.strip()
+
+    if branch:
+        remote = "origin"
+        fetch = _run_git(["fetch", "--quiet", remote, branch], cwd=root, timeout=300)
+        target_ref = "FETCH_HEAD"
+    else:
+        upstream = _run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=root)
+        if upstream.returncode == 0 and upstream.stdout.strip():
+            target_ref = upstream.stdout.strip()
+            remote = target_ref.split("/", 1)[0]
+            fetch = _run_git(["fetch", "--quiet", remote], cwd=root, timeout=300)
+        else:
+            cur = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root).stdout.strip() or "main"
+            if cur == "HEAD":
+                cur = "main"
+            target_ref = f"origin/{cur}"
+            fetch = _run_git(["fetch", "--quiet", "origin", cur], cwd=root, timeout=300)
+    if fetch.returncode != 0:
+        print(f"git fetch failed: {(fetch.stderr or fetch.stdout).strip()}", file=sys.stderr)
+        return 1
+    remote_rev = _run_git(["rev-parse", target_ref], cwd=root)
+    remote_sha = remote_rev.stdout.strip() if remote_rev.returncode == 0 else ""
+
+    if getattr(args, "check", False):
+        print(f"TensorNets git checkout at {root}")
+        print(f"  Current commit : {_short(old)} ({old})")
+        print(f"  Remote commit  : {_short(remote_sha)} ({remote_sha or 'unknown'}) [{target_ref}]")
+        if remote_sha and remote_sha == old:
+            print(f"Already up to date ({_short(old)}).")
+        else:
+            print(f"Update available: {_short(old)} -> {_short(remote_sha)}")
+        return 0
+
+    req = root / "requirements.txt"
+    old_req = _file_sha256(req)
+    pull = ["pull", "--ff-only"]
+    if branch:
+        pull += ["origin", branch]
+    r = _run_git(pull, cwd=root, timeout=300)
+    if r.returncode != 0:
+        print(f"git pull --ff-only failed: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        return r.returncode or 1
+    new = _run_git(["rev-parse", "HEAD"], cwd=root).stdout.strip()
+    if new == old:
+        print(f"Already up to date ({_short(old)}).")
+        if not getattr(args, "force", False):
+            return 0
+    else:
+        print(f"Updated TensorNets: {_short(old)} -> {_short(new)}")
+    deps = _install_requirements(args, _file_sha256(req) != old_req)
+    restart = _restart_after_update(args) if new != old or getattr(args, "force", False) else "not needed"
+    print(f"  Dependencies : {deps}")
+    print(f"  Service      : {restart}")
     return 0
+
+
+def _update_copied_install(args):
+    import tempfile
+
+    root = config.ROOT
+    meta = _read_install_metadata()
+    source, branch = _resolve_update_source(args, meta)
+    installed = str(meta.get("commit") or "")
+
+    if getattr(args, "check", False):
+        remote_sha, err = _remote_branch_sha(source, branch)
+        print(f"TensorNets install at {root}")
+        print(f"  Source         : {source} (branch {branch})")
+        print(f"  Installed commit: {_short(installed)}" + (f" ({installed})" if installed else " (unknown; install metadata missing)"))
+        if remote_sha is None:
+            print(f"  Remote commit  : unknown ({err})")
+            print("Could not determine the remote commit. Run 'tns update' to download and compare the latest files.")
+            return 1
+        print(f"  Remote commit  : {_short(remote_sha)} ({remote_sha})")
+        if installed and installed == remote_sha:
+            print(f"Already up to date ({_short(installed)}).")
+        else:
+            print(f"Update available: {_short(installed)} -> {_short(remote_sha)}")
+        return 0
+
+    req = root / "requirements.txt"
+    old_req = _file_sha256(req)
+    try:
+        with tempfile.TemporaryDirectory(prefix="tensornets-update-") as tmpdir:
+            src_root, new_commit = _fetch_update_source(source, branch, Path(tmpdir))
+            if new_commit and installed and new_commit == installed and not getattr(args, "force", False):
+                print(f"Already up to date ({_short(installed)}).")
+                return 0
+            changed, total = _sync_update_files(src_root, root)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Update failed: {exc}", file=sys.stderr)
+        return 1
+
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    new_meta = dict(meta)
+    new_meta.setdefault("mode", "copy")
+    new_meta.setdefault("installed_at", now)
+    new_meta["source_repo"] = source
+    new_meta["branch"] = branch
+    if new_commit:
+        new_meta["commit"] = new_commit
+    new_meta["updated_at"] = now
+    try:
+        _write_install_metadata(new_meta)
+    except OSError as exc:
+        print(f"Warning: could not write {INSTALL_METADATA_NAME}: {exc}", file=sys.stderr)
+
+    print(f"Updated TensorNets: {_short(installed)} -> {_short(new_commit) if new_commit else 'latest'}")
+    print(f"  Source       : {source} (branch {branch})")
+    print(f"  Files updated: {changed} of {total} checked")
+    deps = _install_requirements(args, _file_sha256(req) != old_req)
+    restart = _restart_after_update(args) if changed or (new_commit and new_commit != installed) else "not needed"
+    print(f"  Dependencies : {deps}")
+    print(f"  Service      : {restart}")
+    return 0
+
+
+def cmd_update(args):
+    if (config.ROOT / ".git").exists():
+        return _update_git_checkout(args)
+    return _update_copied_install(args)
 
 
 def cmd_uninstall(args):
@@ -1338,7 +1769,13 @@ def build_parser():
     tstart.add_argument("--json", action="store_true", help="Print as JSON")
     tstart.set_defaults(func=cmd_train)
 
-    upd = sub.add_parser("update", help="Pull updates (if git checkout) or show update instructions")
+    upd = sub.add_parser("update", help="Update TensorNets (git checkout or rootless copied install)")
+    upd.add_argument("--source", default=None, help="Update source URL or local path (default: install metadata, else https://github.com/H5N3RG/TensorNets.git)")
+    upd.add_argument("--branch", default=None, help="Branch to update from (default: install metadata, else main)")
+    upd.add_argument("--check", action="store_true", help="Only check whether a newer commit is available; do not modify files")
+    upd.add_argument("--force", action="store_true", help="Re-sync files even if the installed commit already matches")
+    upd.add_argument("--no-deps", action="store_true", help="Skip 'pip install -r requirements.txt' even if requirements changed")
+    upd.add_argument("--no-restart", action="store_true", help="Do not restart a running TensorNets service after updating")
     upd.set_defaults(func=cmd_update)
 
     uni = sub.add_parser("uninstall", help="Remove ~/.local/bin/tns, user systemd unit, and optionally install/config dirs")

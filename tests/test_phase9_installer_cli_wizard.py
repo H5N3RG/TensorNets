@@ -540,5 +540,359 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
 
 
 
+
+class TnsStartTokenOutputTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "tn_cli"
+        self.root.mkdir()
+        for name in ("cli.py", "config.py", "hardware.py", "tns"):
+            shutil.copy2(ROOT / name, self.root / name)
+        self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_tns(self, *args):
+        return subprocess.run([str(self.root / "tns"), *args], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_tns_token_prints_instance_and_broker_tokens(self):
+        tok = self.run_tns("token")
+        self.assertEqual(tok.returncode, 0, tok.stderr)
+        token_file = self.root / ".tensornets" / "token"
+        self.assertTrue(token_file.is_file())
+        self.assertEqual(tok.stdout.strip(), token_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(len(tok.stdout.strip().splitlines()), 1)
+
+        broker = self.run_tns("token", "--broker")
+        self.assertEqual(broker.returncode, 0, broker.stderr)
+        broker_file = self.root / ".tensornets" / "broker_token"
+        self.assertTrue(broker_file.is_file())
+        self.assertEqual(broker.stdout.strip(), broker_file.read_text(encoding="utf-8").strip())
+        self.assertNotEqual(broker.stdout.strip(), tok.stdout.strip())
+
+        path = self.run_tns("token", "--path")
+        self.assertEqual(path.returncode, 0, path.stderr)
+        self.assertEqual(Path(path.stdout.strip()).resolve(), token_file.resolve())
+        self.assertNotIn(tok.stdout.strip(), path.stdout)
+
+        js = self.run_tns("token", "--broker", "--json")
+        self.assertEqual(js.returncode, 0, js.stderr)
+        payload = json.loads(js.stdout)
+        self.assertEqual(payload["token"], broker.stdout.strip())
+        self.assertEqual(Path(payload["path"]).resolve(), broker_file.resolve())
+
+        help_r = self.run_tns("--help")
+        self.assertEqual(help_r.returncode, 0, help_r.stderr)
+        self.assertIn("token", help_r.stdout)
+
+    def _isolated_cli(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tn_cli_under_test", self.root / "cli.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        state = self.root / ".tensornets"
+        state.mkdir(exist_ok=True)
+        mod.config.ROOT = self.root
+        mod.config.STATE = state
+        mod.config.CONFIG = state / "config.json"
+        mod.config.TOKEN_FILE = state / "token"
+        mod.config.BROKER_TOKEN_FILE = state / "broker_token"
+        mod.SERVICE_PID_FILE = state / "service.pid"
+        mod.SERVICE_LOG_FILE = state / "service.log"
+        cfg = mod.config.defaults()
+        cfg["network"]["bind_host"] = "127.0.0.1"
+        cfg["network"]["advertise_host"] = "127.0.0.1"
+        cfg["network"]["port"] = 8700
+        mod.config.save(cfg)
+        mod._systemd_unit_path = lambda: self.root / "no-such-tensornets.service"
+        mod._systemd_user_available = lambda: False
+        return mod
+
+    def _start(self, mod, role, poll_rc=None, log_lines=None):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from types import SimpleNamespace
+        from unittest import mock
+
+        if log_lines:
+            mod.SERVICE_LOG_FILE.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+        proc = mock.Mock()
+        proc.pid = 4242
+        proc.poll.return_value = poll_rc
+        args = SimpleNamespace(role=role, host=None, port=None, foreground=False, daemon=True)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("subprocess.Popen", return_value=proc) as popen, mock.patch.object(mod.time, "sleep", return_value=None):
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = mod.cmd_start(args)
+        return rc, out.getvalue(), err.getvalue(), popen
+
+    def test_cmd_start_coordinator_prints_token(self):
+        mod = self._isolated_cli()
+        rc, out, err, popen = self._start(mod, "coordinator")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Panel : http://127.0.0.1:8700", out)
+        self.assertIn(f"  Token : {mod.config.token()}", out)
+
+    def test_cmd_start_broker_prints_broker_token(self):
+        mod = self._isolated_cli()
+        rc, out, err, popen = self._start(mod, "broker")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Broker API :", out)
+        self.assertIn(f"  Token : {mod.config.broker_token()}", out)
+        self.assertNotIn(mod.config.token(), out)
+
+    def test_cmd_start_worker_does_not_print_token(self):
+        mod = self._isolated_cli()
+        rc, out, err, popen = self._start(mod, "worker")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("Token :", out)
+
+    def test_cmd_start_systemd_coordinator_prints_panel_and_token(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from unittest import mock
+
+        mod = self._isolated_cli()
+        unit = self.root / "tensornets.service"
+        unit.write_text("[Unit]\n", encoding="utf-8")
+        mod._systemd_unit_path = lambda: unit
+        mod._systemd_user_available = lambda: True
+        done = subprocess.CompletedProcess(["systemctl"], 0, "", "")
+        args = SimpleNamespace(role="coordinator", host=None, port=None, foreground=False, daemon=True)
+        out = io.StringIO()
+        with mock.patch("subprocess.run", return_value=done) as run, redirect_stdout(out):
+            rc = mod.cmd_start(args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(run.call_args[0][0][:3], ["systemctl", "--user", "start"])
+        self.assertIn("via systemd", out.getvalue())
+        self.assertIn("Panel : http://127.0.0.1:8700", out.getvalue())
+        self.assertIn(f"  Token : {mod.config.token()}", out.getvalue())
+
+    def test_cmd_start_already_running_coordinator_prints_token(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+
+        mod = self._isolated_cli()
+        mod._read_service_pid = lambda: {"pid": 4242, "role": "coordinator"}
+        args = SimpleNamespace(role="coordinator", host=None, port=None, foreground=False, daemon=True)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = mod.cmd_start(args)
+        self.assertEqual(rc, 0)
+        self.assertIn("already running (pid 4242, role=coordinator)", out.getvalue())
+        self.assertIn("Panel : http://127.0.0.1:8700", out.getvalue())
+        self.assertIn(f"  Token : {mod.config.token()}", out.getvalue())
+
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "TensorNets Test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "TensorNets Test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def _git(cwd, *args):
+    r = subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", *args],
+        cwd=str(cwd),
+        env={**os.environ, **GIT_ENV},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {r.stdout}{r.stderr}")
+    return r.stdout.strip()
+
+
+def _snapshot_tree(root: Path):
+    snap = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts:
+            snap[str(p.relative_to(root))] = p.read_bytes()
+    return snap
+
+
+class TnsUpdateTest(unittest.TestCase):
+    def setUp(self):
+        if not shutil.which("git"):
+            self.skipTest("git is required")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        # Upstream working repo with the current TensorNets sources.
+        self.src = self.base / "upstream_src"
+        self.src.mkdir()
+        for p in ROOT.iterdir():
+            if p.name in (".git", ".tensornets", "run", ".venv", "venv", "__pycache__", ".pytest_cache", "corpus", ".tensornets-install.json"):
+                continue
+            if p.is_dir():
+                shutil.copytree(p, self.src / p.name, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(p, self.src / p.name)
+        _git(self.src, "init", "-q", "-b", "main")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "Initial")
+        self.initial_commit = _git(self.src, "rev-parse", "HEAD")
+        self.bare = self.base / "upstream.git"
+        _git(self.base, "clone", "-q", "--bare", str(self.src), str(self.bare))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def publish_change(self, marker="UPDATED-BY-TEST"):
+        (self.src / "ui.html").write_text((self.src / "ui.html").read_text(encoding="utf-8") + f"\n<!-- {marker} -->\n", encoding="utf-8")
+        (self.src / "cli.py").write_text((self.src / "cli.py").read_text(encoding="utf-8") + f"\n# {marker}\n", encoding="utf-8")
+        _git(self.src, "commit", "-q", "-am", "Change ui and cli")
+        _git(self.src, "push", "-q", str(self.bare), "main")
+        return _git(self.src, "rev-parse", "HEAD")
+
+    def make_copied_install(self, with_metadata=True):
+        prefix = self.base / "install_prefix"
+        bin_dir = self.base / "local_bin"
+        cfg_dir = self.base / "config_dir"
+        env = {**os.environ, **GIT_ENV, "PYTHON": PY, "XDG_CONFIG_HOME": str(self.base / "xdg")}
+        r = subprocess.run(
+            ["bash", "setup.sh", "--prefix", str(prefix), "--bin-dir", str(bin_dir), "--config-dir", str(cfg_dir),
+             "--no-install", "--no-systemd", "--non-interactive"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((prefix / ".git").exists())
+        meta_path = prefix / ".tensornets-install.json"
+        self.assertTrue(meta_path.is_file(), "setup.sh must write .tensornets-install.json")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(meta["mode"], "copy")
+        self.assertEqual(meta["branch"], "main")
+        self.assertTrue(meta["source_repo"].startswith("https://"))
+        self.assertNotIn("@", meta["source_repo"].split("://", 1)[1])
+        self.assertEqual(meta["commit"], _git(ROOT, "rev-parse", "HEAD"))
+        self.assertRegex(meta["installed_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        # Pretend this install came from the upstream's initial commit.
+        meta["commit"] = self.initial_commit
+        meta["source_repo"] = str(self.bare)
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        if not with_metadata:
+            meta_path.unlink()
+        # User state that must survive updates.
+        state = prefix / ".tensornets"
+        state.mkdir(exist_ok=True)
+        (state / "token").write_text("secret-instance-token\n", encoding="utf-8")
+        (state / "config.json").write_text('{"user": "state"}\n', encoding="utf-8")
+        (prefix / "run").mkdir(exist_ok=True)
+        (prefix / "run" / "keep.txt").write_text("run-data\n", encoding="utf-8")
+        (prefix / "corpus").mkdir(exist_ok=True)
+        (prefix / "corpus" / "mine.txt").write_text("corpus\n", encoding="utf-8")
+        return prefix
+
+    def run_installed(self, prefix, *args):
+        env = {**os.environ, **GIT_ENV, "TENSORNETS_PYTHON": PY}
+        env.pop("TENSORNETS_HOME", None)
+        return subprocess.run(
+            [PY, str(prefix / "cli.py"), *args], cwd=str(prefix), env=env, capture_output=True, text=True, timeout=120,
+        )
+
+    def assert_user_state_preserved(self, prefix):
+        self.assertEqual((prefix / ".tensornets" / "token").read_text(encoding="utf-8"), "secret-instance-token\n")
+        self.assertEqual((prefix / ".tensornets" / "config.json").read_text(encoding="utf-8"), '{"user": "state"}\n')
+        self.assertEqual((prefix / "run" / "keep.txt").read_text(encoding="utf-8"), "run-data\n")
+        self.assertEqual((prefix / "corpus" / "mine.txt").read_text(encoding="utf-8"), "corpus\n")
+
+    def _copied_install_flow(self, source):
+        prefix = self.make_copied_install()
+        new_commit = self.publish_change()
+
+        before = _snapshot_tree(prefix)
+        chk = self.run_installed(prefix, "update", "--check", "--source", str(source))
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        self.assertIn("Update available", chk.stdout)
+        self.assertIn(self.initial_commit, chk.stdout)
+        self.assertIn(new_commit, chk.stdout)
+        self.assertEqual(_snapshot_tree(prefix), before, "--check must not modify files")
+
+        upd = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(source))
+        self.assertEqual(upd.returncode, 0, upd.stdout + upd.stderr)
+        self.assertIn(f"Updated TensorNets: {self.initial_commit[:7]} -> {new_commit[:7]}", upd.stdout)
+        self.assertIn("UPDATED-BY-TEST", (prefix / "ui.html").read_text(encoding="utf-8"))
+        self.assertIn("UPDATED-BY-TEST", (prefix / "cli.py").read_text(encoding="utf-8"))
+        self.assertTrue((prefix / "tests" / "test_phase9_installer_cli_wizard.py").is_file())
+        self.assertTrue((prefix / "README.md").is_file())
+        self.assertTrue(os.access(prefix / "setup.sh", os.X_OK))
+        self.assertTrue(os.access(prefix / "tns", os.X_OK))
+        meta = json.loads((prefix / ".tensornets-install.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["commit"], new_commit)
+        self.assertIn("updated_at", meta)
+        self.assert_user_state_preserved(prefix)
+        self.assertFalse((prefix / ".git").exists())
+
+        again = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(source))
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn(f"Already up to date ({new_commit[:7]}).", again.stdout)
+        self.assert_user_state_preserved(prefix)
+
+        chk2 = self.run_installed(prefix, "update", "--check", "--source", str(source))
+        self.assertEqual(chk2.returncode, 0, chk2.stdout + chk2.stderr)
+        self.assertIn("Already up to date", chk2.stdout)
+
+    def test_copied_install_updates_from_local_bare_repo(self):
+        self._copied_install_flow(self.bare)
+
+    def test_copied_install_updates_from_local_non_bare_repo(self):
+        self._copied_install_flow(self.src)
+
+    def test_copied_install_without_metadata_falls_back_to_source_flag(self):
+        prefix = self.make_copied_install(with_metadata=False)
+        new_commit = self.publish_change("NO-META")
+        upd = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(self.bare), "--branch", "main")
+        self.assertEqual(upd.returncode, 0, upd.stdout + upd.stderr)
+        self.assertIn("NO-META", (prefix / "ui.html").read_text(encoding="utf-8"))
+        meta = json.loads((prefix / ".tensornets-install.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["commit"], new_commit)
+        self.assertEqual(meta["source_repo"], str(self.bare))
+        self.assert_user_state_preserved(prefix)
+
+    def test_git_checkout_check_and_pull(self):
+        checkout = self.base / "checkout"
+        _git(self.base, "clone", "-q", "-b", "main", str(self.bare), str(checkout))
+        self.assertTrue((checkout / ".git").exists())
+        env = {**os.environ, **GIT_ENV, "TENSORNETS_PYTHON": PY}
+        env.pop("TENSORNETS_HOME", None)
+
+        def run_cli(*args):
+            return subprocess.run([PY, str(checkout / "cli.py"), *args], cwd=str(checkout), env=env, capture_output=True, text=True, timeout=120)
+
+        same = run_cli("update", "--check")
+        self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        self.assertIn("Already up to date", same.stdout)
+
+        new_commit = self.publish_change("GIT-CHECKOUT")
+        chk = run_cli("update", "--check")
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        self.assertIn("Update available", chk.stdout)
+        self.assertIn(new_commit, chk.stdout)
+        self.assertEqual(_git(checkout, "rev-parse", "HEAD"), self.initial_commit)
+
+        upd = run_cli("update", "--no-deps", "--no-restart")
+        self.assertEqual(upd.returncode, 0, upd.stdout + upd.stderr)
+        self.assertIn(f"Updated TensorNets: {self.initial_commit[:7]} -> {new_commit[:7]}", upd.stdout)
+        self.assertEqual(_git(checkout, "rev-parse", "HEAD"), new_commit)
+        self.assertIn("GIT-CHECKOUT", (checkout / "ui.html").read_text(encoding="utf-8"))
+
+        again = run_cli("update", "--no-deps", "--no-restart")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("Already up to date", again.stdout)
+
+    def test_update_help_lists_options(self):
+        r = subprocess.run([PY, str(ROOT / "cli.py"), "update", "--help"], cwd=str(ROOT), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for flag in ("--source", "--branch", "--check", "--force", "--no-deps", "--no-restart"):
+            self.assertIn(flag, r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

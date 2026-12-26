@@ -342,6 +342,66 @@ else
   fi
 fi
 
+# Record install metadata so 'tns update' can self-update copied (rootless) installs.
+write_install_metadata() {
+  local mode="$1" dest="$2"
+  TN_META_MODE="$mode" TN_META_SRC_DIR="$SOURCE_DIR" TN_META_DEST="$dest/.tensornets-install.json" \
+  "$PYTHON" - <<'PY'
+import json, os, re, subprocess
+from datetime import datetime, timezone
+
+src = os.environ["TN_META_SRC_DIR"]
+default_source = "https://github.com/H5N3RG/TensorNets.git"
+
+def git(*args):
+    try:
+        r = subprocess.run(["git", "-C", src, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+def normalize(url):
+    url = url.strip()
+    m = re.match(r"^git@([^:]+):(.+)$", url)
+    if m:
+        url = f"https://{m.group(1)}/{m.group(2)}"
+    elif url.startswith("ssh://"):
+        rest = url[len("ssh://"):]
+        rest = rest.split("@", 1)[1] if "@" in rest.split("/", 1)[0] else rest
+        url = "https://" + rest
+    if not url.startswith(("http://", "https://")):
+        return ""
+    # Never record credentials embedded in a remote URL.
+    return re.sub(r"^(https?://)[^/@]*@", r"\1", url)
+
+source_repo = ""
+for remote in ("github", "origin"):
+    candidate = normalize(git("remote", "get-url", remote))
+    if candidate:
+        source_repo = candidate
+        break
+branch = git("rev-parse", "--abbrev-ref", "HEAD")
+commit = git("rev-parse", "HEAD")
+meta = {
+    "mode": os.environ["TN_META_MODE"],
+    "source_repo": source_repo or default_source,
+    "branch": branch if branch and branch != "HEAD" else "main",
+    "commit": commit,
+    "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+with open(os.environ["TN_META_DEST"], "w", encoding="utf-8") as fh:
+    json.dump(meta, fh, indent=2)
+    fh.write("\n")
+PY
+  echo "Recorded install metadata: $dest/.tensornets-install.json"
+}
+
+if ((dev_mode)); then
+  write_install_metadata "dev" "$app_dir"
+else
+  write_install_metadata "copy" "$PREFIX"
+fi
+
 # Install rootless CLI shim into $BIN_DIR/tns
 cat > "$BIN_DIR/tns" <<EOF
 #!/usr/bin/env bash
