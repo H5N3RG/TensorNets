@@ -17,6 +17,7 @@ import agent_auth
 import cli
 import config
 import server
+import server_agent
 import server_state
 
 
@@ -911,7 +912,7 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
             self.assertFalse(st["authenticated"])
             self.assertIs(st["plan_usage_enabled"], False)
 
-            prov = server._find_provider("chatgpt")
+            prov = server_agent._find_provider("chatgpt")
             with self.assertRaises(RuntimeError) as ctx:
                 agent_auth.resolve_credentials(prov)
             self.assertIn("chatgpt.tokens.use.direct", str(ctx.exception))
@@ -937,7 +938,7 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
                 plan_usage_enabled=True,
                 scopes=agent_auth.SIWC_SCOPES.split(),
             )
-            prov = server._find_provider("chatgpt")
+            prov = server_agent._find_provider("chatgpt")
             new_tok, auth_type = agent_auth.resolve_credentials(prov)
             self.assertEqual(auth_type, "oauth")
             self.assertTrue(new_tok.startswith("siwc_access_refreshed_"))
@@ -1027,7 +1028,7 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
                 "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "Five-hour limit reached"}},
             }
         ]]
-        prov = server._find_provider("chatgpt")
+        prov = server_agent._find_provider("chatgpt")
         with self.assertRaises(RuntimeError) as ctx:
             agent.call_provider(prov, [{"role": "user", "content": "hi"}], [], temperature=0.3, max_tokens=256)
         self.assertIn("subscription_sharing_usage_limit_exceeded", str(ctx.exception))

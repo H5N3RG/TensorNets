@@ -1,0 +1,882 @@
+"""Built-in agent harness tool handlers and /api/agent/* endpoints."""
+import copy
+import json
+import re
+import time
+
+from flask import request
+
+import agent
+import agent_auth
+import config
+import server_auth
+import server_openai
+import server_state
+import server_training
+
+_flask_app = None
+
+
+def _parse_agent_json():
+    size = request.content_length or 0
+    if size < 0 or size > 2_000_000:
+        return None, server_auth.json_response({"error": "Request body too large"}, code=413)
+    raw = request.get_data(cache=False)
+    if len(raw) > 2_000_000:
+        return None, server_auth.json_response({"error": "Request body too large"}, code=413)
+    if not raw.strip():
+        return {}, None
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None, server_auth.json_response({"error": "Invalid JSON body"}, code=400)
+    if not isinstance(data, dict):
+        return None, server_auth.json_response({"error": "Request body must be a JSON object"}, code=400)
+    return data, None
+
+
+def _internal_api(method: str, path: str, payload=None):
+    """Invoke our own coordinator Flask routes via WSGI test_client for 100% consistent behavior."""
+    client = _flask_app.test_client()
+    headers = {"X-Token": server_state.TOKEN}
+    if method == "GET":
+        resp = client.get(path, headers=headers)
+    elif method == "PUT":
+        resp = client.put(path, headers=headers, data=json.dumps(payload or {}), content_type="application/json")
+    else:
+        resp = client.post(path, headers=headers, data=json.dumps(payload or {}), content_type="application/json")
+    try:
+        data = json.loads(resp.get_data(as_text=True) or "{}")
+    except Exception:
+        data = {"raw": resp.get_data(as_text=True)[:500]}
+    if resp.status_code >= 400:
+        msg = data.get("error", f"HTTP {resp.status_code}") if isinstance(data, dict) else f"HTTP {resp.status_code}"
+        if isinstance(msg, dict):
+            msg = msg.get("message") or str(msg)
+        raise RuntimeError(f"{method} {path} failed ({resp.status_code}): {msg}")
+    return data
+
+
+def _stop_training_jobs(node_filter: str = ""):
+    target = str(node_filter or "").strip()
+    cancelled_queued = []
+    active_list = []
+    with server_state.lock:
+        if target:
+            if target in server_state.jobs:
+                server_state.jobs.pop(target, None)
+                cancelled_queued.append(target)
+            if target in server_state.active:
+                active_list.append(target)
+        else:
+            cancelled_queued = list(server_state.jobs.keys())
+            server_state.jobs.clear()
+            active_list = list(server_state.active.keys())
+        mr = bool(server_state.merge_running)
+    if cancelled_queued or active_list:
+        server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list})")
+    return {
+        "cancelled_queued": cancelled_queued,
+        "active_jobs_running": active_list,
+        "merge_running": mr,
+        "message": (
+            f"Cancelled {len(cancelled_queued)} queued job(s)."
+            + (f" {len(active_list)} active worker job(s) will finish their current step." if active_list else "")
+        ),
+    }
+
+
+def _agent_tool_get_status(args):
+    st = _internal_api("GET", "/api/state")
+    nodes_map = st.get("nodes") or {}
+    online = [n for n, v in nodes_map.items() if v.get("online")]
+    return {
+        "run_id": st.get("run_id"),
+        "corpus_ready": st.get("corpus_ready"),
+        "merge_running": st.get("merge_running"),
+        "workers_total": len(nodes_map),
+        "workers_online": online,
+        "queued_jobs": list((st.get("queued") or {}).keys()),
+        "files": st.get("files") or [],
+        "inference_models": st.get("inference_models") or [],
+        "result": st.get("result") or {},
+        "preset": (st.get("training") or {}).get("preset"),
+        "arch_summary": config.arch_summary(st["training"]) if st.get("training") else "",
+        "roles": st.get("roles"),
+    }
+
+
+def _agent_tool_get_logs(args):
+    a = args or {}
+    limit = max(1, min(200, int(a.get("limit") or 40)))
+    level_f = str(a.get("level") or "").strip().upper()
+    source_f = str(a.get("source") or "").strip().lower()
+    run_q = str(a.get("run_id") or "").strip()
+    source_kind = "memory"
+    if run_q:
+        if not server_state._run_exists(run_q):
+            raise ValueError(f"Unknown run: {run_q}")
+        entries = server_state.read_run_logs(run_q)
+        source_kind = "run"
+    else:
+        # EventLog.read returns the list under "events" (not "entries").
+        entries = list(server_state.logs.read(0, limit=1000).get("events") or [])
+        if not entries:
+            rid = server_state._log_target_run_id()
+            if rid:
+                entries = server_state.read_run_logs(rid)
+                run_q = rid
+                source_kind = "run"
+    if level_f:
+        entries = [e for e in entries if str(e.get("level", "")).upper() == level_f]
+    if source_f:
+        entries = [e for e in entries if source_f in str(e.get("source", "")).lower()]
+    return {
+        "entries": entries[-limit:],
+        "total_matched": len(entries),
+        "run_id": run_q or None,
+        "source": source_kind,
+    }
+
+
+def _agent_tool_list_workers(args):
+    st = _internal_api("GET", "/api/state")
+    return {"workers": st.get("nodes") or {}, "queued": st.get("queued") or {}}
+
+
+def _agent_tool_get_training_config(args):
+    tr = _internal_api("GET", "/api/training")
+    t = tr.get("training") or server_state.settings["training"]
+    res = {
+        "training": t,
+        "hardware": dict(server_state.settings.get("hardware") or {}),
+        "arch_summary": config.arch_summary(t),
+    }
+    try:
+        res["params"] = core.count_parameters(t)
+    except Exception as ex:
+        res["params"] = None
+        res["params_warning"] = str(ex)
+    return res
+
+
+def _agent_tool_list_presets(args):
+    return _internal_api("GET", "/api/presets")
+
+
+def _agent_tool_get_federation_status(args):
+    return _internal_api("GET", "/api/federation/status")
+
+
+def _agent_tool_list_federated_models(args):
+    local_models = server_openai.list_openai_models()
+    fed = {}
+    try:
+        fed = _internal_api("GET", "/api/federation/inference/models")
+    except Exception as ex:
+        fed = {"error": str(ex)}
+    return {"local_models": local_models, "federated": fed}
+
+
+def _agent_tool_run_inference(args):
+    prompt = str((args or {}).get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("prompt is required")
+    model = str((args or {}).get("model") or "merged").strip()
+    max_tokens = int((args or {}).get("max_tokens") or 80)
+    temperature = float((args or {}).get("temperature") if (args or {}).get("temperature") is not None else 0.8)
+    if ":" in model:
+        generated, gerr = server_openai._run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature)
+        if gerr is not None:
+            raise RuntimeError("Inference failed for requested model")
+        return generated
+    return _internal_api("POST", "/api/infer", {
+        "prompt": prompt,
+        "model": model,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    })
+
+
+def _agent_tool_apply_preset(args):
+    preset = str((args or {}).get("preset") or "").strip()
+    if not preset:
+        raise ValueError("preset is required")
+    return _internal_api("POST", "/api/presets/apply", {"preset": preset})
+
+
+def _agent_tool_update_training_config(args):
+    a = args or {}
+    if "key" in a:
+        key = config.canonical_key(str(a["key"]))
+        val = a.get("value")
+        if key.startswith("training."):
+            cur = _internal_api("GET", "/api/training")["training"]
+            temp_cfg = {"training": cur}
+            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
+            config._set_path(temp_cfg, key, parsed)
+            return _internal_api("POST", "/api/training", {"training": temp_cfg["training"]})
+        if key.startswith("hardware."):
+            field = key.split(".", 1)[1]
+            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
+            return _internal_api("POST", "/api/config", {"hardware": {field: parsed}})
+        raise ValueError(f"Unsupported key for update_training_config: {key}")
+    if isinstance(a.get("training"), dict):
+        return _internal_api("POST", "/api/training", {"training": a["training"]})
+    raise ValueError("Provide either 'key'+'value' or a 'training' object.")
+
+
+def _agent_tool_start_training(args):
+    a = args or {}
+    payload = {"type": a.get("type")}
+    if a.get("node"):
+        payload["node"] = a["node"]
+    if a.get("steps") is not None:
+        payload["steps"] = int(a["steps"])
+    if a.get("resume") is not None:
+        payload["resume"] = bool(a["resume"])
+    return _internal_api("POST", "/api/start", payload)
+
+
+def _agent_tool_stop_training(args):
+    return _stop_training_jobs(str((args or {}).get("node") or ""))
+
+
+def _resolve_worker_id(worker_id):
+    """Resolve an agent-supplied worker id ('local', exact name, case-insensitive name)."""
+    wid = str(worker_id or "").strip()
+    if not wid:
+        raise ValueError("worker_id is required (use 'local' for the local worker or a registered worker name).")
+    with server_state.lock:
+        names = list(server_state.settings["workers"].keys())
+    if wid in names:
+        return wid
+    if wid.lower() in ("local", "localhost", "local worker"):
+        if server_state.local_worker_name in names:
+            return server_state.local_worker_name
+        local_nodes = [n for n in names if n.endswith("(lokal)")]
+        if len(local_nodes) == 1:
+            return local_nodes[0]
+        raise ValueError(f"No local worker is registered. Registered workers: {names or 'none'}")
+    for n in names:
+        if n.lower() == wid.lower():
+            return n
+    raise ValueError(f"Unknown worker '{wid}'. Registered workers: {names or 'none'}")
+
+
+def _parse_slot_request(slots, n_exp):
+    """Translate agent slot names into one expert slot index.
+
+    Returns (mode, slot) where mode is 'keep', 'auto' or 'set'.
+    A worker holds exactly one expert slot; trunk and baseline jobs run on any
+    enabled worker that has a slot, so 'trunk'/'baseline' only require a slot.
+    """
+    if slots is None:
+        return "keep", None
+    if isinstance(slots, str):
+        items = [slots]
+    elif isinstance(slots, (list, tuple)):
+        items = list(slots)
+    elif isinstance(slots, int) and not isinstance(slots, bool):
+        items = [slots]
+    else:
+        raise ValueError("slots must be a list of slot names, a slot name, or 'all'.")
+    valid = ", ".join(["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)])
+    expert_idx = []
+    saw_all = False
+    saw_pipeline = False
+    for item in items:
+        if isinstance(item, bool):
+            raise ValueError(f"Invalid slot {item!r}. Valid slots: {valid}")
+        if isinstance(item, int):
+            idx = item
+        else:
+            name = str(item).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+            if name == "all":
+                saw_all = True
+                continue
+            if name in ("trunk", "baseline", "stamm"):
+                saw_pipeline = True
+                continue
+            m = re.fullmatch(r"(?:expert|slot)?(\d+)", name)
+            if not m:
+                raise ValueError(f"Unknown slot '{item}'. Valid slots: {valid}, or 'all'.")
+            idx = int(m.group(1))
+        if not 0 <= idx < n_exp:
+            raise ValueError(f"Expert slot {idx} is out of range for {n_exp} expert(s). Valid slots: {valid}")
+        if idx not in expert_idx:
+            expert_idx.append(idx)
+    if len(expert_idx) > 1:
+        raise ValueError(
+            "A worker can be assigned only one expert slot (it is used for that worker's expert job). "
+            f"Got expert slots {expert_idx}; assign different experts to different workers."
+        )
+    if expert_idx:
+        return "set", expert_idx[0]
+    if saw_all:
+        return "auto", None
+    if saw_pipeline:
+        return "auto", None
+    return "keep", None
+
+
+def _set_worker_enabled_impl(args, *, keep_enabled_if_omitted=False):
+    a = args or {}
+    name = _resolve_worker_id(a.get("worker_id", a.get("worker", a.get("name"))))
+    enabled = a.get("enabled")
+    if isinstance(enabled, str):
+        low = enabled.strip().lower()
+        if low in ("true", "yes", "1", "on", "enable", "enabled"):
+            enabled = True
+        elif low in ("false", "no", "0", "off", "disable", "disabled"):
+            enabled = False
+    if enabled is not None and type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean.")
+    slots = a.get("slots", a.get("slot"))
+    with server_state.lock:
+        n_exp = len(server_state.settings["training"]["experts"])
+        if name not in server_state.settings["workers"]:
+            raise ValueError(f"Worker not registered: {name}")
+        if name in server_state.active:
+            raise RuntimeError(f"Worker '{name}' is still training; stop it before changing its assignment.")
+        pref = dict(server_state.settings["workers"][name])
+        if enabled is None:
+            enabled = bool(pref.get("enabled")) if keep_enabled_if_omitted else True
+            if keep_enabled_if_omitted and not enabled:
+                # Assigning slots to a disabled worker enables it so the assignment takes effect.
+                enabled = True
+        mode, slot = _parse_slot_request(slots, n_exp)
+        current = pref.get("slot")
+        if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
+            current = None
+        note = ""
+        if mode == "set":
+            new_slot = slot
+        else:
+            new_slot = current
+            if new_slot is None and (enabled or mode == "auto"):
+                taken = {
+                    p.get("slot") for n, p in server_state.settings["workers"].items()
+                    if n != name and p.get("slot") is not None
+                }
+                free = [i for i in range(n_exp) if i not in taken]
+                new_slot = free[0] if free else 0
+                note = f"Worker had no slot; auto-assigned expert slot {new_slot}."
+        if enabled and new_slot is None:
+            raise ValueError("Enabled workers require a slot.")
+        workers = {**server_state.settings["workers"], name: {**pref, "slot": new_slot, "enabled": enabled}}
+        config.save({**server_state.settings, "workers": workers})
+        server_state.settings["workers"] = workers
+        server_state.jobs.pop(name, None)
+    server_state.event(name, f"Slot {new_slot if new_slot is not None else '-'} | {'enabled' if enabled else 'disabled'} (agent)")
+    if new_slot is None:
+        assigned = []
+    elif enabled:
+        assigned = ["trunk", "baseline", f"expert{new_slot}"]
+    else:
+        assigned = []
+    others = []
+    with server_state.lock:
+        for n, p in server_state.settings["workers"].items():
+            if p.get("enabled") and isinstance(p.get("slot"), int):
+                others.append(p["slot"])
+    unassigned_experts = [f"expert{i}" for i in range(n_exp) if i not in others]
+    return {
+        "worker_id": name,
+        "enabled": enabled,
+        "slot": new_slot,
+        "slot_name": f"expert{new_slot}" if new_slot is not None else None,
+        "assigned_slots": assigned,
+        "unassigned_expert_slots": unassigned_experts,
+        "note": note,
+        "message": (
+            f"Worker '{name}' is now {'enabled' if enabled else 'disabled'}"
+            + (f" with expert slot {new_slot}." if new_slot is not None else " without a slot.")
+        ),
+    }
+
+
+def _agent_tool_set_worker_enabled(args):
+    return _set_worker_enabled_impl(args)
+
+
+def _agent_tool_assign_worker_slots(args):
+    a = dict(args or {})
+    if "slots" not in a and "slot" not in a:
+        raise ValueError("slots is required (list of slot names such as ['trunk', 'baseline', 'expert0'], or 'all').")
+    return _set_worker_enabled_impl(a, keep_enabled_if_omitted=True)
+
+
+def _corpus_status(training):
+    sdir = server_training.shards_dir_path(training)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
+        return {"ready": True, "path": str(sdir), "bytes": size, "kind": "shards"}
+    p = server_training.corpus_path(training)
+    size = p.stat().st_size if p.is_file() else 0
+    return {
+        "ready": server_training.corpus_ready(training),
+        "path": str(p),
+        "bytes": size,
+        "min_bytes": training["corpus"]["min_bytes"],
+        "kind": "file",
+        "exists": p.is_file(),
+    }
+
+
+def _agent_tool_training_preflight(args):
+    with server_state.lock:
+        training = server_state.settings["training"]
+        workers_cfg = {n: dict(p) for n, p in server_state.settings["workers"].items()}
+        node_state = {n: dict(v) for n, v in server_state.nodes.items()}
+        roles = dict(server_state.settings["roles"])
+        hardware = dict(server_state.settings["hardware"])
+        busy = {n: bool(server_state.active.get(n) or n in server_state.jobs) for n in workers_cfg}
+        rid = server_state.active_run_id
+    n_exp = len(training["experts"])
+    required = ["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)]
+    now = time.time()
+    enabled_workers, disabled_workers, worker_infos = [], [], []
+    slot_owner = {}
+    blockers, warnings = [], []
+    for n, pref in workers_cfg.items():
+        v = node_state.get(n, {})
+        online = now - v.get("seen", 0) < 15
+        slot = pref.get("slot")
+        info = {
+            "worker_id": n,
+            "enabled": bool(pref.get("enabled")),
+            "slot": slot,
+            "slot_name": f"expert{slot}" if slot is not None else None,
+            "online": online,
+            "busy": busy.get(n, False),
+            "device": v.get("device"),
+        }
+        caps = v.get("capabilities") or {}
+        if caps.get("device_error"):
+            info["device_error"] = caps["device_error"]
+        worker_infos.append(info)
+        if pref.get("enabled"):
+            enabled_workers.append(n)
+            if slot is None:
+                blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
+            elif not 0 <= slot < n_exp:
+                blockers.append(f"Worker '{n}' has slot {slot}, which is out of range for {n_exp} expert(s)")
+            else:
+                slot_owner.setdefault(slot, []).append(n)
+            if not online:
+                blockers.append(f"Enabled worker '{n}' is offline")
+            if n == server_state.local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
+                blockers.append(f"Local worker '{n}' is disabled in instance roles")
+            if caps.get("device_error"):
+                warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
+        else:
+            disabled_workers.append(n)
+    if not workers_cfg:
+        blockers.append("No workers are registered")
+    elif not enabled_workers:
+        blockers.append("No worker is enabled; enable a worker and assign it a slot (set_worker_enabled)")
+    assigned = []
+    missing = []
+    pipeline_ok = any(
+        pref.get("enabled") and pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp
+        for pref in workers_cfg.values()
+    )
+    for part in ("trunk", "baseline"):
+        (assigned if pipeline_ok else missing).append(part)
+    for i in range(n_exp):
+        if slot_owner.get(i):
+            assigned.append(f"expert{i}")
+            if len(slot_owner[i]) > 1:
+                warnings.append(f"Expert slot expert{i} is assigned to several enabled workers: {slot_owner[i]}")
+        else:
+            missing.append(f"expert{i}")
+            warnings.append(f"Slot 'expert{i}' has no enabled worker assigned")
+    if not pipeline_ok and workers_cfg:
+        blockers.append("No enabled worker with a slot is available to train trunk/baseline")
+    corpus = _corpus_status(training)
+    if not corpus["ready"]:
+        blockers.append(f"Corpus is missing or too small: {corpus['path']}")
+    else:
+        try:
+            server_training.shards(training)
+        except Exception as ex:
+            blockers.append(f"Corpus cannot be split for the configured architecture: {ex}")
+    if not roles.get("coordinator", True):
+        blockers.append("Coordinator role is disabled on this instance")
+    device_pref = hardware.get("device", "auto")
+    return {
+        "ready": not blockers,
+        "run_id": rid,
+        "preset": training.get("preset"),
+        "required_slots": required,
+        "assigned_slots": assigned,
+        "missing_slots": missing,
+        "enabled_workers": enabled_workers,
+        "disabled_workers": disabled_workers,
+        "workers": worker_infos,
+        "corpus": corpus,
+        "device": {"preference": device_pref, "precision": hardware.get("precision", "auto")},
+        "blockers": blockers,
+        "warnings": warnings,
+    }
+
+
+def _agent_tool_list_runs(args):
+    runs = []
+    for r in server_training.list_runs():
+        rdir = server_state._persist_dir_for(r["run_id"])
+        runs.append({
+            **r,
+            "has_metrics": bool(rdir and (rdir / server_state.METRICS_FILE).is_file()),
+            "has_logs": bool(rdir and (rdir / server_state.LOGS_FILE).is_file()),
+        })
+    return {"runs": runs, "active_run_id": server_state.active_run_id}
+
+
+def _agent_tool_get_run_metrics(args):
+    a = args or {}
+    rid = str(a.get("run_id") or "").strip()
+    if not rid:
+        rid = server_state.active_run_id or server_state.latest_persisted_run_id(server_state.METRICS_FILE) or ""
+        if not rid:
+            runs = server_training.list_runs()
+            rid = runs[0]["run_id"] if runs else ""
+    if not rid:
+        return {"run_id": None, "curves": {}, "summary": {}, "records": [], "persisted": False, "message": "No runs found."}
+    if not server_state._run_exists(rid):
+        raise ValueError(f"Unknown run: {rid}")
+    payload = server_training._run_metrics_payload(rid)
+    if not payload["curves"] and rid == server_state.active_run_id:
+        with server_state.lock:
+            payload["curves"] = {k: list(v) for k, v in server_state.curves.items()}
+        payload["source"] = "memory"
+    return payload
+
+
+def _get_agent_settings_snapshot():
+    with server_state.lock:
+        return {
+            "agent": dict(server_state.settings.get("agent") or config.default_agent()),
+            "providers": list(server_state.settings.get("providers") or []),
+        }
+
+
+agent_harness = agent.AgentHarness(
+    get_settings=_get_agent_settings_snapshot,
+    tool_handlers={
+        "get_status": _agent_tool_get_status,
+        "get_logs": _agent_tool_get_logs,
+        "list_workers": _agent_tool_list_workers,
+        "get_training_config": _agent_tool_get_training_config,
+        "list_presets": _agent_tool_list_presets,
+        "get_federation_status": _agent_tool_get_federation_status,
+        "list_federated_models": _agent_tool_list_federated_models,
+        "run_inference": _agent_tool_run_inference,
+        "apply_preset": _agent_tool_apply_preset,
+        "update_training_config": _agent_tool_update_training_config,
+        "start_training": _agent_tool_start_training,
+        "stop_training": _agent_tool_stop_training,
+        "set_worker_enabled": _agent_tool_set_worker_enabled,
+        "assign_worker_slots": _agent_tool_assign_worker_slots,
+        "training_preflight": _agent_tool_training_preflight,
+        "list_runs": _agent_tool_list_runs,
+        "get_run_metrics": _agent_tool_get_run_metrics,
+    },
+    on_event=server_state.event,
+)
+
+
+def _serialize_providers_with_auth(providers_list):
+    out = []
+    for p in providers_list:
+        item = dict(p)
+        item["auth"] = agent_auth.public_status(p["name"], p)
+        out.append(item)
+    return out
+
+
+def _find_provider(pid: str):
+    target = str(pid or "").strip().lower()
+    with server_state.lock:
+        for p in (server_state.settings.get("providers") or []):
+            if p["name"].lower() == target:
+                return dict(p)
+    return None
+
+
+def api_agent_config():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    if request.method == "GET":
+        with server_state.lock:
+            return server_auth.json_response({
+                "agent": dict(server_state.settings.get("agent") or config.default_agent()),
+                "providers": _serialize_providers_with_auth(server_state.settings.get("providers") or []),
+                "mcp_command": {
+                    "command": sys.executable,
+                    "args": [str(server_state.ROOT / "mcp_server.py")],
+                },
+            })
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        with server_state.lock:
+            cur = dict(server_state.settings.get("agent") or config.default_agent())
+            merged = {**cur, **d}
+            validated = config.validate_agent(merged)
+            updated = {**server_state.settings, "agent": validated}
+            config.save(updated)
+            server_state.settings["agent"] = validated
+        server_state.event("Agent", f"Agent config updated (mode={validated['autonomy_mode']}, default_provider={validated['default_provider'] or 'auto'})")
+        return server_auth.json_response({"agent": validated})
+    except (ValueError, KeyError, TypeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_providers():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    if request.method == "GET":
+        with server_state.lock:
+            return server_auth.json_response({"providers": _serialize_providers_with_auth(server_state.settings.get("providers") or [])})
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        with server_state.lock:
+            updated = config.add_provider(server_state.settings, d)
+            config.save(updated)
+            server_state.settings["providers"] = updated["providers"]
+            saved = next(p for p in server_state.settings["providers"] if p["name"].lower() == str(d.get("name", "")).strip().lower())
+            item = dict(saved)
+            item["auth"] = agent_auth.public_status(saved["name"], saved)
+        server_state.event("Agent", f"Provider saved: {saved['name']} ({saved['type']})")
+        return server_auth.json_response({"provider": item, "providers": _serialize_providers_with_auth(server_state.settings["providers"])})
+    except (ValueError, KeyError, TypeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_provider_delete(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    with server_state.lock:
+        updated, removed = config.remove_provider(server_state.settings, pid)
+        if not removed:
+            return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+        # Clear default_provider if it pointed to the deleted provider
+        ag = dict(server_state.settings.get("agent") or config.default_agent())
+        if ag.get("default_provider", "").lower() == pid.strip().lower():
+            ag["default_provider"] = ""
+            updated["agent"] = ag
+        config.save(updated)
+        server_state.settings["providers"] = updated["providers"]
+        server_state.settings["agent"] = updated.get("agent", server_state.settings.get("agent"))
+    agent_auth.delete_token(pid)
+    server_state.event("Agent", f"Provider removed: {pid}")
+    return server_auth.json_response({"removed": pid, "providers": _serialize_providers_with_auth(server_state.settings["providers"])})
+
+
+def api_agent_provider_test(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+    res = agent.test_provider(prov)
+    return server_auth.json_response(res)
+
+
+def api_agent_provider_models(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+    res = agent.list_provider_models(prov)
+    return server_auth.json_response(res)
+
+
+def api_agent_auth_status(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+    return server_auth.json_response({"provider": prov["name"], "auth": agent_auth.auth_status(prov["name"], prov)})
+
+
+def api_agent_auth_start(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        res = agent_auth.start_oauth(
+            prov["name"],
+            prov["type"],
+            redirect_uri=str(d.get("redirect_uri") or ""),
+            provider_entry=prov,
+        )
+        return server_auth.json_response(res)
+    except (ValueError, RuntimeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_auth_complete(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        status = agent_auth.complete_oauth(
+            prov["name"],
+            prov["type"],
+            code=str(d.get("code") or ""),
+            callback_url=str(d.get("callback_url") or ""),
+            token=str(d.get("token") or ""),
+            state=str(d.get("state") or ""),
+            account_label=str(d.get("account_label") or ""),
+        )
+        server_state.event("Agent", f"Authentication completed for provider: {prov['name']}")
+        return server_auth.json_response({"provider": prov["name"], "auth": status})
+    except (ValueError, RuntimeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_auth_delete(pid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    prov = _find_provider(pid)
+    if prov is None:
+        return server_auth.json_response({"error": f"Provider '{pid}' not found"}, code=404)
+    agent_auth.sign_out(prov["name"])
+    server_state.event("Agent", f"Signed out provider: {prov['name']}")
+    return server_auth.json_response({"provider": prov["name"], "auth": agent_auth.public_status(prov["name"], prov)})
+
+
+def api_agent_tools():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    return server_auth.json_response({"tools": agent_harness.list_tools()})
+
+
+def api_agent_sessions():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    if request.method == "GET":
+        return server_auth.json_response({"sessions": agent_harness.list_sessions()})
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        sess = agent_harness.create_session(
+            provider=str(d.get("provider") or ""),
+            autonomy_mode=str(d.get("autonomy_mode") or ""),
+        )
+        return server_auth.json_response({"session": sess})
+    except (ValueError, RuntimeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_session_get(sid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    try:
+        return server_auth.json_response({"session": agent_harness.get_session(sid)})
+    except KeyError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+
+
+def api_agent_session_message(sid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        sess = agent_harness.send_message(
+            sid,
+            str(d.get("content") or d.get("message") or ""),
+            provider=str(d.get("provider") or ""),
+            autonomy_mode=str(d.get("autonomy_mode") or ""),
+        )
+        return server_auth.json_response({"session": sess})
+    except KeyError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+    except (ValueError, RuntimeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_session_approve(sid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    if "approve" not in d or type(d["approve"]) is not bool:
+        return server_auth.json_response({"error": "'approve' boolean is required"}, code=400)
+    try:
+        sess = agent_harness.approve_tool(
+            sid,
+            d["approve"],
+            approval_id=str(d.get("approval_id") or ""),
+        )
+        return server_auth.json_response({"session": sess})
+    except KeyError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+    except (ValueError, RuntimeError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
+def api_agent_session_stop(sid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    try:
+        return server_auth.json_response({"session": agent_harness.stop_session(sid)})
+    except KeyError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+
+
+def register_routes(app):
+    global _flask_app
+    _flask_app = app
+    app.add_url_rule('/api/agent/config', methods=['GET', 'POST'], view_func=api_agent_config)
+    app.add_url_rule('/api/agent/providers', methods=['GET', 'POST'], view_func=api_agent_providers)
+    app.add_url_rule('/api/agent/providers/<pid>', methods=['DELETE'], view_func=api_agent_provider_delete)
+    app.add_url_rule('/api/agent/providers/<pid>/test', methods=['POST'], view_func=api_agent_provider_test)
+    app.add_url_rule('/api/agent/providers/<pid>/models', methods=['GET'], view_func=api_agent_provider_models)
+    app.add_url_rule('/api/agent/auth/<pid>/status', methods=['GET'], view_func=api_agent_auth_status)
+    app.add_url_rule('/api/agent/auth/<pid>/start', methods=['POST'], view_func=api_agent_auth_start)
+    app.add_url_rule('/api/agent/auth/<pid>/complete', methods=['POST'], view_func=api_agent_auth_complete)
+    app.add_url_rule('/api/agent/auth/<pid>', methods=['DELETE'], view_func=api_agent_auth_delete)
+    app.add_url_rule('/api/agent/tools', methods=['GET'], view_func=api_agent_tools)
+    app.add_url_rule('/api/agent/sessions', methods=['GET', 'POST'], view_func=api_agent_sessions)
+    app.add_url_rule('/api/agent/sessions/<sid>', methods=['GET'], view_func=api_agent_session_get)
+    app.add_url_rule('/api/agent/sessions/<sid>/message', methods=['POST'], view_func=api_agent_session_message)
+    app.add_url_rule('/api/agent/sessions/<sid>/approve', methods=['POST'], view_func=api_agent_session_approve)
+    app.add_url_rule('/api/agent/sessions/<sid>/stop', methods=['POST'], view_func=api_agent_session_stop)

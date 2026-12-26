@@ -9,6 +9,7 @@ from pathlib import Path
 import agent
 import config
 import server
+import server_agent
 import server_state
 import server_training
 
@@ -87,7 +88,7 @@ class HarnessPersistenceTest(unittest.TestCase):
         return run_id, rdir
 
     def call_tool(self, name, args=None):
-        return server.agent_harness._tool_handlers[name](args or {})
+        return server_agent.agent_harness._tool_handlers[name](args or {})
 
     def test_preflight_blocked_then_ready_after_enable(self):
         self.register_local(enabled=False, slot=None)
@@ -133,7 +134,7 @@ class HarnessPersistenceTest(unittest.TestCase):
 
     def test_every_read_only_tool_runs(self):
         self.register_local(enabled=True, slot=0)
-        handlers = server.agent_harness._tool_handlers
+        handlers = server_agent.agent_harness._tool_handlers
         for spec in agent.TOOL_SPECS:
             self.assertIn(spec["name"], handlers, spec["name"])
             if spec["mode"] != "read" or spec["name"] == "run_inference":

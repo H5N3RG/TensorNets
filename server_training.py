@@ -371,3 +371,26 @@ def _handle_upload(rdir, run_id, training, name, raw):
     server_state.event("Coordinator", f"Weights uploaded: {name} ({len(raw):,} Bytes)")
     return {}, 200
 
+
+
+def _run_metrics_payload(run_id):
+    records, run_curves = server_state.load_run_metrics(run_id)
+    summary = {}
+    for name, pts in run_curves.items():
+        if pts:
+            summary[name] = {
+                "points": len(pts),
+                "first_step": pts[0][0],
+                "last_step": pts[-1][0],
+                "first_loss": pts[0][1],
+                "last_loss": pts[-1][1],
+                "min_loss": min(p[1] for p in pts),
+            }
+    return {
+        "run_id": run_id,
+        "curves": run_curves,
+        "records": records[-5000:],
+        "summary": summary,
+        "persisted": bool(records),
+    }
+
