@@ -851,6 +851,7 @@ agent_harness = agent.AgentHarness(
         "tns": _agent_tool_tns,
     },
     on_event=server_state.event,
+    sessions_dir_getter=lambda: server_state.RUN / "agent_sessions",
 )
 
 
@@ -1080,6 +1081,15 @@ def api_agent_session_get(sid):
         return server_auth.json_response({"error": str(ex)}, code=404)
 
 
+def api_agent_session_delete(sid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    if not agent_harness.delete_session(sid):
+        return server_auth.json_response({"error": f"Unknown agent session: {sid}"}, code=404)
+    return server_auth.json_response({"ok": True, "deleted": sid})
+
+
 def api_agent_session_message(sid):
     err = server_auth._require_api_token()
     if err:
@@ -1148,6 +1158,7 @@ def register_routes(app):
     app.add_url_rule('/api/agent/tools', methods=['GET'], view_func=api_agent_tools)
     app.add_url_rule('/api/agent/sessions', methods=['GET', 'POST'], view_func=api_agent_sessions)
     app.add_url_rule('/api/agent/sessions/<sid>', methods=['GET'], view_func=api_agent_session_get)
+    app.add_url_rule('/api/agent/sessions/<sid>', methods=['DELETE'], view_func=api_agent_session_delete)
     app.add_url_rule('/api/agent/sessions/<sid>/message', methods=['POST'], view_func=api_agent_session_message)
     app.add_url_rule('/api/agent/sessions/<sid>/approve', methods=['POST'], view_func=api_agent_session_approve)
     app.add_url_rule('/api/agent/sessions/<sid>/stop', methods=['POST'], view_func=api_agent_session_stop)

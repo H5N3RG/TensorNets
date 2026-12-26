@@ -2196,3 +2196,20 @@ body.tile-dragging-resize * {
 .md-table td {
   background: var(--surface);
 }
+
+
+.agent-head .controls {
+  display:flex;
+  align-items:center;
+  gap:6px
+}
+
+#agent-delete-chat.danger {
+  color:var(--bad, #d9534f)
+}
+
+.agent-subbar #agent-session-select {
+  flex:1 1 100%;
+  min-width:0;
+  max-width:100%
+}

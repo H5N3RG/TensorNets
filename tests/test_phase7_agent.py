@@ -147,6 +147,9 @@ class Phase7AgentTests(unittest.TestCase):
         config.TOKEN_FILE = self.state_dir / "token"
         config.BROKER_TOKEN_FILE = self.state_dir / "broker_token"
         config.AGENT_AUTH_FILE = self.state_dir / "agent_auth.json"
+        self._orig_run = server_state.RUN
+        server_state.RUN = Path(self.tmp.name) / "run"
+        server_state.RUN.mkdir(parents=True, exist_ok=True)
 
         self._orig_settings = {k: v for k, v in server_state.settings.items()}
         fresh = config.defaults()
@@ -176,6 +179,7 @@ class Phase7AgentTests(unittest.TestCase):
         config.TOKEN_FILE = self._orig_token
         config.BROKER_TOKEN_FILE = self._orig_broker_token
         config.AGENT_AUTH_FILE = self._orig_agent_auth
+        server_state.RUN = self._orig_run
         self.tmp.cleanup()
 
     def test_config_agent_and_providers_roundtrip_and_secret_rejection(self):
@@ -831,6 +835,9 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
         config.TOKEN_FILE = self.state_dir / "token"
         config.BROKER_TOKEN_FILE = self.state_dir / "broker_token"
         config.AGENT_AUTH_FILE = self.state_dir / "agent_auth.json"
+        self._orig_run = server_state.RUN
+        server_state.RUN = Path(self.tmp.name) / "run"
+        server_state.RUN.mkdir(parents=True, exist_ok=True)
 
         self._orig_settings = {k: v for k, v in server_state.settings.items()}
         config.save(config.defaults())
@@ -861,6 +868,7 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
         config.TOKEN_FILE = self._orig_token
         config.BROKER_TOKEN_FILE = self._orig_broker_token
         config.AGENT_AUTH_FILE = self._orig_agent_auth
+        server_state.RUN = self._orig_run
         self.tmp.cleanup()
 
     def _siwc_env(self):

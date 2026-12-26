@@ -3,11 +3,14 @@ tool registry with read/write safety classification, and thread-safe session exe
 with Ask/Auto approval modes and live tool-call traces."""
 import copy
 import json
+import os
+import re
 import secrets
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import agent_auth
 import agent_tns
@@ -442,15 +445,256 @@ TOOL_SPECS = [
 TOOL_SPEC_BY_NAME = {t["name"]: t for t in TOOL_SPECS}
 
 
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_INTERRUPTED_STATUSES = {"running", "awaiting_approval", "pending_approval"}
+_DEFAULT_SESSION_TITLE = "New chat"
+_TITLE_MAX_CHARS = 48
+_PERSIST_KEYS = (
+    "id",
+    "title",
+    "created_at",
+    "updated_at",
+    "provider",
+    "autonomy_mode",
+    "status",
+    "error",
+    "messages",
+    "llm_messages",
+    "pending_approval",
+)
+
+
+def is_valid_session_id(sid) -> bool:
+    return isinstance(sid, str) and bool(_SESSION_ID_RE.fullmatch(sid))
+
+
+def make_session_title(text: str) -> str:
+    """Concise single-line title derived from the first user message."""
+    flat = " ".join(str(text or "").split())
+    if not flat:
+        return _DEFAULT_SESSION_TITLE
+    if len(flat) > _TITLE_MAX_CHARS:
+        flat = flat[: _TITLE_MAX_CHARS - 1].rstrip() + "…"
+    return flat
+
+
+def _close_dangling_tool_calls(llm_messages: list) -> list:
+    """After a restart, answer assistant tool calls that never received a tool result."""
+    answered = {
+        m.get("tool_call_id")
+        for m in llm_messages
+        if isinstance(m, dict) and m.get("role") == "tool"
+    }
+    out = []
+    for m in llm_messages:
+        out.append(m)
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        for tc in m.get("tool_calls") or []:
+            if not isinstance(tc, dict) or tc.get("id") in answered:
+                continue
+            fn = tc.get("function") or {}
+            out.append({
+                "role": "tool",
+                "tool_call_id": tc.get("id"),
+                "name": fn.get("name") or "tns",
+                "content": json.dumps({"error": "Interrupted by coordinator restart."}),
+            })
+            answered.add(tc.get("id"))
+    return out
+
+
 class AgentHarness:
     """Thread-safe agent session manager and multi-step tool-calling loop."""
 
-    def __init__(self, get_settings, tool_handlers: dict, on_event=None):
+    def __init__(self, get_settings, tool_handlers: dict, on_event=None, sessions_dir=None, sessions_dir_getter=None):
         self._get_settings = get_settings
         self._tool_handlers = dict(tool_handlers)
         self._on_event = on_event or (lambda *a, **kw: None)
         self._lock = threading.RLock()
         self._sessions = {}
+        self._sessions_dir = Path(sessions_dir) if sessions_dir else None
+        self._sessions_dir_getter = sessions_dir_getter
+        self._loaded = False
+        self._loaded_key = None
+
+    # ------------------------------------------------------------------
+    # File-backed session persistence
+    # ------------------------------------------------------------------
+
+    def _resolve_sessions_dir(self):
+        try:
+            if self._sessions_dir_getter is not None:
+                d = self._sessions_dir_getter()
+                return Path(d) if d else None
+        except Exception:
+            return None
+        return self._sessions_dir
+
+    def _ensure_loaded_locked(self) -> None:
+        """Load persisted sessions lazily; reload if the backing directory changed."""
+        d = self._resolve_sessions_dir()
+        key = str(d) if d is not None else None
+        if self._loaded and key == self._loaded_key:
+            return
+        if self._loaded and key != self._loaded_key:
+            # Backing directory switched (e.g. tests redirecting the run dir): start clean.
+            self._sessions = {}
+        self._loaded = True
+        self._loaded_key = key
+        if d is None or not d.is_dir():
+            return
+        loaded = []
+        try:
+            files = sorted(d.glob("*.json"))
+        except OSError:
+            return
+        for f in files:
+            sess = self._read_session_file(f, d)
+            if sess is not None:
+                loaded.append(sess)
+        loaded.sort(key=lambda x: x["updated_at"])
+        if len(loaded) > MAX_SESSIONS:
+            for old in loaded[: len(loaded) - MAX_SESSIONS]:
+                self._delete_session_file(old["id"], d)
+            loaded = loaded[len(loaded) - MAX_SESSIONS:]
+        for sess in loaded:
+            self._sessions[sess["id"]] = sess
+        for sess in loaded:
+            if sess.pop("_interrupted_on_load", False):
+                self._persist_locked(sess)
+
+    def _read_session_file(self, path: Path, directory: Path):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        sid = raw.get("id")
+        if not is_valid_session_id(sid) or path.stem != sid:
+            return None
+        try:
+            now = time.time()
+            messages = raw.get("messages") if isinstance(raw.get("messages"), list) else []
+            llm_messages = raw.get("llm_messages") if isinstance(raw.get("llm_messages"), list) else []
+            status = str(raw.get("status") or "idle")
+            pending = raw.get("pending_approval") if isinstance(raw.get("pending_approval"), dict) else None
+            interrupted = status in _INTERRUPTED_STATUSES or pending is not None
+            if interrupted:
+                status = "idle"
+                pending = None
+                llm_messages = _close_dangling_tool_calls(llm_messages)
+                for msg in messages:
+                    if isinstance(msg, dict):
+                        for tc in msg.get("tool_calls") or []:
+                            if isinstance(tc, dict) and tc.get("status") in ("running", "pending", "awaiting_approval"):
+                                tc["status"] = "error"
+                                tc["error"] = "Interrupted by coordinator restart"
+            if status not in ("idle", "stopped", "error"):
+                status = "idle"
+            title = raw.get("title") if isinstance(raw.get("title"), str) else ""
+            sess = {
+                "id": sid,
+                "title": title or _DEFAULT_SESSION_TITLE,
+                "created_at": float(raw.get("created_at") or now),
+                "updated_at": float(raw.get("updated_at") or now),
+                "provider": str(raw.get("provider") or ""),
+                "autonomy_mode": str(raw.get("autonomy_mode") or "ask"),
+                "status": status,
+                "error": raw.get("error") if isinstance(raw.get("error"), str) else None,
+                "messages": [m for m in messages if isinstance(m, dict)],
+                "llm_messages": [m for m in llm_messages if isinstance(m, dict)],
+                "pending_approval": pending,
+                "_stop_event": threading.Event(),
+                "_resume": None,
+                "_persist_dir": directory,
+            }
+        except Exception:
+            return None
+        if not title or title == _DEFAULT_SESSION_TITLE:
+            self._auto_title(sess)
+        sess["_interrupted_on_load"] = interrupted
+        return sess
+
+    @staticmethod
+    def _auto_title(sess: dict) -> None:
+        current = str(sess.get("title") or "").strip()
+        if current and current != _DEFAULT_SESSION_TITLE:
+            return
+        for msg in sess.get("messages") or []:
+            if isinstance(msg, dict) and msg.get("role") == "user" and str(msg.get("content") or "").strip():
+                sess["title"] = make_session_title(msg.get("content"))
+                return
+        sess["title"] = _DEFAULT_SESSION_TITLE
+
+    def _session_file(self, sid: str, directory: Path) -> Path:
+        if not is_valid_session_id(sid):
+            raise ValueError("Invalid session id")
+        return directory / f"{sid}.json"
+
+    def _persist_locked(self, sess: dict) -> None:
+        """Atomically write a secret-redacted session snapshot (best effort, never raises)."""
+        if self._sessions.get(sess.get("id")) is not sess:
+            return
+        # Prefer the directory bound to this session so a background turn that finishes
+        # after the configured run directory changed still writes where the session lives.
+        directory = sess.get("_persist_dir") or self._resolve_sessions_dir()
+        if directory is None or not is_valid_session_id(sess.get("id")):
+            return
+        try:
+            directory = Path(directory)
+            directory.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(directory, 0o700)
+            except OSError:
+                pass
+            payload = {k: copy.deepcopy(sess.get(k)) for k in _PERSIST_KEYS}
+            payload["schema_version"] = 1
+            payload = agent_tns.sanitize_output(payload)
+            target = self._session_file(sess["id"], directory)
+            tmp = directory / f"{sess['id']}.json.tmp"
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=1, default=str)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except Exception:
+            pass
+
+    def _delete_session_file(self, sid: str, directory=None) -> None:
+        if directory is None or not is_valid_session_id(sid):
+            return
+        directory = Path(directory)
+        for name in (f"{sid}.json", f"{sid}.json.tmp"):
+            try:
+                (directory / name).unlink()
+            except OSError:
+                pass
+
+    def delete_session(self, sid: str) -> bool:
+        """Remove a session from memory and disk. Returns False if it does not exist."""
+        if not is_valid_session_id(sid):
+            return False
+        with self._lock:
+            self._ensure_loaded_locked()
+            sess = self._sessions.pop(sid, None)
+            if sess is None:
+                return False
+            try:
+                sess["_stop_event"].set()
+            except Exception:
+                pass
+            dirs = {sess.get("_persist_dir"), self._resolve_sessions_dir()}
+            for d in dirs:
+                self._delete_session_file(sid, d)
+            return True
 
     def list_tools(self) -> list:
         cfg = self._get_settings().get("agent") or config.default_agent()
@@ -506,6 +750,7 @@ class AgentHarness:
         now = time.time()
         sess = {
             "id": sid,
+            "title": _DEFAULT_SESSION_TITLE,
             "created_at": now,
             "updated_at": now,
             "provider": str(provider or "").strip(),
@@ -517,21 +762,29 @@ class AgentHarness:
             "pending_approval": None,
             "_stop_event": threading.Event(),
             "_resume": None,
+            "_persist_dir": None,
         }
         with self._lock:
+            self._ensure_loaded_locked()
+            sess["_persist_dir"] = self._resolve_sessions_dir()
             if len(self._sessions) >= MAX_SESSIONS:
                 oldest = sorted(self._sessions.values(), key=lambda s: s["updated_at"])[: len(self._sessions) - MAX_SESSIONS + 1]
                 for old in oldest:
                     self._sessions.pop(old["id"], None)
+                    for d in {old.get("_persist_dir"), self._resolve_sessions_dir()}:
+                        self._delete_session_file(old["id"], d)
             self._sessions[sid] = sess
+            self._persist_locked(sess)
             return self._snapshot(sess)
 
     def list_sessions(self) -> list:
         with self._lock:
+            self._ensure_loaded_locked()
             ordered = sorted(self._sessions.values(), key=lambda s: s["updated_at"], reverse=True)
             return [
                 {
                     "id": s["id"],
+                    "title": s.get("title") or _DEFAULT_SESSION_TITLE,
                     "created_at": s["created_at"],
                     "updated_at": s["updated_at"],
                     "provider": s["provider"],
@@ -545,6 +798,7 @@ class AgentHarness:
 
     def get_session(self, sid: str) -> dict:
         with self._lock:
+            self._ensure_loaded_locked()
             sess = self._sessions.get(sid)
             if sess is None:
                 raise KeyError(f"Unknown agent session: {sid}")
@@ -553,6 +807,7 @@ class AgentHarness:
     def _snapshot(self, sess: dict) -> dict:
         return {
             "id": sess["id"],
+            "title": sess.get("title") or _DEFAULT_SESSION_TITLE,
             "created_at": sess["created_at"],
             "updated_at": sess["updated_at"],
             "provider": sess["provider"],
@@ -571,6 +826,7 @@ class AgentHarness:
             raise ValueError("Message is too long (max 16000 characters).")
 
         with self._lock:
+            self._ensure_loaded_locked()
             sess = self._sessions.get(sid)
             if sess is None:
                 raise KeyError(f"Unknown agent session: {sid}")
@@ -606,6 +862,9 @@ class AgentHarness:
             sess["_resume"] = None
             sess["_stop_event"].clear()
             sess["updated_at"] = now
+            sess["_persist_dir"] = self._resolve_sessions_dir() or sess.get("_persist_dir")
+            self._auto_title(sess)
+            self._persist_locked(sess)
             snap = self._snapshot(sess)
 
         threading.Thread(
@@ -617,6 +876,7 @@ class AgentHarness:
 
     def approve_tool(self, sid: str, approve: bool, approval_id: str = "") -> dict:
         with self._lock:
+            self._ensure_loaded_locked()
             sess = self._sessions.get(sid)
             if sess is None:
                 raise KeyError(f"Unknown agent session: {sid}")
@@ -633,6 +893,8 @@ class AgentHarness:
             sess["error"] = None
             sess["_stop_event"].clear()
             sess["updated_at"] = time.time()
+            sess["_persist_dir"] = self._resolve_sessions_dir() or sess.get("_persist_dir")
+            self._persist_locked(sess)
             snap = self._snapshot(sess)
 
         threading.Thread(
@@ -644,6 +906,7 @@ class AgentHarness:
 
     def stop_session(self, sid: str) -> dict:
         with self._lock:
+            self._ensure_loaded_locked()
             sess = self._sessions.get(sid)
             if sess is None:
                 raise KeyError(f"Unknown agent session: {sid}")
@@ -662,6 +925,7 @@ class AgentHarness:
             if sess["status"] in ("running", "awaiting_approval"):
                 sess["status"] = "stopped"
             sess["updated_at"] = time.time()
+            self._persist_locked(sess)
             return self._snapshot(sess)
 
     def _update_trace_entry(self, sess: dict, call_id: str, **updates) -> None:
@@ -867,6 +1131,11 @@ class AgentHarness:
                     sess["status"] = "error"
                     sess["error"] = err
                     sess["updated_at"] = time.time()
+        finally:
+            with self._lock:
+                done = self._sessions.get(sid)
+                if done is not None:
+                    self._persist_locked(done)
 
     def _classify_tool_call(self, tc: dict) -> dict:
         name = tc.get("name") or ""
@@ -942,6 +1211,7 @@ class AgentHarness:
                     "name": tc["name"],
                     "content": tool_out,
                 })
+                self._persist_locked(sess)
 
 OPENAI_SIWC_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 

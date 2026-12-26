@@ -698,6 +698,14 @@ def sanitize_output(obj: Any, extra_secrets: Iterable[str] = ()) -> Any:
 
     def _walk(node: Any) -> Any:
         if isinstance(node, str):
+            stripped = node.strip()
+            if stripped[:1] in ("{", "[") and stripped[-1:] in ("}", "]"):
+                try:
+                    parsed = json.loads(stripped)
+                except Exception:
+                    parsed = None
+                if isinstance(parsed, (dict, list)):
+                    return json.dumps(_walk(parsed), ensure_ascii=False)
             return _clean_str(node)
         if isinstance(node, list):
             return [_walk(x) for x in node]

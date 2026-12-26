@@ -1275,8 +1275,8 @@ function setAgentDrawer(open){
   $('agent-drawer').setAttribute('aria-hidden',String(!open));
   if(open){
     loadAgentConfig().then(()=>{
-      if(!agentSessionId)return createAgentSession();
-      return pollAgentSession();
+      if(!agentSessionId)return restoreAgentSession();
+      return pollAgentSession().then(()=>refreshAgentSessionList());
     }).catch(e=>{$('agent-turn-state').textContent=e.message});
     $('agent-input').focus();
   }else{
@@ -1721,10 +1721,49 @@ function renderAgentSession(sess){
   $('agent-turn-state').textContent=sess?(stMap[sess.status]||sess.status):'Ready';
 }
 
+function agentSessionLabel(item){
+  const title=(item&&item.title&&item.title!=='New chat')?item.title:'New chat';
+  const when=item&&item.updated_at?new Date(item.updated_at*1000):null;
+  const stamp=when&&!isNaN(when.getTime())?when.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+  const count=item&&item.message_count?(' · '+item.message_count+' msg'):'';
+  return title+(stamp?' · '+stamp:'')+count;
+}
+
+async function refreshAgentSessionList(){
+  const sel=$('agent-session-select');
+  if(!sel)return [];
+  const res=await api('/api/agent/sessions');
+  const list=res.sessions||[];
+  sel.innerHTML=list.length?list.map(it=>'<option value="'+esc(it.id)+'">'+esc(agentSessionLabel(it))+'</option>').join(''):'<option value="">No saved chats</option>';
+  if(agentSessionId&&list.some(it=>it.id===agentSessionId))sel.value=agentSessionId;
+  const del=$('agent-delete-chat');
+  if(del)del.disabled=!agentSessionId;
+  return list;
+}
+
+async function openAgentSession(sid){
+  clearTimeout(agentPollTimer);
+  const res=await api('/api/agent/sessions/'+encodeURIComponent(sid));
+  agentSessionId=res.session.id;
+  renderAgentSession(res.session);
+  if(res.session.status==='running'){
+    agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),450);
+  }
+  await refreshAgentSessionList();
+  return res.session;
+}
+
+async function restoreAgentSession(){
+  const list=await refreshAgentSessionList();
+  if(list.length)return openAgentSession(list[0].id);
+  return createAgentSession();
+}
+
 async function createAgentSession(){
   const res=await api('/api/agent/sessions',{provider:$('agent-drawer-provider').value,autonomy_mode:agentDrawerMode});
   agentSessionId=res.session.id;
   renderAgentSession(res.session);
+  refreshAgentSessionList().catch(()=>{});
   return res.session;
 }
 
@@ -1735,6 +1774,8 @@ async function pollAgentSession(){
   if(res.session.status==='running'){
     clearTimeout(agentPollTimer);
     agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),450);
+  }else{
+    refreshAgentSessionList().catch(()=>{});
   }
 }
 
@@ -1751,6 +1792,7 @@ async function sendAgentPrompt(text){
       autonomy_mode:agentDrawerMode,
     });
     renderAgentSession(res.session);
+    refreshAgentSessionList().catch(()=>{});
     clearTimeout(agentPollTimer);
     agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),350);
   }catch(err){$('agent-turn-state').textContent='Error: '+err.message}
@@ -1759,6 +1801,23 @@ async function sendAgentPrompt(text){
 $('agent-send').onclick=()=>sendAgentPrompt($('agent-input').value);
 $('agent-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendAgentPrompt($('agent-input').value)}});
 $('agent-new-chat').onclick=()=>{clearTimeout(agentPollTimer);createAgentSession().catch(e=>{$('agent-turn-state').textContent=e.message})};
+$('agent-session-select').onchange=()=>{
+  const sid=$('agent-session-select').value;
+  if(sid&&sid!==agentSessionId)openAgentSession(sid).catch(e=>{$('agent-turn-state').textContent=e.message});
+};
+$('agent-delete-chat').onclick=async()=>{
+  if(!agentSessionId)return;
+  if(!confirm('Delete this chat session? This cannot be undone.'))return;
+  clearTimeout(agentPollTimer);
+  const sid=agentSessionId;
+  try{
+    await api('/api/agent/sessions/'+encodeURIComponent(sid),undefined,'DELETE');
+    agentSessionId=null;
+    const list=await refreshAgentSessionList();
+    if(list.length)await openAgentSession(list[0].id);
+    else await createAgentSession();
+  }catch(err){$('agent-turn-state').textContent=err.message}
+};
 $('agent-stop').onclick=async()=>{
   if(!agentSessionId)return;
   try{const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/stop',{});renderAgentSession(r.session)}catch(err){$('agent-turn-state').textContent=err.message}

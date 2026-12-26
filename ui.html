@@ -562,10 +562,12 @@
     <div><h2>⚡ Agent Harness</h2><div class="small muted" id="agent-drawer-subtitle">Built-in training assistant</div></div>
     <div class="controls">
       <button id="agent-new-chat" type="button" class="subtle" title="Start a new chat session">New</button>
+      <button id="agent-delete-chat" type="button" class="subtle danger" title="Delete the active chat session">Delete</button>
       <button id="agent-close" type="button" aria-label="Close agent chat">✕</button>
     </div>
   </div>
   <div class="agent-subbar">
+    <select id="agent-session-select" aria-label="Saved chat sessions" title="Saved chat sessions"><option value="">No saved chats</option></select>
     <select id="agent-drawer-provider" aria-label="Active provider"><option value="">No provider configured</option></select>
     <button id="agent-mode-pill" type="button" class="mode-pill" title="Toggle Ask (confirm writes) vs Auto mode">Mode: Ask</button>
   </div>
