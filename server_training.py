@@ -211,6 +211,7 @@ def _create_fresh_run(training, ah):
     }
     (rdir / "run.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     server_state.active_run_id = run_id
+    server_state.result.clear()
     server_state.event("Coordinator", f"Created run {run_id} ({config.arch_summary(training)})")
     return run_id, rdir, training
 

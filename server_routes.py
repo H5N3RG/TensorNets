@@ -55,14 +55,14 @@ class H:
             except Exception as ex:
                 return s.send({"error": str(ex)}, code=400)
 
-        # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|upload)
-        run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|tokenizer|upload)$", u.path)
+        # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|checkpoint|upload)
+        run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|tokenizer|checkpoint|upload)$", u.path)
         if run_match:
             rid, action = run_match.group(1), run_match.group(2)
             try:
                 if not server_state.settings["roles"]["coordinator"]:
                     return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
-                if action in ("corpus", "trunk", "tokenizer") and request.method != "GET":
+                if action in ("corpus", "trunk", "tokenizer", "checkpoint") and request.method != "GET":
                     return s.send({"error": "Method not allowed"}, code=405)
                 if action == "upload" and request.method != "POST":
                     return s.send({"error": "Method not allowed"}, code=405)
@@ -82,6 +82,14 @@ class H:
                     if not tkpath.is_file():
                         return s.send({"error": "Tokenizer missing"}, code=409)
                     return s.send(tkpath.read_bytes(), "application/json")
+                if action == "checkpoint":
+                    cname = (q.get("name") or "").strip()
+                    if cname not in server_training.allowed_upload_names(meta["training"]):
+                        return s.send({"error": f"Invalid checkpoint name: {cname}"}, code=400)
+                    ckpath = rdir / f"{cname}.pt"
+                    if not ckpath.is_file():
+                        return s.send({"error": f"Checkpoint '{cname}.pt' missing"}, code=409)
+                    return s.send(ckpath.read_bytes(), "application/octet-stream")
                 if action == "upload":
                     size = request.content_length or 0
                     if size < 0:
@@ -586,7 +594,22 @@ class H:
                     if rdir is None or not rdir.is_dir():
                         raise ValueError("This model variant has not been trained or saved yet")
                     d = json.loads(raw)
-                    generated = inference.generate(rdir, d["model"], d["prompt"], d.get("max_bytes", 64), d.get("temperature", 0.8), d.get("top_k", 40), d.get("seed", 42))
+                    if d.get("max_tokens") is not None:
+                        max_out = int(d["max_tokens"])
+                        max_limit = 2048
+                    else:
+                        max_out = int(d.get("max_bytes", 64))
+                        max_limit = 256
+                    generated = inference.generate(
+                        rdir,
+                        d["model"],
+                        d["prompt"],
+                        max_out,
+                        d.get("temperature", 0.8),
+                        d.get("top_k", 40),
+                        d.get("seed", 42),
+                        max_limit=max_limit,
+                    )
                     server_state.event("Inference", f"{generated['model']}: {generated['generated_bytes']} Bytes in {generated['seconds']} s")
                     return s.send(generated)
                 finally:
@@ -860,13 +883,24 @@ class H:
                         )
                     else:
                         job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
+                    resume_requested = bool(resume_flag or resume_run_id)
+                    if resume_requested:
+                        ckpt_path = rdir_active / f"{label}.pt"
+                        if ckpt_path.is_file():
+                            job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
+                        else:
+                            server_state.event(
+                                name,
+                                f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
+                                "WARN",
+                            )
                     job_payload = {
                         "job_id": job_id,
                         "run_id": rid,
                         "type": typ,
                         "slot": slot,
                         "steps": steps,
-                        "resume": bool(d.get("resume", False)),
+                        "resume": bool("resume" in job_artifacts),
                         "arch_hash": run_ah,
                         "training": run_training,
                         "precision": server_state.settings["hardware"].get("precision", "auto"),

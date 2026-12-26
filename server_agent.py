@@ -184,6 +184,36 @@ def _agent_tool_list_federated_models(args):
     return {"local_models": local_models, "federated": fed}
 
 
+def _extract_error_response_message(resp, fallback="Request failed"):
+    """Extract a clean, human-readable error message from a Flask Response or (Response, code) tuple."""
+    obj = resp[0] if isinstance(resp, tuple) and resp else resp
+    msg = None
+    if hasattr(obj, "get_json"):
+        try:
+            body = obj.get_json(silent=True)
+            if isinstance(body, dict):
+                err = body.get("error")
+                if isinstance(err, dict):
+                    msg = err.get("message") or err.get("type")
+                elif isinstance(err, str):
+                    msg = err
+                elif isinstance(body.get("message"), str):
+                    msg = body.get("message")
+        except Exception:
+            msg = None
+    if not msg and hasattr(obj, "get_data"):
+        try:
+            raw_txt = obj.get_data(as_text=True).strip()
+            if raw_txt:
+                msg = raw_txt
+        except Exception:
+            msg = None
+    if not msg:
+        return fallback
+    clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(msg)).strip()
+    return clean[:400] if clean else fallback
+
+
 def _agent_tool_run_inference(args):
     prompt = str((args or {}).get("prompt") or "").strip()
     if not prompt:
@@ -194,7 +224,7 @@ def _agent_tool_run_inference(args):
     if ":" in model:
         generated, gerr = server_openai._run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature)
         if gerr is not None:
-            raise RuntimeError("Inference failed for requested model")
+            raise RuntimeError(_extract_error_response_message(gerr, fallback="Inference failed for requested model"))
         return generated
     return _internal_api("POST", "/api/infer", {
         "prompt": prompt,
@@ -778,13 +808,6 @@ def _tns_worker_slots(args):
     a = args or {}
     wid = a.get("worker_id")
     raw_slot = str(a.get("slot") or "").strip()
-    if raw_slot.isdigit():
-        num = int(raw_slot)
-        with server_state.lock:
-            n_exp = len(server_state.settings["training"]["experts"])
-        # If the user supplied a count equal to 1 when only slot 0 exists, assign auto/slot 0.
-        if num == 1 and n_exp == 1:
-            raw_slot = "all"
     return _agent_tool_assign_worker_slots({"worker_id": wid, "slots": raw_slot})
 
 
