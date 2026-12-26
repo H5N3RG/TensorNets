@@ -58,6 +58,37 @@ class TestTnsParserAndRegistry(unittest.TestCase):
                 self.assertFalse(cls["valid"])
                 self.assertEqual(cls["mode"], "write")
 
+    def test_allows_special_characters_and_newlines_inside_quotes(self):
+        p1 = agent_tns.parse_tns_command('tns infer "a > b"')
+        self.assertEqual(p1["command_id"], "infer")
+        self.assertEqual(p1["mode"], "read")
+        self.assertEqual(p1["args"]["prompt"], "a > b")
+
+        p2 = agent_tns.parse_tns_command('tns infer "line 1\nline 2\nline 3"')
+        self.assertEqual(p2["command_id"], "infer")
+        self.assertEqual(p2["args"]["prompt"], "line 1\nline 2\nline 3")
+
+        p3 = agent_tns.parse_tns_command("tns infer 'x < y; a | b & c'")
+        self.assertEqual(p3["command_id"], "infer")
+        self.assertEqual(p3["args"]["prompt"], "x < y; a | b & c")
+
+        p4 = agent_tns.parse_tns_command("""tns config set --json '{"corpus": {"path": "a;b>c|d"}}'""")
+        self.assertEqual(p4["command_id"], "config set")
+        self.assertEqual(p4["mode"], "write")
+        self.assertEqual(p4["args"]["json_patch"], {"corpus": {"path": "a;b>c|d"}})
+
+        # Unquoted operators right after a quoted string must still be rejected
+        for chained in (
+            'tns infer "a > b"; tns stop',
+            'tns infer "a > b" && tns stop',
+            'tns infer "a > b" | cat',
+            'tns infer "a > b" > /tmp/out',
+            'tns infer "a > b"\ntns stop',
+        ):
+            with self.subTest(chained=chained):
+                with self.assertRaises(agent_tns.TnsParseError):
+                    agent_tns.parse_tns_command(chained)
+
     def test_rejects_unknown_commands_malformed_quotes_and_disallowed_flags(self):
         bad_inputs = [
             "",
@@ -99,11 +130,13 @@ class TestTnsParserAndRegistry(unittest.TestCase):
             "tns index",
             "tns presets",
             "tns hf presets",
-            "tns hf search fineweb",
             "tns hf manifest",
             "tns federation",
             "tns models",
             'tns infer "Hello world"',
+            'tns infer "a > b" --model trunk',
+            'tns infer "hello" --model tensornets:merged',
+            'tns infer "hello" --model expert0',
         ]
         for cmd in read_examples:
             with self.subTest(read_cmd=cmd):
@@ -123,6 +156,10 @@ class TestTnsParserAndRegistry(unittest.TestCase):
             "tns worker disable local",
             "tns worker slots local expert0",
             "tns hf use HuggingFaceFW/fineweb-edu --budget 500000 --mode distributed",
+            "tns hf search fineweb",
+            'tns infer "Hello world" --model fed:net-alpha:merged',
+            'tns infer "Hello world" --model remote-peer/merged',
+            'tns infer "Hello world" --model other-coord:trunk',
         ]
         for cmd in write_examples:
             with self.subTest(write_cmd=cmd):
@@ -469,6 +506,122 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
             tc = [m for m in sess["messages"] if m["role"] == "assistant"][0]["tool_calls"][0]
             self.assertEqual(tc["status"], "error")
             self.assertIn("not allowed", tc["error"])
+
+
+    def test_external_and_federated_commands_gated_in_ask_and_allowed_in_auto(self):
+        self.client.post("/api/agent/providers", headers=self.headers, json={
+            "name": "mock-llm",
+            "type": "openai_compatible",
+            "auth_mode": "none",
+            "base_url": "http://127.0.0.1:9/v1",
+            "model": "mock-model",
+        })
+
+        # --- Ask mode: both tns hf search and federated tns infer pause for approval ---
+        ask_responses = [
+            {
+                "content": "Searching Hugging Face Hub.",
+                "model": "mock-model",
+                "latency_ms": 5,
+                "tool_calls": [{"id": "c_hf", "name": "tns", "arguments": {"command": "tns hf search fineweb --limit 2"}}],
+            },
+            {
+                "content": "Found datasets.",
+                "model": "mock-model",
+                "latency_ms": 4,
+                "tool_calls": [],
+            },
+            {
+                "content": "Running federated inference.",
+                "model": "mock-model",
+                "latency_ms": 5,
+                "tool_calls": [{"id": "c_fed", "name": "tns", "arguments": {"command": 'tns infer "a > b" --model fed:alpha:merged'}}],
+            },
+            {
+                "content": "Federated inference done.",
+                "model": "mock-model",
+                "latency_ms": 4,
+                "tool_calls": [],
+            },
+        ]
+
+        fake_hf = {"query": "fineweb", "results": [{"repo_id": "HuggingFaceFW/fineweb-edu"}]}
+        fake_infer = {"text": "a > b => True", "model": "fed:alpha:merged"}
+
+        with (
+            mock.patch("agent.call_provider", side_effect=lambda *a, **kw: ask_responses.pop(0)),
+            mock.patch("data_providers.search_hf_datasets", return_value=fake_hf) as mock_hf,
+            mock.patch("server_openai._run_openai_generate", return_value=(fake_infer, None)) as mock_gen,
+        ):
+            sid = self.client.post(
+                "/api/agent/sessions",
+                headers=self.headers,
+                json={"provider": "mock-llm", "autonomy_mode": "ask"},
+            ).get_json()["session"]["id"]
+
+            # 1. tns hf search pauses in Ask mode
+            self.client.post(f"/api/agent/sessions/{sid}/message", headers=self.headers, json={"content": "Search fineweb"})
+            s1 = _wait_session_not_running(self.client, self.headers, sid)
+            self.assertEqual(s1["status"], "awaiting_approval")
+            self.assertEqual(s1["pending_approval"]["mode"], "write")
+            self.assertIn("hf search", s1["pending_approval"]["command"])
+            self.assertEqual(mock_hf.call_count, 0)
+
+            self.client.post(f"/api/agent/sessions/{sid}/approve", headers=self.headers, json={"approve": True})
+            s1_done = _wait_session_not_running(self.client, self.headers, sid)
+            self.assertEqual(s1_done["status"], "idle")
+            self.assertEqual(mock_hf.call_count, 1)
+
+            # 2. Federated tns infer pauses in Ask mode (and preserves quoted 'a > b')
+            self.client.post(f"/api/agent/sessions/{sid}/message", headers=self.headers, json={"content": "Run fed infer"})
+            s2 = _wait_session_not_running(self.client, self.headers, sid)
+            self.assertEqual(s2["status"], "awaiting_approval")
+            self.assertEqual(s2["pending_approval"]["mode"], "write")
+            self.assertIn("fed:alpha:merged", s2["pending_approval"]["command"])
+            self.assertEqual(mock_gen.call_count, 0)
+
+            self.client.post(f"/api/agent/sessions/{sid}/approve", headers=self.headers, json={"approve": True})
+            s2_done = _wait_session_not_running(self.client, self.headers, sid)
+            self.assertEqual(s2_done["status"], "idle")
+            self.assertEqual(mock_gen.call_count, 1)
+            self.assertEqual(mock_gen.call_args[0][1], "a > b")
+
+        # --- Auto mode: both execute directly without pausing for approval ---
+        auto_responses = [
+            {
+                "content": "",
+                "model": "mock-model",
+                "latency_ms": 5,
+                "tool_calls": [
+                    {"id": "c_hf_auto", "name": "tns", "arguments": {"command": "tns hf search fineweb --limit 2"}},
+                    {"id": "c_fed_auto", "name": "tns", "arguments": {"command": 'tns infer "a > b" --model fed:alpha:merged'}},
+                ],
+            },
+            {
+                "content": "Both executed in Auto mode.",
+                "model": "mock-model",
+                "latency_ms": 4,
+                "tool_calls": [],
+            },
+        ]
+
+        with (
+            mock.patch("agent.call_provider", side_effect=lambda *a, **kw: auto_responses.pop(0)),
+            mock.patch("data_providers.search_hf_datasets", return_value=fake_hf) as mock_hf2,
+            mock.patch("server_openai._run_openai_generate", return_value=(fake_infer, None)) as mock_gen2,
+        ):
+            sid_auto = self.client.post(
+                "/api/agent/sessions",
+                headers=self.headers,
+                json={"provider": "mock-llm", "autonomy_mode": "auto"},
+            ).get_json()["session"]["id"]
+
+            self.client.post(f"/api/agent/sessions/{sid_auto}/message", headers=self.headers, json={"content": "Run both"})
+            s_auto = _wait_session_not_running(self.client, self.headers, sid_auto)
+            self.assertEqual(s_auto["status"], "idle")
+            self.assertIsNone(s_auto["pending_approval"])
+            self.assertEqual(mock_hf2.call_count, 1)
+            self.assertEqual(mock_gen2.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -430,7 +430,7 @@ TOOL_SPECS = [
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Single tns command string (no shell metacharacters or chaining), e.g. 'tns status'.",
+                    "description": "Single tns command string (no unquoted shell metacharacters or chaining; special chars and newlines are allowed inside quotes), e.g. 'tns status'.",
                 },
             },
             "required": ["command"],

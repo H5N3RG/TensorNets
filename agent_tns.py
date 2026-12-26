@@ -17,8 +17,15 @@ class TnsParseError(ValueError):
     """Raised when a tns command is malformed, unsafe, unknown, or uses invalid flags."""
 
 
-# Forbidden shell metacharacters / command-chaining tokens rejected before parsing.
-_FORBIDDEN_SHELL_TOKENS = (";", "&&", "||", "|", "`", "$(", "\n", "\r", "\x00", ">", "<")
+# Forbidden unquoted shell metacharacters / command-chaining tokens rejected before parsing.
+# Inside single or double quotes these characters are treated as literal argument text
+# (nothing is ever passed to a shell); NUL bytes are always rejected.
+_UNQUOTED_FORBIDDEN_TWO = ("&&", "||", "$(")
+_UNQUOTED_FORBIDDEN_ONE = (";", "|", "`", "\n", "\r", ">", "<")
+
+# Strictly local inference model identifiers that never leave this coordinator.
+_LOCAL_INFER_VARIANTS = frozenset({"merged", "trunk", "baseline", "default", "tensornets"})
+_LOCAL_EXPERT_RE = re.compile(r"^expert[0-9]+$")
 
 _MAX_COMMAND_LEN = 4096
 
@@ -152,7 +159,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "inference",
         "aliases": (),
         "usage": "tns infer <prompt> [--model <name>] [--max-tokens <n>] [--temperature <t>]",
-        "summary": "Generate text from a trained local or federated model.",
+        "summary": "Generate text from a local model (non-local/federated --model targets require approval in Ask mode).",
+        "details": "Strictly local targets (merged, trunk, baseline, expertN, tensornets:<variant>) run as READ; non-local or federated --model targets are approval-gated in Ask mode.",
     },
     {
         "id": "hf presets",
@@ -164,11 +172,12 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     },
     {
         "id": "hf search",
-        "mode": "read",
+        "mode": "write",
+        "external": True,
         "topic": "hf",
         "aliases": (),
         "usage": "tns hf search <query> [--limit <n>]",
-        "summary": "Search Hugging Face Hub datasets.",
+        "summary": "Search Hugging Face Hub datasets (external request to huggingface.co; approval-gated in Ask mode).",
     },
     {
         "id": "hf manifest",
@@ -355,15 +364,16 @@ def build_tns_manual(topic: str = "") -> str:
     lines = [
         "=== TensorNets `tns` CLI Manual ===",
         'Call the `tns` tool with {"command": "tns <subcommand> [args]"}.',
-        "No shell is used: never chain commands (;, &&, ||, |, `, $()).",
-        "READ commands execute immediately; WRITE commands require approval in Ask mode.",
+        "No shell is used: never chain commands outside quotes (;, &&, ||, |, `, $()).",
+        "Inside single or double quotes, characters like ; | < > & and newlines are allowed.",
+        "Local READ commands execute immediately; WRITE and external/remote commands require approval in Ask mode.",
         "",
-        "READ commands:",
+        "READ commands (local):",
     ]
     for c in read_cmds:
         lines.append(f"  {c['usage']} — {c['summary']}")
     lines.append("")
-    lines.append("WRITE commands (approval-gated in Ask mode):")
+    lines.append("WRITE / EXTERNAL commands (approval-gated in Ask mode):")
     for c in write_cmds:
         lines.append(f"  {c['usage']} — {c['summary']}")
     lines.append("")
@@ -371,17 +381,84 @@ def build_tns_manual(topic: str = "") -> str:
     return "\n".join(lines)
 
 
+def _is_strictly_local_infer_model(model: str) -> bool:
+    """Return True only when --model unambiguously targets a local coordinator model."""
+    name = str(model or "merged").strip()
+    if not name:
+        return True
+    if any(sep in name for sep in ("/", "@", "://")):
+        return False
+    low = name.lower()
+    if low in _LOCAL_INFER_VARIANTS or _LOCAL_EXPERT_RE.match(low):
+        return True
+    if low.startswith("tensornets:"):
+        variant = low.split(":", 1)[1]
+        return variant in _LOCAL_INFER_VARIANTS or bool(_LOCAL_EXPERT_RE.match(variant))
+    return False
+
+
 def _check_shell_safety(raw: str) -> None:
     if not isinstance(raw, str):
         raise TnsParseError("Command must be a string. Run 'tns help' for usage.")
     if len(raw) > _MAX_COMMAND_LEN:
         raise TnsParseError(f"Command exceeds maximum length ({_MAX_COMMAND_LEN} chars).")
-    for tok in _FORBIDDEN_SHELL_TOKENS:
-        if tok in raw:
+    if "\x00" in raw:
+        raise TnsParseError(
+            "Shell metacharacter or chaining token '\\x00' is not allowed. "
+            "Pass a single tns command. Run 'tns help' for usage."
+        )
+
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+
+        # Unquoted state
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in ("\n", "\r"):
+                raise TnsParseError(
+                    f"Unquoted shell metacharacter or chaining token {nxt!r} is not allowed. "
+                    "Pass a single tns command. Run 'tns help' for usage."
+                )
+            i += 2
+            continue
+
+        two = raw[i:i + 2]
+        if two in _UNQUOTED_FORBIDDEN_TWO:
             raise TnsParseError(
-                f"Shell metacharacter or chaining token {tok!r} is not allowed. "
+                f"Unquoted shell metacharacter or chaining token {two!r} is not allowed. "
                 "Pass a single tns command. Run 'tns help' for usage."
             )
+        if ch in _UNQUOTED_FORBIDDEN_ONE:
+            raise TnsParseError(
+                f"Unquoted shell metacharacter or chaining token {ch!r} is not allowed. "
+                "Pass a single tns command. Run 'tns help' for usage."
+            )
+        i += 1
 
 
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
@@ -524,6 +601,8 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
         parsed_args["prompt"] = " ".join(parsed_args["prompt"]).strip()
         if not parsed_args["prompt"]:
             raise TnsParseError("Prompt must not be empty. Run 'tns help inference' for usage.")
+        if not _is_strictly_local_infer_model(parsed_args.get("model", "merged")):
+            mode = "write"
     elif cmd_id == "hf search":
         parsed_args["query"] = " ".join(parsed_args["query"]).strip()
         if not parsed_args["query"]:
@@ -566,7 +645,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
         if parsed_args.get("limit") is not None and parsed_args["limit"] < 1:
             raise TnsParseError("--limit must be >= 1. Run 'tns help runs' for usage.")
 
-    normalized = "tns " + " ".join(shlex.quote(t) if " " in t else t for t in tokens)
+    normalized = "tns " + " ".join(shlex.quote(t) for t in tokens)
     return {
         "command_id": cmd_id,
         "mode": mode,
