@@ -16,7 +16,27 @@ Every machine runs the same installation. Roles are independent toggles under **
 
 ## Rootless Setup & Hardware Audit
 
-TensorNets installs into user space without `sudo`:
+One-liner quick install (downloads the current `main` and runs `setup.sh`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh | bash
+```
+
+Pass installer options after `bash -s --`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh | bash -s -- --backend cpu --skip-wizard
+```
+
+Prefer to inspect the script before running it?
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh && less install.sh && bash install.sh
+```
+
+`install.sh` clones the repository (or downloads the GitHub source tarball when `git` is missing) into a temporary directory, runs `./setup.sh` from there, and removes the temporary directory afterwards. When it is piped into `bash`, interactive prompts are read from `/dev/tty`; without a terminal it falls back to `--yes`. Override the source with `TENSORNETS_REPO`, `TENSORNETS_BRANCH`, or `TENSORNETS_TARBALL_URL`.
+
+From a local checkout, TensorNets installs into user space without `sudo`:
 
 ```sh
 ./setup.sh                        # Hardware audit -> isolated venv -> ~/.local/bin/tns -> wizard

@@ -893,5 +893,107 @@ class TnsUpdateTest(unittest.TestCase):
             self.assertIn(flag, r.stdout)
 
 
+
+class BootstrapInstallShTest(unittest.TestCase):
+    """curl one-liner bootstrap installer (install.sh)."""
+
+    INSTALL = ROOT / "install.sh"
+
+    def _env(self, tmp: Path, **extra):
+        home = tmp / "home"
+        home.mkdir(exist_ok=True)
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_BIN_HOME": str(home / ".local" / "bin"),
+            "PYTHON": PY,
+            "TENSORNETS_REPO": str(ROOT),
+            "TENSORNETS_BRANCH": "main",
+        }
+        env.pop("TENSORNETS_TARBALL_URL", None)
+        env.pop("TENSORNETS_HOME", None)
+        env.update(extra)
+        return env
+
+    def test_syntax_and_executable(self):
+        r = subprocess.run(["bash", "-n", str(self.INSTALL)], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.access(self.INSTALL, os.X_OK))
+        self.assertTrue(self.INSTALL.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash"))
+
+    def test_dry_run_from_local_repo(self):
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            prefix = tmp / "app"
+            r = subprocess.run(
+                ["bash", str(self.INSTALL), "--dry-run", "--prefix", str(prefix)],
+                cwd=tmp,
+                env=self._env(tmp),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("DRY RUN", r.stdout)
+            self.assertFalse(prefix.exists())
+
+    def test_piped_stdin_installs_without_hanging(self):
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            prefix = tmp / "app"
+            bin_dir = tmp / "bin"
+            cfg_dir = tmp / "cfg"
+            r = subprocess.run(
+                [
+                    "bash", "-s", "--",
+                    "--prefix", str(prefix),
+                    "--bin-dir", str(bin_dir),
+                    "--config-dir", str(cfg_dir),
+                    "--no-install",
+                    "--no-systemd",
+                    "--skip-wizard",
+                ],
+                cwd=tmp,
+                env=self._env(tmp),
+                input=self.INSTALL.read_bytes(),
+                capture_output=True,
+                timeout=90,
+                start_new_session=True,
+            )
+            out = r.stdout.decode() + r.stderr.decode()
+            self.assertEqual(r.returncode, 0, out)
+            self.assertTrue((bin_dir / "tns").is_file(), out)
+            self.assertTrue((prefix / "server.py").is_file(), out)
+            self.assertTrue((prefix / "assets" / "app.js").is_file(), out)
+            self.assertTrue((prefix / ".tensornets-install.json").is_file(), out)
+
+    def test_tarball_fallback_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            archive = tmp / "archive.tar.gz"
+            made = subprocess.run(
+                ["git", "archive", "--format=tar.gz", "--prefix=TensorNets-main/", "-o", str(archive), "HEAD"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(made.returncode, 0, made.stderr)
+            prefix = tmp / "app"
+            r = subprocess.run(
+                ["bash", str(self.INSTALL), "--dry-run", "--prefix", str(prefix)],
+                cwd=tmp,
+                env=self._env(tmp, TENSORNETS_TARBALL_URL=archive.as_uri()),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Downloading TensorNets from file://", r.stdout)
+            self.assertIn("DRY RUN", r.stdout)
+            self.assertFalse(prefix.exists())
+
 if __name__ == "__main__":
     unittest.main()
