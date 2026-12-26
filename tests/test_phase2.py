@@ -13,6 +13,7 @@ from unittest import mock
 import config
 import core
 import server
+import server_state
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
@@ -28,23 +29,23 @@ class ApiTestBase(unittest.TestCase):
         self.state_dir = self.root / ".tensornets"
         self.state_dir.mkdir()
         self.presets_dir = self.state_dir / "presets"
-        self.headers = {"X-Token": server.TOKEN}
+        self.headers = {"X-Token": server_state.TOKEN}
         self.patches = [
             mock.patch.object(config, "ROOT", self.root),
             mock.patch.object(config, "STATE", self.state_dir),
             mock.patch.object(config, "CONFIG", self.state_dir / "config.json"),
             mock.patch.object(config, "CONFIG_V1_BAK", self.state_dir / "config.json.v1.bak"),
             mock.patch.object(config, "PRESETS_DIR", self.presets_dir),
-            mock.patch.object(server, "ROOT", self.root),
-            mock.patch.object(server, "RUN", self.run_dir),
-            mock.patch.object(server, "settings", config.defaults()),
-            mock.patch.object(server, "nodes", {}),
-            mock.patch.object(server, "jobs", {}),
-            mock.patch.object(server, "active", {}),
-            mock.patch.object(server, "curves", {}),
-            mock.patch.object(server, "worker_errors", {}),
-            mock.patch.object(server, "active_run_id", None),
-            mock.patch.object(server, "merge_running", False),
+            mock.patch.object(server_state, "ROOT", self.root),
+            mock.patch.object(server_state, "RUN", self.run_dir),
+            mock.patch.object(server_state, "settings", config.defaults()),
+            mock.patch.object(server_state, "nodes", {}),
+            mock.patch.object(server_state, "jobs", {}),
+            mock.patch.object(server_state, "active", {}),
+            mock.patch.object(server_state, "curves", {}),
+            mock.patch.object(server_state, "worker_errors", {}),
+            mock.patch.object(server_state, "active_run_id", None),
+            mock.patch.object(server_state, "merge_running", False),
         ]
         for p in self.patches:
             p.start()
@@ -137,7 +138,7 @@ class SchemaAndPresetsApiTest(ApiTestBase):
         self.assertEqual(self.client.get("/api/presets/apply", headers=self.headers).status_code, 405)
 
     def test_apply_preset_conflict_while_jobs_active(self):
-        server.jobs["w"] = {"type": "trunk"}
+        server_state.jobs["w"] = {"type": "trunk"}
         r = self.client.post("/api/presets/apply", headers=self.headers, json={"name": "laptop-cpu"})
         self.assertEqual(r.status_code, 409)
 

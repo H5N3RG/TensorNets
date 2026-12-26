@@ -9,6 +9,7 @@ from pathlib import Path
 import agent
 import config
 import server
+import server_state
 
 
 class HarnessPersistenceTest(unittest.TestCase):
@@ -23,9 +24,9 @@ class HarnessPersistenceTest(unittest.TestCase):
             "TOKEN_FILE": config.TOKEN_FILE,
             "BROKER_TOKEN_FILE": config.BROKER_TOKEN_FILE,
             "AGENT_AUTH_FILE": config.AGENT_AUTH_FILE,
-            "RUN": server.RUN,
-            "active_run_id": server.active_run_id,
-            "settings": json.loads(json.dumps(server.settings)),
+            "RUN": server_state.RUN,
+            "active_run_id": server_state.active_run_id,
+            "settings": json.loads(json.dumps(server_state.settings)),
         }
         self.state_dir = root / "state"
         self.state_dir.mkdir()
@@ -36,50 +37,50 @@ class HarnessPersistenceTest(unittest.TestCase):
         config.TOKEN_FILE = self.state_dir / "token"
         config.BROKER_TOKEN_FILE = self.state_dir / "broker_token"
         config.AGENT_AUTH_FILE = self.state_dir / "agent_auth.json"
-        server.RUN = root / "run"
-        server.RUN.mkdir()
+        server_state.RUN = root / "run"
+        server_state.RUN.mkdir()
         fresh = config.defaults()
-        server.settings.clear()
-        server.settings.update(fresh)
-        server.active_run_id = None
-        with server.lock:
-            server.curves.clear()
-            server.jobs.clear()
-            server.active.clear()
-            server.nodes.clear()
+        server_state.settings.clear()
+        server_state.settings.update(fresh)
+        server_state.active_run_id = None
+        with server_state.lock:
+            server_state.curves.clear()
+            server_state.jobs.clear()
+            server_state.active.clear()
+            server_state.nodes.clear()
         self.client = server.app.test_client()
-        self.headers = {"X-Token": server.TOKEN}
+        self.headers = {"X-Token": server_state.TOKEN}
         self.local = "testbox (lokal)"
-        self._orig_local = server.local_worker_name
-        server.local_worker_name = self.local
+        self._orig_local = server_state.local_worker_name
+        server_state.local_worker_name = self.local
 
     def tearDown(self):
-        server.local_worker_name = self._orig_local
-        server.RUN = self._orig["RUN"]
-        server.active_run_id = self._orig["active_run_id"]
-        with server.lock:
-            server.settings.clear()
-            server.settings.update(self._orig["settings"])
-            server.curves.clear()
-            server.nodes.clear()
+        server_state.local_worker_name = self._orig_local
+        server_state.RUN = self._orig["RUN"]
+        server_state.active_run_id = self._orig["active_run_id"]
+        with server_state.lock:
+            server_state.settings.clear()
+            server_state.settings.update(self._orig["settings"])
+            server_state.curves.clear()
+            server_state.nodes.clear()
         for k in ("STATE", "CONFIG", "CONFIG_V1_BAK", "PRESETS_DIR", "TOKEN_FILE", "BROKER_TOKEN_FILE", "AGENT_AUTH_FILE"):
             setattr(config, k, self._orig[k])
         self.tmp.cleanup()
 
     def register_local(self, enabled=False, slot=None):
-        with server.lock:
-            server.settings["workers"] = {self.local: {"slot": slot, "enabled": enabled}}
-            server.nodes[self.local] = {"device": "cpu", "seen": time.time(), "protocol": 3, "local_worker": True}
-            server.settings["roles"]["worker"] = True
-            server.settings["roles"]["worker_target"] = "local"
-            server.settings["roles"]["coordinator"] = True
+        with server_state.lock:
+            server_state.settings["workers"] = {self.local: {"slot": slot, "enabled": enabled}}
+            server_state.nodes[self.local] = {"device": "cpu", "seen": time.time(), "protocol": 3, "local_worker": True}
+            server_state.settings["roles"]["worker"] = True
+            server_state.settings["roles"]["worker_target"] = "local"
+            server_state.settings["roles"]["coordinator"] = True
 
     def make_run(self, run_id="20261225T000000Z-test"):
-        rdir = server.RUN / run_id
+        rdir = server_state.RUN / run_id
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / "run.json").write_text(json.dumps({
             "run_id": run_id,
-            "training": server.settings["training"],
+            "training": server_state.settings["training"],
             "created_at": "2026-12-25T00:00:00Z",
         }), encoding="utf-8")
         return run_id, rdir
@@ -91,7 +92,7 @@ class HarnessPersistenceTest(unittest.TestCase):
         self.register_local(enabled=False, slot=None)
         corpus = Path(self.tmp.name) / "corpus.txt"
         corpus.write_bytes(b"hello tensornets corpus\n" * 4000)
-        server.settings["training"]["corpus"]["path"] = str(corpus)
+        server_state.settings["training"]["corpus"]["path"] = str(corpus)
         pre = self.call_tool("training_preflight")
         self.assertFalse(pre["ready"])
         self.assertIn(self.local, pre["disabled_workers"])
@@ -112,7 +113,7 @@ class HarnessPersistenceTest(unittest.TestCase):
 
     def test_set_worker_enabled_assigns_named_slot_and_rejects_unknown(self):
         self.register_local(enabled=False, slot=None)
-        n_exp = len(server.settings["training"]["experts"])
+        n_exp = len(server_state.settings["training"]["experts"])
         target = "expert1" if n_exp > 1 else "expert0"
         res = self.call_tool("set_worker_enabled", {"worker_id": self.local, "slots": ["trunk", "baseline", target]})
         self.assertTrue(res["enabled"])
@@ -144,14 +145,14 @@ class HarnessPersistenceTest(unittest.TestCase):
             self.assertIsInstance(out, dict, spec["name"])
 
     def test_get_logs_reads_memory_events(self):
-        server.event("Coordinator", "hello from test", "INFO")
+        server_state.event("Coordinator", "hello from test", "INFO")
         out = self.call_tool("get_logs", {"limit": 20})
         self.assertGreater(out["total_matched"], 0)
         self.assertTrue(any("hello from test" in e["message"] for e in out["entries"]))
 
     def test_metrics_persist_and_reload(self):
         run_id, rdir = self.make_run()
-        server.active_run_id = run_id
+        server_state.active_run_id = run_id
         server.curve("trunk", 1, 2.5, run_id=run_id)
         server.curve("trunk", 2, 2.1, run_id=run_id)
         path = rdir / "metrics.jsonl"
@@ -159,9 +160,9 @@ class HarnessPersistenceTest(unittest.TestCase):
         lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
         self.assertEqual([x["step"] for x in lines], [1, 2])
 
-        with server.lock:
-            server.curves.clear()
-        records, loaded = server.load_run_metrics(run_id)
+        with server_state.lock:
+            server_state.curves.clear()
+        records, loaded = server_state.load_run_metrics(run_id)
         self.assertEqual(loaded["trunk"], [[1, 2.5], [2, 2.1]])
 
         resp = self.client.get(f"/api/runs/{run_id}/metrics", headers=self.headers)
@@ -179,14 +180,14 @@ class HarnessPersistenceTest(unittest.TestCase):
 
     def test_logs_persist_and_survive_buffer_clear(self):
         run_id, rdir = self.make_run("20261225T010000Z-logs")
-        server.active_run_id = run_id
-        server.event("Trainer", "step loss recorded", "TRAIN")
+        server_state.active_run_id = run_id
+        server_state.event("Trainer", "step loss recorded", "TRAIN")
         path = rdir / "logs.jsonl"
         self.assertTrue(path.is_file())
         self.assertIn("step loss recorded", path.read_text(encoding="utf-8"))
 
-        with server.logs.lock:
-            server.logs.events.clear()
+        with server_state.logs.lock:
+            server_state.logs.events.clear()
         api = self.client.get(f"/api/logs?run_id={run_id}", headers=self.headers).get_json()
         self.assertTrue(any("step loss recorded" in e["message"] for e in api["events"]))
         tool = self.call_tool("get_logs", {"run_id": run_id})
@@ -197,9 +198,9 @@ class HarnessPersistenceTest(unittest.TestCase):
         self.assertTrue(any("step loss recorded" in e["message"] for e in empty_mem["events"]))
 
     def test_legacy_flat_run_metrics_path(self):
-        (server.RUN / "trunk.pt").write_bytes(b"legacy")
+        (server_state.RUN / "trunk.pt").write_bytes(b"legacy")
         server.curve("trunk", 3, 1.25, run_id="legacy")
-        self.assertTrue((server.RUN / "metrics.jsonl").is_file())
+        self.assertTrue((server_state.RUN / "metrics.jsonl").is_file())
         resp = self.client.get("/api/runs/legacy/metrics", headers=self.headers)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()["curves"]["trunk"][-1], [3, 1.25])

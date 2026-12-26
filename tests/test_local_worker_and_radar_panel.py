@@ -18,6 +18,7 @@ import cli
 import config
 import radar
 import server
+import server_state
 
 
 class TestLocalWorkerAndRadarPanel(unittest.TestCase):
@@ -29,12 +30,12 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
         self._orig_token = config.TOKEN_FILE
         self._orig_broker_token = config.BROKER_TOKEN_FILE
         self._orig_peers = config.PEERS_FILE
-        self._orig_settings = dict(server.settings)
-        self._orig_nodes = dict(server.nodes)
-        self._orig_active = dict(server.active)
-        self._orig_jobs = dict(server.jobs)
-        self._orig_active_addr = dict(server.active_address)
-        self._orig_radar_mgr = server.radar_manager
+        self._orig_settings = dict(server_state.settings)
+        self._orig_nodes = dict(server_state.nodes)
+        self._orig_active = dict(server_state.active)
+        self._orig_jobs = dict(server_state.jobs)
+        self._orig_active_addr = dict(server_state.active_address)
+        self._orig_radar_mgr = server_state.radar_manager
 
         config.STATE = self.tmp / ".tensornets"
         config.CONFIG = config.STATE / "config.json"
@@ -53,16 +54,16 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
         cfg["firewall"] = config.default_firewall()
         config.save(cfg)
 
-        server.settings.clear()
-        server.settings.update(cfg)
-        server.nodes.clear()
-        server.active.clear()
-        server.jobs.clear()
-        server.active_address.update({"bind_host": "127.0.0.1", "port": 8700})
+        server_state.settings.clear()
+        server_state.settings.update(cfg)
+        server_state.nodes.clear()
+        server_state.active.clear()
+        server_state.jobs.clear()
+        server_state.active_address.update({"bind_host": "127.0.0.1", "port": 8700})
 
-        server.radar_manager = radar.RadarManager(
+        server_state.radar_manager = radar.RadarManager(
             peers_file=config.PEERS_FILE,
-            get_config=lambda: dict(server.settings),
+            get_config=lambda: dict(server_state.settings),
             save_config=config.save,
             on_event=lambda *_a, **_k: None,
             on_outbound_approved=server._on_radar_outbound_approved,
@@ -70,21 +71,21 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
             rate_limit_enabled=False,
         )
         self.client = server.app.test_client()
-        self.admin_hdr = {"X-Token": server.TOKEN}
+        self.admin_hdr = {"X-Token": server_state.TOKEN}
 
     def tearDown(self):
-        server.radar_manager.stop_all_pollers()
-        server.radar_manager = self._orig_radar_mgr
-        server.settings.clear()
-        server.settings.update(self._orig_settings)
-        server.nodes.clear()
-        server.nodes.update(self._orig_nodes)
-        server.active.clear()
-        server.active.update(self._orig_active)
-        server.jobs.clear()
-        server.jobs.update(self._orig_jobs)
-        server.active_address.clear()
-        server.active_address.update(self._orig_active_addr)
+        server_state.radar_manager.stop_all_pollers()
+        server_state.radar_manager = self._orig_radar_mgr
+        server_state.settings.clear()
+        server_state.settings.update(self._orig_settings)
+        server_state.nodes.clear()
+        server_state.nodes.update(self._orig_nodes)
+        server_state.active.clear()
+        server_state.active.update(self._orig_active)
+        server_state.jobs.clear()
+        server_state.jobs.update(self._orig_jobs)
+        server_state.active_address.clear()
+        server_state.active_address.update(self._orig_active_addr)
         config.STATE = self._orig_state
         config.CONFIG = self._orig_config
         config.TOKEN_FILE = self._orig_token
@@ -127,7 +128,7 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
         self.assertEqual(reloaded["network"]["bind_host"], "127.0.0.1")
 
     def test_local_worker_registered_immediately_on_roles_and_wizard(self):
-        self.assertNotIn(server.local_worker_name, server.settings["workers"])
+        self.assertNotIn(server_state.local_worker_name, server_state.settings["workers"])
         r = self.client.post(
             "/api/roles",
             data=json.dumps({
@@ -141,8 +142,8 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 200)
         st = self.client.get("/api/state", headers=self.admin_hdr).get_json()
-        self.assertIn(server.local_worker_name, st["nodes"])
-        lw = st["nodes"][server.local_worker_name]
+        self.assertIn(server_state.local_worker_name, st["nodes"])
+        lw = st["nodes"][server_state.local_worker_name]
         self.assertTrue(lw.get("local_worker"))
         self.assertIn("capabilities", lw)
 
@@ -228,7 +229,7 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
         self.assertTrue(st["nodes"]["lan-worker"]["radar_approved"])
 
     def test_radar_state_exposes_lan_radar_status_and_loopback_warning(self):
-        server.active_address.update({"bind_host": "127.0.0.1", "port": 8700})
+        server_state.active_address.update({"bind_host": "127.0.0.1", "port": 8700})
         r1 = self.client.get("/api/radar/state?scan=1", headers=self.admin_hdr)
         self.assertEqual(r1.status_code, 200)
         d1 = r1.get_json()
@@ -236,7 +237,7 @@ class TestLocalWorkerAndRadarPanel(unittest.TestCase):
         self.assertEqual(d1["bind_host"], "127.0.0.1")
         self.assertTrue(d1["loopback_only"])
 
-        server.active_address.update({"bind_host": "0.0.0.0", "port": 8700})
+        server_state.active_address.update({"bind_host": "0.0.0.0", "port": 8700})
         r2 = self.client.get("/api/radar/state", headers=self.admin_hdr)
         self.assertEqual(r2.status_code, 200)
         d2 = r2.get_json()

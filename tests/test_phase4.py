@@ -17,6 +17,7 @@ import broker
 import cli
 import config
 import server
+import server_state
 
 
 class FakeClock:
@@ -46,26 +47,26 @@ def isolated_state(tmp_path, monkeypatch):
 def isolated_server(isolated_state, monkeypatch):
     run_dir = isolated_state / "run"
     run_dir.mkdir(exist_ok=True)
-    monkeypatch.setattr(server, "RUN", run_dir)
-    monkeypatch.setattr(server, "ROOT", isolated_state)
+    monkeypatch.setattr(server_state, "RUN", run_dir)
+    monkeypatch.setattr(server_state, "ROOT", isolated_state)
     cfg = config.defaults()
     cfg["network"]["bind_host"] = "127.0.0.1"
     cfg["network"]["advertise_host"] = "127.0.0.1"
     cfg["network"]["port"] = 8700
     config.save(cfg)
-    monkeypatch.setattr(server, "settings", copy.deepcopy(cfg))
-    monkeypatch.setattr(server, "nodes", {})
-    monkeypatch.setattr(server, "jobs", {})
-    monkeypatch.setattr(server, "active", {})
-    monkeypatch.setattr(server, "curves", {})
-    monkeypatch.setattr(server, "result", {"status": "Not merged yet."})
-    monkeypatch.setattr(server, "active_run_id", None)
-    monkeypatch.setattr(server, "merge_running", False)
-    monkeypatch.setattr(server.broker_service, "networks", {})
-    monkeypatch.setattr(server.broker_service, "runs", {})
-    monkeypatch.setattr(server.broker_service, "leases", {})
+    monkeypatch.setattr(server_state, "settings", copy.deepcopy(cfg))
+    monkeypatch.setattr(server_state, "nodes", {})
+    monkeypatch.setattr(server_state, "jobs", {})
+    monkeypatch.setattr(server_state, "active", {})
+    monkeypatch.setattr(server_state, "curves", {})
+    monkeypatch.setattr(server_state, "result", {"status": "Not merged yet."})
+    monkeypatch.setattr(server_state, "active_run_id", None)
+    monkeypatch.setattr(server_state, "merge_running", False)
+    monkeypatch.setattr(server_state.broker_service, "networks", {})
+    monkeypatch.setattr(server_state.broker_service, "runs", {})
+    monkeypatch.setattr(server_state.broker_service, "leases", {})
     fed = server.FederationClient()
-    monkeypatch.setattr(server, "federation", fed)
+    monkeypatch.setattr(server_state, "federation", fed)
     return server
 
 
@@ -379,7 +380,7 @@ def test_end_to_end_two_coordinators_one_broker_and_direct_artifact_transfer(iso
         return resp.status_code, resp.get_json()
 
     # Configure Coordinator A (uses isolated_server app for its direct artifact endpoint)
-    server.settings["broker"].update({
+    server_state.settings["broker"].update({
         "enabled": True,
         "urls": ["http://broker.local:8710"],
         "active_index": 0,
@@ -388,7 +389,7 @@ def test_end_to_end_two_coordinators_one_broker_and_direct_artifact_transfer(iso
         "share_capacity": False,
     })
     coord_a_client = server.FederationClient(http_fn=broker_transport)
-    server.federation = coord_a_client
+    server_state.federation = coord_a_client
     coord_a_http = server.app.test_client()
 
     # Coordinator A registers
@@ -426,7 +427,7 @@ def test_end_to_end_two_coordinators_one_broker_and_direct_artifact_transfer(iso
     # Stage corpus on Coordinator A's federation artifact dir (via local token)
     up_corpus = coord_a_http.put(
         f"/api/federation/runs/{run_id}/artifacts/corpus.txt",
-        headers={"X-Token": server.TOKEN, "X-Artifact-Sha256": corpus_sha},
+        headers={"X-Token": server_state.TOKEN, "X-Artifact-Sha256": corpus_sha},
         data=corpus_bytes,
     )
     assert up_corpus.status_code == 200
@@ -496,7 +497,7 @@ def test_end_to_end_two_coordinators_one_broker_and_direct_artifact_transfer(iso
     )
     assert good_up.status_code == 200
     assert good_up.get_json()["sha256"] == expert_sha
-    assert (server.RUN / run_id / "federation" / "expert0.pt").read_bytes() == expert_bytes
+    assert (server_state.RUN / run_id / "federation" / "expert0.pt").read_bytes() == expert_bytes
 
 
 def test_broker_lease_ttl_expiry_and_auto_accept(isolated_server):
@@ -535,7 +536,7 @@ def test_broker_lease_ttl_expiry_and_auto_accept(isolated_server):
         resp = b_http.open(path, method=method, data=raw if payload is not None else None, headers=hdrs)
         return resp.status_code, resp.get_json()
 
-    server.settings["broker"].update({
+    server_state.settings["broker"].update({
         "enabled": True,
         "urls": ["http://broker.local:8710"],
         "active_index": 0,
@@ -546,7 +547,7 @@ def test_broker_lease_ttl_expiry_and_auto_accept(isolated_server):
         "auto_accept_leases": True,
     })
     fed = server.FederationClient(http_fn=b_transport)
-    server.federation = fed
+    server_state.federation = fed
     reg = fed.register()
 
     run2 = b_http.post(
@@ -566,7 +567,7 @@ def test_broker_lease_ttl_expiry_and_auto_accept(isolated_server):
 
 def test_coordinator_federation_panel_endpoints(isolated_server):
     client = server.app.test_client()
-    local_hdr = {"X-Token": server.TOKEN}
+    local_hdr = {"X-Token": server_state.TOKEN}
 
     # Enable broker role on this instance so it can act as local broker for panel endpoints
     assert client.post(
@@ -587,7 +588,7 @@ def test_coordinator_federation_panel_endpoints(isolated_server):
         resp = client.open(path, method=method, data=raw if payload is not None else None, headers=hdrs)
         return resp.status_code, resp.get_json()
 
-    server.federation._http = self_transport
+    server_state.federation._http = self_transport
 
     # Save federation config via panel endpoint
     r_cfg = client.post(
@@ -597,7 +598,7 @@ def test_coordinator_federation_panel_endpoints(isolated_server):
             "enabled": True,
             "urls": ["http://127.0.0.1:8700"],
             "active_index": 0,
-            "token": server.BROKER_TOKEN,
+            "token": server_state.BROKER_TOKEN,
             "network_name": "panel-net",
             "share_capacity": True,
             "max_concurrent_leases": 2,
@@ -628,10 +629,10 @@ def test_coordinator_federation_panel_endpoints(isolated_server):
 
 def test_embedded_broker_and_solo_mode_unaffected(isolated_server):
     client = server.app.test_client()
-    local_hdr = {"X-Token": server.TOKEN}
+    local_hdr = {"X-Token": server_state.TOKEN}
 
     # Solo mode: roles.broker=False, broker.enabled=False
-    assert server.federation.is_configured() is False
+    assert server_state.federation.is_configured() is False
     st = client.get("/api/federation/status", headers=local_hdr)
     assert st.status_code == 200
     body = st.get_json()
@@ -642,7 +643,7 @@ def test_embedded_broker_and_solo_mode_unaffected(isolated_server):
     # Embedded broker endpoint returns 409 when roles.broker is False
     brk_disabled = client.get(
         "/api/broker/v1/networks",
-        headers={"X-Broker-Token": server.BROKER_TOKEN},
+        headers={"X-Broker-Token": server_state.BROKER_TOKEN},
     )
     assert brk_disabled.status_code == 409
 
@@ -659,11 +660,11 @@ def test_embedded_broker_and_solo_mode_unaffected(isolated_server):
     # Embedded broker now responds on /api/broker/v1/* and panel /api/federation/status works even with coordinator=False
     brk_enabled = client.get(
         "/api/broker/v1/networks",
-        headers={"X-Broker-Token": server.BROKER_TOKEN},
+        headers={"X-Broker-Token": server_state.BROKER_TOKEN},
     )
     assert brk_enabled.status_code == 200
 
     st2 = client.get("/api/federation/status", headers=local_hdr)
     assert st2.status_code == 200
     assert st2.get_json()["broker_role_enabled"] is True
-    assert st2.get_json()["broker_token"] == server.BROKER_TOKEN
+    assert st2.get_json()["broker_token"] == server_state.BROKER_TOKEN

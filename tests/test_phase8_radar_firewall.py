@@ -18,6 +18,7 @@ import cli
 import config
 import radar
 import server
+import server_state
 
 
 @pytest.fixture()
@@ -41,15 +42,15 @@ def isolated_env(tmp_path, monkeypatch):
     cfg["roles"]["broker"] = True
     config.save(cfg)
 
-    monkeypatch.setattr(server, "settings", config.load())
+    monkeypatch.setattr(server_state, "settings", config.load())
     mgr = radar.RadarManager(
         peers_file=state / "peers.json",
-        get_config=lambda: server.settings,
+        get_config=lambda: server_state.settings,
         save_config=config.save,
         on_outbound_approved=server._on_radar_outbound_approved,
         rate_limit_enabled=False,
     )
-    monkeypatch.setattr(server, "radar_manager", mgr)
+    monkeypatch.setattr(server_state, "radar_manager", mgr)
     return tmp_path, state, mgr
 
 
@@ -103,7 +104,7 @@ def test_firewall_config_validation_and_persistence(isolated_env):
 def test_manual_knock_approve_one_time_claim_and_peer_auth(isolated_env):
     _, state, mgr = isolated_env
     client = server.app.test_client()
-    admin_hdr = {"X-Token": server.TOKEN}
+    admin_hdr = {"X-Token": server_state.TOKEN}
 
     # 1. Peer knocks -> pending (202)
     r = client.post("/api/radar/knock", json=_knock_payload("tns-worker111111", "gpu-box", "worker"))
@@ -181,7 +182,7 @@ def test_firewall_modes_auto_lan_auto_all_closed_and_quotas(isolated_env):
     _, _, mgr = isolated_env
 
     # auto_lan: loopback, RFC1918, Tailscale CGNAT auto-approve; public IP -> pending
-    server.settings["firewall"] = config.validate_firewall({"mode": "auto_lan", "max_peers": 10})
+    server_state.settings["firewall"] = config.validate_firewall({"mode": "auto_lan", "max_peers": 10})
     code_lan, body_lan = mgr.evaluate_knock(_knock_payload("tns-lan00000001"), remote_ip="192.168.1.42")
     assert code_lan == 200 and body_lan["status"] == "approved" and body_lan.get("peer_secret")
 
@@ -196,22 +197,22 @@ def test_firewall_modes_auto_lan_auto_all_closed_and_quotas(isolated_env):
     assert code_re == 200 and body_re["status"] == "approved" and "peer_secret" not in body_re
 
     # auto_all approves public IP too
-    server.settings["firewall"] = config.validate_firewall({"mode": "auto_all", "max_peers": 10})
+    server_state.settings["firewall"] = config.validate_firewall({"mode": "auto_all", "max_peers": 10})
     code_all, body_all = mgr.evaluate_knock(_knock_payload("tns-pub00000002"), remote_ip="8.8.4.4")
     assert code_all == 200 and body_all["status"] == "approved"
 
     # Quota enforcement: max_workers = 3 (we already have 3 approved workers)
-    server.settings["firewall"] = config.validate_firewall({"mode": "auto_all", "max_peers": 10, "max_workers": 3})
+    server_state.settings["firewall"] = config.validate_firewall({"mode": "auto_all", "max_peers": 10, "max_workers": 3})
     code_q, body_q = mgr.evaluate_knock(_knock_payload("tns-wrk00000004", role="worker"), remote_ip="10.0.0.9")
     assert code_q == 429 and body_q["reason"] == "quota_exceeded"
 
     # max_peers = 3 blocks even a broker role
-    server.settings["firewall"] = config.validate_firewall({"mode": "auto_all", "max_peers": 3, "max_brokers": 4})
+    server_state.settings["firewall"] = config.validate_firewall({"mode": "auto_all", "max_peers": 3, "max_brokers": 4})
     code_q2, body_q2 = mgr.evaluate_knock(_knock_payload("tns-brk00000001", role="broker"), remote_ip="10.0.0.10")
     assert code_q2 == 429 and body_q2["reason"] == "quota_exceeded"
 
     # closed mode blocks all new peers with 403
-    server.settings["firewall"] = config.validate_firewall({"mode": "closed"})
+    server_state.settings["firewall"] = config.validate_firewall({"mode": "closed"})
     code_cl, body_cl = mgr.evaluate_knock(_knock_payload("tns-new00000001"), remote_ip="127.0.0.1")
     assert code_cl == 403 and body_cl["reason"] == "firewall_closed"
 
@@ -220,7 +221,7 @@ def test_allowlist_denylist_and_ban_unban(isolated_env):
     _, _, mgr = isolated_env
 
     # Manual mode with allowlist CIDR & instance_id and denylist IP
-    server.settings["firewall"] = config.validate_firewall({
+    server_state.settings["firewall"] = config.validate_firewall({
         "mode": "manual",
         "allowlist": ["10.20.0.0/16", "tns-vip00000001"],
         "denylist": ["10.20.0.99", "tns-bad00000001"],

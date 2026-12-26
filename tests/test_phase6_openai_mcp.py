@@ -23,6 +23,7 @@ import core
 import inference
 import mcp_server
 import server
+import server_state
 import tokenizer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,33 +139,33 @@ class _IsolatedCoordinatorMixin:
         self._rdir = self._run_root / self._run_id
         self._training, self._tok = _build_trained_modern_tiny_run(self._rdir, self._run_id)
 
-        self._orig_run = server.RUN
-        self._orig_active_run_id = server.active_run_id
-        self._orig_token = server.TOKEN
-        self._orig_settings = server.settings
-        self._orig_merge_running = server.merge_running
-        self._orig_active = dict(server.active)
+        self._orig_run = server_state.RUN
+        self._orig_active_run_id = server_state.active_run_id
+        self._orig_token = server_state.TOKEN
+        self._orig_settings = server_state.settings
+        self._orig_merge_running = server_state.merge_running
+        self._orig_active = dict(server_state.active)
 
         cfg = config.defaults()
         cfg["training"] = self._training
         cfg["roles"]["coordinator"] = True
         cfg["roles"]["broker"] = True
 
-        server.RUN = self._run_root
-        server.active_run_id = self._run_id
-        server.TOKEN = "test-phase6-secret-token-12345"
-        server.settings = cfg
-        server.merge_running = False
-        server.active.clear()
+        server_state.RUN = self._run_root
+        server_state.active_run_id = self._run_id
+        server_state.TOKEN = "test-phase6-secret-token-12345"
+        server_state.settings = cfg
+        server_state.merge_running = False
+        server_state.active.clear()
 
     def _teardown_isolated_server(self):
-        server.RUN = self._orig_run
-        server.active_run_id = self._orig_active_run_id
-        server.TOKEN = self._orig_token
-        server.settings = self._orig_settings
-        server.merge_running = self._orig_merge_running
-        server.active.clear()
-        server.active.update(self._orig_active)
+        server_state.RUN = self._orig_run
+        server_state.active_run_id = self._orig_active_run_id
+        server_state.TOKEN = self._orig_token
+        server_state.settings = self._orig_settings
+        server_state.merge_running = self._orig_merge_running
+        server_state.active.clear()
+        server_state.active.update(self._orig_active)
         self._td.cleanup()
 
 
@@ -172,7 +173,7 @@ class TestOpenAIInferenceAPI(_IsolatedCoordinatorMixin, unittest.TestCase):
     def setUp(self):
         self._setup_isolated_server()
         self.client = server.app.test_client()
-        self.bearer = {"Authorization": f"Bearer {server.TOKEN}"}
+        self.bearer = {"Authorization": f"Bearer {server_state.TOKEN}"}
 
     def tearDown(self):
         self._teardown_isolated_server()
@@ -188,7 +189,7 @@ class TestOpenAIInferenceAPI(_IsolatedCoordinatorMixin, unittest.TestCase):
         r_bearer = self.client.get("/v1/models", headers=self.bearer)
         self.assertEqual(r_bearer.status_code, 200)
 
-        r_xtok = self.client.get("/v1/models", headers={"X-Token": server.TOKEN})
+        r_xtok = self.client.get("/v1/models", headers={"X-Token": server_state.TOKEN})
         self.assertEqual(r_xtok.status_code, 200)
 
     def test_models_completions_chat_and_stop_sequences(self):
@@ -477,7 +478,7 @@ class TestMCPServerStdioE2E(_IsolatedCoordinatorMixin, unittest.TestCase):
     def setUp(self):
         self._setup_isolated_server()
         # Register a mock online network on the local broker_service so discover_inference returns data
-        server.broker_service.register_network({
+        server_state.broker_service.register_network({
             "network_id": "net-local-test",
             "name": "Local Test Net",
             "advertise_url": "http://127.0.0.1:8700",
@@ -519,7 +520,7 @@ class TestMCPServerStdioE2E(_IsolatedCoordinatorMixin, unittest.TestCase):
                 sys.executable,
                 str(ROOT / "mcp_server.py"),
                 "--coordinator", f"http://127.0.0.1:{self._port}",
-                "--token", server.TOKEN,
+                "--token", server_state.TOKEN,
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -648,7 +649,7 @@ class TestMCPServerStdioE2E(_IsolatedCoordinatorMixin, unittest.TestCase):
                 sys.executable,
                 str(ROOT / "mcp_server.py"),
                 "--coordinator", f"http://127.0.0.1:{self._port}",
-                "--token", server.TOKEN,
+                "--token", server_state.TOKEN,
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

@@ -17,6 +17,7 @@ import agent_auth
 import cli
 import config
 import server
+import server_state
 
 
 class _MockLLMState:
@@ -143,27 +144,27 @@ class Phase7AgentTests(unittest.TestCase):
         config.BROKER_TOKEN_FILE = self.state_dir / "broker_token"
         config.AGENT_AUTH_FILE = self.state_dir / "agent_auth.json"
 
-        self._orig_settings = {k: v for k, v in server.settings.items()}
+        self._orig_settings = {k: v for k, v in server_state.settings.items()}
         fresh = config.defaults()
         config.save(fresh)
-        with server.lock:
-            server.settings.clear()
-            server.settings.update(fresh)
-            server.jobs.clear()
-            server.active.clear()
-            server.merge_running = False
+        with server_state.lock:
+            server_state.settings.clear()
+            server_state.settings.update(fresh)
+            server_state.jobs.clear()
+            server_state.active.clear()
+            server_state.merge_running = False
 
         self.mock_state = _MockLLMState()
         self.mock_srv, self.mock_url = _start_mock_server(self.mock_state)
         self.client = server.app.test_client()
-        self.headers = {"X-Token": server.TOKEN}
+        self.headers = {"X-Token": server_state.TOKEN}
 
     def tearDown(self):
         self.mock_srv.shutdown()
         self.mock_srv.server_close()
-        with server.lock:
-            server.settings.clear()
-            server.settings.update(self._orig_settings)
+        with server_state.lock:
+            server_state.settings.clear()
+            server_state.settings.update(self._orig_settings)
         config.STATE = self._orig_state
         config.CONFIG = self._orig_config
         config.CONFIG_V1_BAK = self._orig_bak
@@ -366,13 +367,13 @@ class Phase7AgentTests(unittest.TestCase):
         paused = _wait_session_not_running(self.client, self.headers, sid)
         self.assertEqual(paused["status"], "awaiting_approval")
         self.assertEqual(paused["pending_approval"]["tool"], "apply_preset")
-        self.assertEqual(server.settings["training"]["preset"], "default")
+        self.assertEqual(server_state.settings["training"]["preset"], "default")
 
         # Deny
         self.client.post(f"/api/agent/sessions/{sid}/approve", headers=self.headers, json={"approve": False})
         after_deny = _wait_session_not_running(self.client, self.headers, sid)
         self.assertEqual(after_deny["status"], "idle")
-        self.assertEqual(server.settings["training"]["preset"], "default")
+        self.assertEqual(server_state.settings["training"]["preset"], "default")
         self.assertIn("skipped", after_deny["messages"][-1]["content"])
 
         # 2. Ask mode -> APPROVE write tool (apply_preset)
@@ -406,7 +407,7 @@ class Phase7AgentTests(unittest.TestCase):
         self.client.post(f"/api/agent/sessions/{sid}/approve", headers=self.headers, json={"approve": True})
         after_ok = _wait_session_not_running(self.client, self.headers, sid)
         self.assertEqual(after_ok["status"], "idle")
-        self.assertEqual(server.settings["training"]["preset"], "laptop-cpu")
+        self.assertEqual(server_state.settings["training"]["preset"], "laptop-cpu")
 
         # 3. Auto mode -> executes write tool immediately without pausing
         self.mock_state.openai_script = [
@@ -437,7 +438,7 @@ class Phase7AgentTests(unittest.TestCase):
         self.client.post(f"/api/agent/sessions/{sid_auto}/message", headers=self.headers, json={"content": "Switch to modern-tiny"})
         done_auto = _wait_session_not_running(self.client, self.headers, sid_auto)
         self.assertEqual(done_auto["status"], "idle")
-        self.assertEqual(server.settings["training"]["preset"], "modern-tiny")
+        self.assertEqual(server_state.settings["training"]["preset"], "modern-tiny")
 
     def test_anthropic_api_key_tool_calling_and_headers(self):
         # Anthropic provider via API key env var -> must send x-api-key and anthropic-version
@@ -725,28 +726,28 @@ class TestOpenAISIWCSignIn(unittest.TestCase):
         config.BROKER_TOKEN_FILE = self.state_dir / "broker_token"
         config.AGENT_AUTH_FILE = self.state_dir / "agent_auth.json"
 
-        self._orig_settings = {k: v for k, v in server.settings.items()}
+        self._orig_settings = {k: v for k, v in server_state.settings.items()}
         config.save(config.defaults())
-        with server.lock:
-            server.settings.clear()
-            server.settings.update(config.load())
+        with server_state.lock:
+            server_state.settings.clear()
+            server_state.settings.update(config.load())
 
         self.siwc_state = _SIWCMockState()
         self.siwc_srv, self.siwc_url = _start_siwc_mock(self.siwc_state)
-        self._orig_srv_token = server.TOKEN
-        server.TOKEN = config.token()
+        self._orig_srv_token = server_state.TOKEN
+        server_state.TOKEN = config.token()
         self.client = server.app.test_client()
-        self.headers = {"X-Token": server.TOKEN}
+        self.headers = {"X-Token": server_state.TOKEN}
         agent_auth._JWKS_CACHE.clear()
 
     def tearDown(self):
         agent_auth.stop_callback_listener()
         self.siwc_srv.shutdown()
         self.siwc_srv.server_close()
-        server.TOKEN = self._orig_srv_token
-        with server.lock:
-            server.settings.clear()
-            server.settings.update(self._orig_settings)
+        server_state.TOKEN = self._orig_srv_token
+        with server_state.lock:
+            server_state.settings.clear()
+            server_state.settings.update(self._orig_settings)
         config.STATE = self._orig_state
         config.CONFIG = self._orig_config
         config.CONFIG_V1_BAK = self._orig_bak

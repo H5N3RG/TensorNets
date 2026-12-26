@@ -301,20 +301,25 @@ class TnsCliTest(unittest.TestCase):
 class WizardApiAndUiParityTest(unittest.TestCase):
     def test_wizard_and_hardware_audit_api(self):
         import server
-        orig_state = (config.STATE, config.CONFIG, config.TOKEN_FILE)
+        import server_state
+        orig_state = (config.STATE, config.CONFIG, config.TOKEN_FILE, server_state.TOKEN, server_state.RUN, server_state.active_run_id)
         with tempfile.TemporaryDirectory() as tmp:
             st = Path(tmp) / ".tensornets"
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
             config.STATE = st
             config.CONFIG = st / "config.json"
             config.TOKEN_FILE = st / "token"
+            server_state.RUN = run_dir
+            server_state.active_run_id = None
             try:
                 tok = config.token()
-                server.TOKEN = tok
+                server_state.TOKEN = tok
                 fresh = config.defaults()
                 config.save(fresh)
-                with server.lock:
-                    server.settings.clear()
-                    server.settings.update(config.load())
+                with server_state.lock:
+                    server_state.settings.clear()
+                    server_state.settings.update(config.load())
 
                 client = server.app.test_client()
                 hdr = {"X-Token": tok}
@@ -362,10 +367,10 @@ class WizardApiAndUiParityTest(unittest.TestCase):
                 self.assertEqual(saved["instance"]["name"], "wizard-rig")
                 self.assertEqual(saved["training"]["preset"], "laptop-cpu")
             finally:
-                config.STATE, config.CONFIG, config.TOKEN_FILE = orig_state
-                with server.lock:
-                    server.settings.clear()
-                    server.settings.update(config.load())
+                config.STATE, config.CONFIG, config.TOKEN_FILE, server_state.TOKEN, server_state.RUN, server_state.active_run_id = orig_state
+                with server_state.lock:
+                    server_state.settings.clear()
+                    server_state.settings.update(config.load())
 
     def test_ui_wizard_parity_and_js_syntax(self):
         html = (ROOT / "ui.html").read_text(encoding="utf-8")

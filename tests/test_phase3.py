@@ -15,6 +15,7 @@ import torch
 import config
 import core
 import server
+import server_state
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
@@ -245,24 +246,24 @@ class ApiTestBase(unittest.TestCase):
         self.run_dir.mkdir()
         self.state_dir = self.root / ".tensornets"
         self.state_dir.mkdir()
-        self.headers = {"X-Token": server.TOKEN}
+        self.headers = {"X-Token": server_state.TOKEN}
         self.patches = [
             mock.patch.object(config, "ROOT", self.root),
             mock.patch.object(config, "STATE", self.state_dir),
             mock.patch.object(config, "CONFIG", self.state_dir / "config.json"),
             mock.patch.object(config, "CONFIG_V1_BAK", self.state_dir / "config.json.v1.bak"),
             mock.patch.object(config, "PRESETS_DIR", self.state_dir / "presets"),
-            mock.patch.object(server, "ROOT", self.root),
-            mock.patch.object(server, "RUN", self.run_dir),
-            mock.patch.object(server, "settings", config.defaults()),
-            mock.patch.object(server, "nodes", {}),
-            mock.patch.object(server, "jobs", {}),
-            mock.patch.object(server, "active", {}),
-            mock.patch.object(server, "curves", {}),
-            mock.patch.object(server, "worker_errors", {}),
-            mock.patch.object(server, "active_run_id", None),
-            mock.patch.object(server, "merge_running", False),
-            mock.patch.object(server, "coordinator_capabilities", None),
+            mock.patch.object(server_state, "ROOT", self.root),
+            mock.patch.object(server_state, "RUN", self.run_dir),
+            mock.patch.object(server_state, "settings", config.defaults()),
+            mock.patch.object(server_state, "nodes", {}),
+            mock.patch.object(server_state, "jobs", {}),
+            mock.patch.object(server_state, "active", {}),
+            mock.patch.object(server_state, "curves", {}),
+            mock.patch.object(server_state, "worker_errors", {}),
+            mock.patch.object(server_state, "active_run_id", None),
+            mock.patch.object(server_state, "merge_running", False),
+            mock.patch.object(server_state, "coordinator_capabilities", None),
         ]
         for p in self.patches:
             p.start()
@@ -309,13 +310,13 @@ class CapabilityApiTest(ApiTestBase):
     def test_join_capabilities_and_sanitization(self):
         r = self.post("/api/join", {"name": "joiner", "port": 8700, "capabilities": {**CAPS, "backend": "evil", "device_name": "x" * 500, "vram_gb": "lots"}})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-        caps = server.nodes["joiner"]["capabilities"]
+        caps = server_state.nodes["joiner"]["capabilities"]
         self.assertNotIn("backend", caps)
         self.assertEqual(len(caps["device_name"]), 120)
         self.assertNotIn("vram_gb", caps)
         r = self.post("/api/poll", {"name": "legacy", "slot": 0, "device": "cpu", "protocol": 2})
         self.assertEqual(r.status_code, 200)
-        self.assertNotIn("capabilities", server.nodes["legacy"])
+        self.assertNotIn("capabilities", server_state.nodes["legacy"])
 
     def test_hardware_endpoints(self):
         r = self.client.get("/api/hardware", headers=self.headers)
@@ -353,10 +354,10 @@ class CapabilityApiTest(ApiTestBase):
         self.assertEqual(self.post("/api/config", {"hardware": {"device": "nope"}}).status_code, 400)
 
     def test_job_carries_precision(self):
-        server.settings["hardware"]["precision"] = "bf16"
+        server_state.settings["hardware"]["precision"] = "bf16"
         corpus = (b"TensorNets hardware test corpus. " * 2000)
         (self.root / "corpus.txt").write_bytes(corpus)
-        server.settings["workers"]["w"] = {"slot": 0, "enabled": True}
+        server_state.settings["workers"]["w"] = {"slot": 0, "enabled": True}
         self.post("/api/poll", {"name": "w", "slot": 0, "device": "cpu", "protocol": 3, "capabilities": CAPS})
         r = self.post("/api/start", {"type": "trunk", "node": "w"})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
@@ -370,7 +371,7 @@ class MergeDeviceTest(ApiTestBase):
         t = config.validate_training({"model": {"d_model": 32, "n_layers": 1, "n_heads": 2, "ctx_len": 32},
                                       "experts": [{"name": "a", "width": 16}, {"name": "b", "width": 24}],
                                       "hyperparameters": {"eval_rounds": 2, "steps": {"router": 2}}})
-        server.settings["training"] = t
+        server_state.settings["training"] = t
         (self.root / "corpus.txt").write_bytes(b"merge device test corpus text " * 400)
         rid, rdir, _ = server.ensure_active_run()
         core.seed_all(0)
@@ -381,7 +382,7 @@ class MergeDeviceTest(ApiTestBase):
 
     def test_merge_uses_merge_device_and_falls_back(self):
         rid = self._prepare()
-        server.settings["hardware"]["merge_device"] = "cuda"
+        server_state.settings["hardware"]["merge_device"] = "cuda"
         seen = []
         orig = core.evaluate
 
@@ -391,16 +392,16 @@ class MergeDeviceTest(ApiTestBase):
 
         with mock.patch.object(core, "evaluate", spy):
             server.merge(rid)
-        self.assertTrue(server.result["status"].startswith("Done"), server.result)
-        self.assertEqual(server.result["device"], "cpu")
+        self.assertTrue(server_state.result["status"].startswith("Done"), server_state.result)
+        self.assertEqual(server_state.result["device"], "cpu")
         self.assertTrue(seen and set(seen) == {"cpu"})
         self.assertTrue((server.run_dir_for(rid) / "merged.safetensors").is_file())
 
     def test_merge_device_resolution(self):
-        server.settings["hardware"]["merge_device"] = "auto"
+        server_state.settings["hardware"]["merge_device"] = "auto"
         self.assertEqual(server.merge_device()[0], core.device("auto"))
         with Backends(xpu=True):
-            server.settings["hardware"]["merge_device"] = "xpu"
+            server_state.settings["hardware"]["merge_device"] = "xpu"
             self.assertEqual(server.merge_device()[0], "xpu")
 
 
