@@ -283,7 +283,114 @@
 </form></div></div>
 </div>
 </section>
-<section class="page" id="page-inference" hidden><div class="card-grid" data-grid-id="inference"><div class="card collapsible-card" data-collapsible="inference-play"><div class="card-header" role="button" tabindex="0" aria-expanded="false"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Playground</h2></div><div class="card-header-meta"><button id="download-model" class="subtle">Download Safetensors</button></div></div><div class="card-body"><p class="muted">Autoregressive text generation using PyTorch on the coordinator. The Nursery model operates on bytes; it is not a chat or instruction model.</p><form id="infer-form"><div class="grid"><label class="field span2">Model variant<select id="infer-model"><option value="">No model trained yet</option></select></label><label class="field span2">Prompt<textarea id="infer-prompt" required placeholder="Once upon a time …"></textarea></label><label class="field">Temperature (0 = deterministic)<input id="infer-temp" type="number" min="0" max="2" step="0.1" value="0.8"></label><label class="field">Output length (bytes)<input id="infer-length" type="number" min="1" max="256" value="64"></label><label class="field">Top-k (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label><label class="field">Seed<input id="infer-seed" type="number" min="0" max="2147483647" value="42"></label></div><p><button id="infer-button" type="submit" class="primary">Generate continuation</button> <button id="compare-button" type="button">Compare trunk and merged model</button></p><p id="infer-status" role="status" class="status-text"></p></form></div></div></div><div id="infer-output" class="card" hidden><h2>Generated continuation</h2><div id="infer-results"></div></div></section>
+<section class="page" id="page-inference" hidden>
+<div class="card-grid" data-grid-id="inference">
+  <div class="card collapsible-card infer-playground-card" data-collapsible="inference-play" data-default-cols="8" data-default-expanded="true" data-default-height="560" data-min-w="340" data-min-h="240">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true">
+      <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Playground</h2></div>
+      <div class="card-header-meta">
+        <select id="infer-play-model" class="infer-header-select" aria-label="Active inference model"><option value="">No model trained yet</option></select>
+        <span class="pill" id="infer-play-pill">Idle</span>
+        <button id="infer-chat-clear" type="button" class="subtle">Clear chat</button>
+      </div>
+    </div>
+    <div class="card-body infer-play-body">
+      <div id="infer-chat-messages" class="infer-chat-messages" role="log" aria-live="polite"></div>
+      <div class="infer-chat-foot">
+        <div class="infer-status-row">
+          <span id="infer-status" role="status" class="status-text small muted"></span>
+        </div>
+        <form id="infer-form" class="infer-compose">
+          <textarea id="infer-prompt" rows="2" required placeholder="Type a prompt … (Enter to send, Shift+Enter for newline)"></textarea>
+          <div class="infer-compose-actions">
+            <button id="infer-button" type="submit" class="primary">Send</button>
+            <button id="compare-button" type="button" class="subtle" title="Compare trunk and merged on the current prompt">Compare trunk and merged model</button>
+          </div>
+        </form>
+      </div>
+      <div id="infer-output" hidden><div id="infer-results"></div></div>
+    </div>
+  </div>
+
+  <div class="card collapsible-card infer-config-card" data-collapsible="inference-config" data-default-cols="4" data-default-expanded="true" data-default-height="560" data-min-w="280" data-min-h="240">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true">
+      <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Configuration</h2></div>
+      <div class="card-header-meta"><span class="pill" id="infer-cfg-pill">No model · T=0.8</span></div>
+    </div>
+    <div class="card-body">
+      <div class="infer-cfg-section">
+        <div class="infer-cfg-head">
+          <h3>Model &amp; Run Management</h3>
+          <button id="infer-models-refresh" type="button" class="subtle">Refresh</button>
+        </div>
+        <div class="grid">
+          <label class="field span2">Run / Checkpoint
+            <select id="infer-run-select"><option value="active">Active run</option></select>
+          </label>
+          <label class="field span2">Active Model Variant
+            <select id="infer-model"><option value="">No model trained yet</option></select>
+          </label>
+        </div>
+        <div id="infer-model-cards" class="infer-model-cards"><div class="small muted">No trained model variants detected yet.</div></div>
+        <div class="controls" style="margin-top:8px">
+          <button id="download-model" type="button" class="subtle">Download Safetensors</button>
+        </div>
+      </div>
+
+      <hr class="infer-divider">
+
+      <div class="infer-cfg-section">
+        <div class="infer-cfg-head">
+          <h3>Generation Parameters</h3>
+          <button id="infer-cfg-reset" type="button" class="subtle">Reset defaults</button>
+        </div>
+        <div class="grid">
+          <label class="field span2">
+            <span class="infer-param-label"><span>Temperature</span><strong id="infer-temp-val">0.8</strong></span>
+            <div class="infer-range-row">
+              <input id="infer-temp-range" type="range" min="0" max="2" step="0.1" value="0.8">
+              <input id="infer-temp" type="number" min="0" max="2" step="0.1" value="0.8" aria-label="Temperature">
+            </div>
+          </label>
+          <label class="field span2">
+            <span class="infer-param-label"><span>Max tokens / bytes</span><strong id="infer-length-val">128</strong></span>
+            <div class="infer-range-row">
+              <input id="infer-length-range" type="range" min="1" max="256" step="1" value="128">
+              <input id="infer-length" type="number" min="1" max="256" value="128" aria-label="Max tokens">
+            </div>
+          </label>
+          <label class="field">Top-K (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label>
+          <label class="field">Top-P<input id="infer-topp" type="number" min="0" max="1" step="0.05" value="1.0"></label>
+          <label class="field span2">Seed
+            <div class="infer-range-row">
+              <input id="infer-seed" type="number" min="0" max="2147483647" value="42">
+              <button id="infer-seed-rand" type="button" class="subtle" title="Randomize seed">Random</button>
+            </div>
+          </label>
+          <label class="field span2">System Prompt
+            <textarea id="infer-system" rows="2" placeholder="Optional system context prepended to chat requests …"></textarea>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card collapsible-card" data-collapsible="inference-api" data-default-cols="12" data-default-expanded="false" data-min-w="320" data-min-h="160">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+      <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>OpenAI-Compatible API</h2></div>
+      <div class="card-header-meta"><span class="pill" id="infer-api-pill">/v1/chat/completions</span></div>
+    </div>
+    <div class="card-body">
+      <p class="small muted">Connect any OpenAI-compatible client (Open WebUI, curl, Python SDK) to this Coordinator using your server token.</p>
+      <div class="infer-api-row">
+        <code id="infer-api-url">/v1/chat/completions</code>
+        <button id="infer-api-copy" type="button" class="subtle">Copy curl</button>
+      </div>
+      <pre id="infer-api-curl" class="join" style="margin-top:8px"></pre>
+    </div>
+  </div>
+</div>
+</section>
 <section class="page" id="page-agent" hidden>
 <div class="card-grid" data-grid-id="agent">
 <div class="card collapsible-card" data-collapsible="agent-providers">

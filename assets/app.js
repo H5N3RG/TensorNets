@@ -34,6 +34,7 @@ function page(p) {
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
 if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
+  if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
 }
 document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
@@ -221,67 +222,430 @@ $('nodes').onclick=async e=> {
   }
 }
 };
-function modelControls(s) {
-  const models=s.inference_models||[],key=JSON.stringify(models);
-  if(key!==modelKey) {
-    let previous=$('infer-model').value;
-    $('infer-model').innerHTML=models.map(m=>`<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')||'<option value="">No model trained yet</option>';
-    if(models.some(m=>m.id===previous))$('infer-model').value=previous;
-    modelKey=key
-  }
-  const allowed=!!s.roles?.coordinator&&!s.merge_running;
-  const has=id=>models.some(m=>m.id===id);
-  $('infer-button').disabled=inferRunning||!models.length||!allowed;
-  $('compare-button').disabled=inferRunning||!allowed||!has('trunk')||!has('merged');
-  $('download-model').disabled=!allowed||!has('merged')
+let inferChatHistory = [];
+let inferOpenaiModels = [];
+let inferFederatedModels = [];
+let inferModelsLoaded = false;
+
+function inferParams() {
+  return {
+    temperature: Number($('infer-temp').value),
+    max_bytes: Number($('infer-length').value),
+    top_k: Number($('infer-topk').value),
+    top_p: Number($('infer-topp').value),
+    seed: Number($('infer-seed').value),
+    system: ($('infer-system').value || '').trim(),
+  };
 }
-function inferValues(){return {prompt:$('infer-prompt').value,temperature:Number($('infer-temp').value),max_bytes:Number($('infer-length').value),top_k:Number($('infer-topk').value),seed:Number($('infer-seed').value)}}
-async function runInference(models) {
-  if(inferRunning)return;
-  if(!$('infer-form').reportValidity())return;
-  inferRunning=true;
-  if(lastState)modelControls(lastState);
-  $('infer-status').textContent='PyTorch is generating …';
-  $('infer-output').hidden=false;
-  $('infer-results').replaceChildren();
-  try {
-    const base=inferValues();
-    for(const id of models) {
-      const r=await api('/api/infer',{...base,model:id});
-      const card=document.createElement('section'),title=document.createElement('h3'),info=document.createElement('p'),output=document.createElement('pre');
-      title.textContent=(lastState?.inference_models||[]).find(m=>m.id===id)?.label||id;
-      info.className='small muted';
-      info.textContent=`${r.generated_bytes} bytes · ${r.seconds} s · Seed ${r.seed}${r.expert_slots.length?' · Experts '+r.expert_slots.join(', '):''}${r.prompt_truncated?' · Prompt limited to the last '+r.context_bytes+' bytes':''}`;
-      output.className='join';
-      output.textContent=r.continuation;
-      card.append(title,info,output);
-      $('infer-results').append(card)
+
+function inferValues() {
+  const p = inferParams();
+  return { prompt: $('infer-prompt').value, temperature: p.temperature, max_bytes: p.max_bytes, top_k: p.top_k, seed: p.seed };
+}
+
+function updateInferConfigSummary() {
+  const p = inferParams();
+  const model = $('infer-model').value || 'No model';
+  const shortModel = model.includes(':') ? model.split(':').pop() : model;
+  $('infer-cfg-pill').textContent = shortModel + ' · T=' + p.temperature.toFixed(1) + ' · max ' + p.max_bytes;
+  $('infer-temp-val').textContent = p.temperature.toFixed(1);
+  $('infer-length-val').textContent = String(p.max_bytes);
+  const origin = window.location.origin;
+  $('infer-api-url').textContent = origin + '/v1/chat/completions';
+  const apiModel = model && model !== 'No model' ? (model.includes(':') ? model : 'tensornets:' + model) : 'tensornets:merged';
+  $('infer-api-curl').textContent = [
+    'curl -s ' + origin + '/v1/chat/completions \\',
+    '  -H "Authorization: Bearer $TENSORNETS_TOKEN" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -d ' + JSON.stringify(JSON.stringify({
+      model: apiModel,
+      messages: [
+        ...(p.system ? [{ role: 'system', content: p.system }] : []),
+        { role: 'user', content: 'Once upon a time' }
+      ],
+      temperature: p.temperature,
+      max_tokens: p.max_bytes,
+      top_k: p.top_k,
+      seed: p.seed,
+    }))
+  ].join('\n');
+}
+
+function buildInferCatalog(s) {
+  const localModels = (s && s.inference_models) || [];
+  const selectedRun = $('infer-run-select').value || 'active';
+  const items = [];
+  const seen = new Set();
+
+  if (selectedRun === 'active' || !inferOpenaiModels.length) {
+    for (const m of localModels) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      items.push({
+        id: m.id,
+        label: m.label || m.id,
+        run_id: (s && s.run_id) || 'active',
+        variant: m.id,
+        source: 'local',
+        arch: (s && s.training) ? (s.training.d_model + 'd · ' + s.training.layers + 'L · ' + (s.training.experts || []).length + ' exp') : 'Local run',
+      });
     }
-    $('infer-status').textContent='Done.'
   }
-  catch(e) {
-    $('infer-status').textContent=e.message
+
+  for (const m of inferOpenaiModels) {
+    if (selectedRun !== 'active' && selectedRun !== 'all' && m.run_id !== selectedRun) continue;
+    if (selectedRun === 'active' && m.id.startsWith('tensornets:') && seen.has(m.variant)) continue;
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    items.push({
+      id: m.id,
+      label: m.run_id ? (m.variant + ' (' + m.run_id + ')') : m.id,
+      run_id: m.run_id || '',
+      variant: m.variant || m.id,
+      source: 'checkpoint',
+      arch: m.arch_hash ? ('arch ' + String(m.arch_hash).slice(0, 8)) : 'Saved checkpoint',
+    });
   }
-  finally {
-    inferRunning=false;
-    if(lastState)modelControls(lastState)
+
+  for (const fm of inferFederatedModels) {
+    const fid = fm.id || fm.model || '';
+    if (!fid || seen.has(fid)) continue;
+    seen.add(fid);
+    items.push({
+      id: fid,
+      label: fid + (fm.peer ? (' · ' + fm.peer) : ' (federated)'),
+      run_id: fm.run_id || '',
+      variant: fm.variant || fid,
+      source: 'federated',
+      arch: fm.peer || 'Federated peer',
+    });
+  }
+  return items;
+}
+
+function renderInferModelCards(items, activeId) {
+  const box = $('infer-model-cards');
+  if (!items.length) {
+    box.innerHTML = '<div class="small muted">No trained model variants detected yet. Train a run to unlock inference.</div>';
+    return;
+  }
+  box.innerHTML = items.map(m => {
+    const active = m.id === activeId;
+    return '<div class="infer-model-row' + (active ? ' is-active' : '') + '">'
+      + '<div class="infer-model-info">'
+      + '<b>' + esc(m.label) + '</b>'
+      + '<span class="small muted">' + esc(m.source) + ' · ' + esc(m.arch) + '</span>'
+      + '</div>'
+      + '<button type="button" class="' + (active ? 'primary' : 'subtle') + ' infer-use-model" data-model-id="' + esc(m.id) + '">' + (active ? 'Active' : 'Use') + '</button>'
+      + '</div>';
+  }).join('');
+}
+
+function setActiveInferModel(id) {
+  if ($('infer-model').value !== id) $('infer-model').value = id;
+  if ($('infer-play-model').value !== id) $('infer-play-model').value = id;
+  updateInferConfigSummary();
+  renderInferModelCards(buildInferCatalog(lastState), id);
+}
+
+async function loadInferenceCatalog(silent) {
+  try {
+    const [mRes, fRes] = await Promise.all([
+      api('/v1/models').catch(() => ({ data: [] })),
+      api('/api/federation/models').catch(() => ({ models: [] })),
+    ]);
+    inferOpenaiModels = Array.isArray(mRes.data) ? mRes.data : [];
+    const fList = Array.isArray(fRes.models) ? fRes.models : (Array.isArray(fRes) ? fRes : []);
+    inferFederatedModels = fList;
+    inferModelsLoaded = true;
+    modelKey = '';
+    if (lastState) modelControls(lastState);
+  } catch (e) {
+    if (!silent) $('infer-status').textContent = e.message;
   }
 }
-$('infer-form').onsubmit=e=>{e.preventDefault();runInference([$('infer-model').value])};$('compare-button').onclick=()=>runInference(['trunk','merged']);
-$('download-model').onclick=async()=> {
-  try {
-    const r=await fetch('/api/model',{headers:{'X-Token':token}});
-    if(!r.ok)throw Error((await r.json()).error);
-    const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');
-    a.href=url;
-    a.download='tensornets-merged.safetensors';
-    a.click();
-    setTimeout(()=>URL.revokeObjectURL(url),1000)
+
+function modelControls(s) {
+  const runs = s.runs || [];
+  const runSel = $('infer-run-select');
+  const prevRun = runSel.value || 'active';
+  const runOpts = ['<option value="active">Active run' + (s.run_id ? ' (' + esc(s.run_id) + ')' : '') + '</option>'];
+  if (runs.length > 1) runOpts.push('<option value="all">All saved runs (' + runs.length + ')</option>');
+  for (const r of runs) {
+    const rid = r.run_id || '';
+    if (!rid) continue;
+    runOpts.push('<option value="' + esc(rid) + '">' + esc(rid) + (r.arch_summary ? ' · ' + esc(r.arch_summary) : '') + '</option>');
   }
-  catch(e) {
-    $('infer-status').textContent=e.message
+  const runKey = runOpts.join('');
+  if (runSel.dataset.optKey !== runKey) {
+    runSel.innerHTML = runKey;
+    runSel.dataset.optKey = runKey;
+    if (Array.from(runSel.options).some(o => o.value === prevRun)) runSel.value = prevRun;
+  }
+
+  const catalog = buildInferCatalog(s);
+  const key = JSON.stringify(catalog.map(m => [m.id, m.label]));
+  if (key !== modelKey) {
+    const previous = $('infer-model').value || $('infer-play-model').value;
+    const html = catalog.map(m => '<option value="' + esc(m.id) + '">' + esc(m.label) + '</option>').join('') || '<option value="">No model trained yet</option>';
+    $('infer-model').innerHTML = html;
+    $('infer-play-model').innerHTML = html;
+    if (catalog.some(m => m.id === previous)) {
+      $('infer-model').value = previous;
+      $('infer-play-model').value = previous;
+    }
+    modelKey = key;
+  }
+
+  const allowed = !!s.roles?.coordinator && !s.merge_running;
+  const localModels = s.inference_models || [];
+  const has = id => localModels.some(m => m.id === id);
+  $('infer-button').disabled = inferRunning || !catalog.length || !allowed;
+  $('compare-button').disabled = inferRunning || !allowed || !has('trunk') || !has('merged');
+  $('download-model').disabled = !allowed || !has('merged');
+  $('infer-play-pill').textContent = inferRunning ? 'Generating…' : (catalog.length ? (allowed ? 'Ready' : 'Coordinator busy') : 'No model');
+  renderInferModelCards(catalog, $('infer-model').value);
+  updateInferConfigSummary();
+}
+
+function renderInferChat() {
+  const box = $('infer-chat-messages');
+  if (!inferChatHistory.length) {
+    box.innerHTML = '<div class="infer-empty-state">'
+      + '<h3>Inference Playground</h3>'
+      + '<p class="small">Send a prompt to test your trained TensorNets model interactively. Adjust temperature, token limit, seed, and model variant in the Configuration card.</p>'
+      + '<div class="infer-quick-chips">'
+      + '<button type="button" class="infer-chip" data-infer-prompt="Once upon a time ">Once upon a time</button>'
+      + '<button type="button" class="infer-chip" data-infer-prompt="The future of distributed AI is ">Distributed AI</button>'
+      + '<button type="button" class="infer-chip" data-infer-prompt="def hello_world():\n    ">Code continuation</button>'
+      + '</div></div>';
+    return;
+  }
+
+  box.replaceChildren();
+  for (const entry of inferChatHistory) {
+    const div = document.createElement('div');
+    div.className = 'infer-msg ' + (entry.role === 'user' ? 'user' : (entry.role === 'error' ? 'error' : 'assistant'));
+
+    if (entry.role !== 'user') {
+      const head = document.createElement('div');
+      head.className = 'infer-msg-head';
+      const badge = document.createElement('span');
+      badge.className = 'infer-model-badge';
+      badge.textContent = entry.modelLabel || entry.model || (entry.role === 'error' ? 'Error' : 'Assistant');
+      head.appendChild(badge);
+
+      if (entry.role === 'assistant') {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'subtle infer-copy-btn';
+        copyBtn.textContent = 'Copy';
+        copyBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(entry.content || '');
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+          } catch {
+            copyBtn.textContent = 'Failed';
+          }
+        };
+        head.appendChild(copyBtn);
+      }
+      div.appendChild(head);
+    }
+
+    const body = document.createElement('div');
+    body.textContent = entry.content || '';
+    div.appendChild(body);
+
+    if (entry.meta) {
+      const meta = document.createElement('div');
+      meta.className = 'infer-msg-meta';
+      meta.textContent = entry.meta;
+      div.appendChild(meta);
+    }
+    box.appendChild(div);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function runInference(models) {
+  if (inferRunning) return;
+  const promptText = ($('infer-prompt').value || '').trim();
+  if (!promptText) {
+    $('infer-form').reportValidity();
+    return;
+  }
+  const targets = (models || []).filter(Boolean);
+  if (!targets.length) {
+    $('infer-status').textContent = 'Select a trained model first.';
+    return;
+  }
+
+  inferRunning = true;
+  if (lastState) modelControls(lastState);
+  $('infer-status').textContent = 'Generating …';
+
+  inferChatHistory.push({ role: 'user', content: promptText });
+  $('infer-prompt').value = '';
+  renderInferChat();
+
+  const p = inferParams();
+  const isCompare = targets.length > 1;
+
+  try {
+    for (const id of targets) {
+      const t0 = performance.now();
+      const label = (buildInferCatalog(lastState).find(m => m.id === id)?.label) || id;
+      let replyText = '';
+      let metaText = '';
+
+      if (isCompare) {
+        const r = await api('/api/infer', {
+          prompt: promptText,
+          model: id,
+          temperature: p.temperature,
+          max_bytes: p.max_bytes,
+          top_k: p.top_k,
+          seed: p.seed,
+        });
+        const sec = Number(r.seconds) || Math.max(0.001, (performance.now() - t0) / 1000);
+        const speed = (r.generated_bytes / sec).toFixed(1);
+        replyText = r.continuation || '';
+        metaText = r.generated_bytes + ' bytes · ' + sec.toFixed(2) + ' s (' + speed + ' B/s) · seed ' + r.seed
+          + (r.expert_slots && r.expert_slots.length ? ' · experts ' + r.expert_slots.join(', ') : '')
+          + (r.prompt_truncated ? ' · prompt truncated to ' + r.context_bytes + ' B' : '');
+      } else {
+        const msgs = [];
+        if (p.system) msgs.push({ role: 'system', content: p.system });
+        for (const h of inferChatHistory) {
+          if (h.role === 'user' || h.role === 'assistant') {
+            msgs.push({ role: h.role, content: h.content });
+          }
+        }
+        const r = await api('/v1/chat/completions', {
+          model: id,
+          messages: msgs,
+          max_tokens: p.max_bytes,
+          temperature: p.temperature,
+          top_k: p.top_k,
+          seed: p.seed,
+        });
+        const sec = Math.max(0.001, (performance.now() - t0) / 1000);
+        const choice = r.choices && r.choices[0];
+        replyText = (choice && choice.message && choice.message.content) || '';
+        const ct = r.usage ? Number(r.usage.completion_tokens || 0) : replyText.length;
+        const tps = (ct / sec).toFixed(1);
+        metaText = ct + ' tokens · ' + sec.toFixed(2) + ' s (' + tps + ' tok/s) · T=' + p.temperature + ' · seed ' + p.seed;
+      }
+
+      inferChatHistory.push({ role: 'assistant', model: id, modelLabel: label, content: replyText, meta: metaText });
+      renderInferChat();
+    }
+    $('infer-status').textContent = 'Done.';
+  } catch (e) {
+    inferChatHistory.push({ role: 'error', modelLabel: 'Inference error', content: e.message || String(e) });
+    renderInferChat();
+    $('infer-status').textContent = e.message || String(e);
+  } finally {
+    inferRunning = false;
+    if (lastState) modelControls(lastState);
+  }
+}
+
+$('infer-form').onsubmit = e => {
+  e.preventDefault();
+  runInference([$('infer-model').value || $('infer-play-model').value]);
+};
+$('compare-button').onclick = () => runInference(['trunk', 'merged']);
+$('infer-prompt').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    runInference([$('infer-model').value || $('infer-play-model').value]);
+  }
+});
+$('infer-chat-clear').onclick = () => {
+  inferChatHistory = [];
+  renderInferChat();
+  $('infer-status').textContent = 'Chat cleared.';
+};
+$('infer-chat-messages').addEventListener('click', e => {
+  const chip = e.target.closest('[data-infer-prompt]');
+  if (!chip) return;
+  $('infer-prompt').value = chip.dataset.inferPrompt;
+  $('infer-prompt').focus();
+});
+$('infer-model').onchange = () => setActiveInferModel($('infer-model').value);
+$('infer-play-model').onchange = () => setActiveInferModel($('infer-play-model').value);
+$('infer-run-select').onchange = () => {
+  modelKey = '';
+  if (lastState) modelControls(lastState);
+};
+$('infer-models-refresh').onclick = () => loadInferenceCatalog(false);
+$('infer-model-cards').addEventListener('click', e => {
+  const btn = e.target.closest('.infer-use-model');
+  if (!btn) return;
+  setActiveInferModel(btn.dataset.modelId);
+});
+
+$('infer-temp-range').oninput = () => {
+  $('infer-temp').value = $('infer-temp-range').value;
+  updateInferConfigSummary();
+};
+$('infer-temp').oninput = () => {
+  $('infer-temp-range').value = $('infer-temp').value;
+  updateInferConfigSummary();
+};
+$('infer-length-range').oninput = () => {
+  $('infer-length').value = $('infer-length-range').value;
+  updateInferConfigSummary();
+};
+$('infer-length').oninput = () => {
+  $('infer-length-range').value = $('infer-length').value;
+  updateInferConfigSummary();
+};
+['infer-topk', 'infer-topp', 'infer-seed', 'infer-system'].forEach(id => {
+  $(id).oninput = () => updateInferConfigSummary();
+});
+$('infer-seed-rand').onclick = () => {
+  $('infer-seed').value = String(Math.floor(Math.random() * 1000000));
+  updateInferConfigSummary();
+};
+$('infer-cfg-reset').onclick = () => {
+  $('infer-temp').value = '0.8';
+  $('infer-temp-range').value = '0.8';
+  $('infer-length').value = '128';
+  $('infer-length-range').value = '128';
+  $('infer-topk').value = '40';
+  $('infer-topp').value = '1.0';
+  $('infer-seed').value = '42';
+  $('infer-system').value = '';
+  updateInferConfigSummary();
+};
+$('infer-api-copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('infer-api-curl').textContent || '');
+    $('infer-api-copy').textContent = 'Copied';
+    setTimeout(() => { $('infer-api-copy').textContent = 'Copy curl'; }, 1200);
+  } catch {
+    $('infer-api-copy').textContent = 'Failed';
   }
 };
+$('download-model').onclick = async () => {
+  try {
+    const r = await fetch('/api/model', { headers: { 'X-Token': token } });
+    if (!r.ok) throw Error((await r.json()).error);
+    const url = URL.createObjectURL(await r.blob()), a = document.createElement('a');
+    a.href = url;
+    a.download = 'tensornets-merged.safetensors';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    $('infer-status').textContent = e.message;
+  }
+};
+renderInferChat();
+updateInferConfigSummary();
 let logOpen=false,logPaused=false,logBusy=false,logEpoch='',logCursor=0,logEntries=[],logDropped=0;
 function logVisible(e){return $('log-filter').value==='all'||e.level===$('log-filter').value}
 function redrawLog() {
