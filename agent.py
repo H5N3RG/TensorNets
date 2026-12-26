@@ -710,6 +710,7 @@ class AgentHarness:
         directory = sess.get("_persist_dir") or self._resolve_sessions_dir()
         if directory is None or not is_valid_session_id(sess.get("id")):
             return
+        self._trim_persisted_llm_locked(sess)
         try:
             directory = Path(directory)
             directory.mkdir(parents=True, exist_ok=True)
@@ -734,6 +735,23 @@ class AgentHarness:
             os.replace(tmp, target)
         except Exception:
             pass
+
+    @staticmethod
+    def _trim_persisted_llm_locked(sess: dict) -> None:
+        """Keep stored llm_messages within the LLM context budget, preserving tool-call pairing.
+
+        Skipped while a turn is running or waiting for approval so an in-flight
+        assistant tool_calls block is never dropped before its results arrive.
+        Visible session.messages are untouched.
+        """
+        if sess.get("status") in ("running", "awaiting_approval"):
+            return
+        msgs = sess.get("llm_messages")
+        if not isinstance(msgs, list) or not msgs:
+            return
+        trimmed = trim_llm_messages(msgs)
+        if len(trimmed) != len(msgs):
+            sess["llm_messages"] = trimmed
 
     def _delete_session_file(self, sid: str, directory=None) -> None:
         if directory is None or not is_valid_session_id(sid):

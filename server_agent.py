@@ -1,4 +1,5 @@
 """Built-in agent harness tool handlers and /api/agent/* endpoints."""
+import math
 import copy
 import json
 import re
@@ -558,6 +559,7 @@ def _agent_tool_training_preflight(args):
     if not pipeline_ok and workers_cfg:
         blockers.append("No enabled worker with a slot is available to train trunk/baseline")
     corpus = _corpus_status(training)
+    tokenizer_auto_train = False
     if not corpus["ready"]:
         if corpus.get("kind") == "huggingface":
             blockers.append("Hugging Face data provider has no dataset sources configured")
@@ -567,6 +569,11 @@ def _agent_tool_training_preflight(args):
         try:
             tok_hash = server_training.tokenizer_sha256_for_run(training)
             data_providers.build_dataset_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
+            tokenizer_auto_train = server_training.hf_bpe_auto_train_pending(training)
+            if tokenizer_auto_train:
+                warnings.append(
+                    "BPE tokenizer will be trained automatically from a sample of the Hugging Face stream when the run starts."
+                )
         except Exception as ex:
             blockers.append(f"Hugging Face dataset manifest invalid: {ex}")
         if corpus.get("gated_warning"):
@@ -590,6 +597,7 @@ def _agent_tool_training_preflight(args):
         "disabled_workers": disabled_workers,
         "workers": worker_infos,
         "corpus": corpus,
+        "tokenizer_auto_train": tokenizer_auto_train,
         "device": {"preference": device_pref, "precision": hardware.get("precision", "auto")},
         "blockers": blockers,
         "warnings": warnings,
@@ -1130,6 +1138,49 @@ def _arch_brief(training):
     }
 
 
+def _pick_best_variant(val_losses):
+    """Pick the best variant: lowest val_loss, tie-broken by primary artifact order merged > baseline > trunk."""
+    numeric = {}
+    for name, value in (val_losses or {}).items():
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v):
+            numeric[name] = v
+    if not numeric:
+        return None
+    priority = {"merged": 0, "baseline": 1, "trunk": 2}
+    return min(numeric, key=lambda n: (numeric[n], priority.get(n, 3), n))
+
+
+def _best_overall_comparison(vl_a, vl_b, ppl_a, ppl_b):
+    """Best-variant-vs-best-variant comparison across two runs (cross-strategy friendly)."""
+    va = _pick_best_variant(vl_a)
+    vb = _pick_best_variant(vl_b)
+    if va is None or vb is None:
+        return None
+    la, lb = float(vl_a[va]), float(vl_b[vb])
+    pa = ppl_a.get(va, server_training._perplexity(la))
+    pb = ppl_b.get(vb, server_training._perplexity(lb))
+    try:
+        ppl_delta = round(float(pb) - float(pa), 6)
+    except (TypeError, ValueError):
+        ppl_delta = None
+    return {
+        "variant_a": va,
+        "variant_b": vb,
+        "val_loss_a": la,
+        "val_loss_b": lb,
+        "val_loss_delta": round(lb - la, 6),
+        "val_loss_pct": round((lb - la) / la * 100.0, 4) if la != 0 else None,
+        "perplexity_a": pa,
+        "perplexity_b": pb,
+        "perplexity_delta": ppl_delta,
+        "winner": "run_a" if la < lb else ("run_b" if lb < la else "tie"),
+    }
+
+
 def _tns_compare(args):
     a = args or {}
     target_a = str(a.get("target_a") or "").strip()
@@ -1194,6 +1245,10 @@ def _tns_compare(args):
                 "delta_val_loss": delta,
                 "winner": winner,
             }
+
+        best_overall = _best_overall_comparison(vl_a, vl_b, ppl_a, ppl_b)
+        if best_overall is not None:
+            comparison["best_overall"] = best_overall
 
         prompt_comparisons = []
         if prompts:

@@ -81,7 +81,7 @@ class H:
                     tkpath = rdir / "tokenizer.json"
                     if not tkpath.is_file():
                         return s.send({"error": "Tokenizer missing"}, code=409)
-                    return s.send(tkpath.read_bytes(), "application/json")
+                    return s.send(tkpath.read_bytes(), "application/octet-stream")
                 if action == "checkpoint":
                     cname = (q.get("name") or "").strip()
                     if cname not in server_training.allowed_upload_names(meta["training"]):

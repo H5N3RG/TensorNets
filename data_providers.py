@@ -455,6 +455,79 @@ def inspect_hf_dataset(repo_id, *, timeout=8.0, hf_token_env="HF_TOKEN", http_ge
     }
 
 
+AUTO_BPE_SAMPLE_MAX_BYTES = 2_000_000
+AUTO_BPE_SAMPLE_MAX_ROWS = 2000
+
+
+def sample_hf_manifest_text(
+    manifest,
+    max_bytes=AUTO_BPE_SAMPLE_MAX_BYTES,
+    max_rows=AUTO_BPE_SAMPLE_MAX_ROWS,
+    *,
+    hf_token_env="HF_TOKEN",
+    backend="auto",
+    http_get=None,
+    load_dataset_fn=None,
+):
+    """Deterministically sample plain text from a Hugging Face dataset manifest.
+
+    Accepts either a Dataset Manifest (as built by build_dataset_manifest) or a
+    training config dict containing 'hf_dataset'. Sources are mixed by their
+    configured weights using the manifest seed, reading every row (shard 0 of 1).
+    Sampling stops once max_bytes of UTF-8 text or max_rows documents are collected.
+    Returns a list of text strings. No secrets are read from or written to the manifest.
+    """
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be an object.")
+    if manifest.get("provider") != "huggingface":
+        if "hf_dataset" in manifest or "data_provider" in manifest:
+            byte_hash = hashlib.sha256(b"tensornets-byte-tokenizer-v1").hexdigest()
+            manifest = build_dataset_manifest(manifest, byte_hash, shard_index=0, shard_count=1)
+        else:
+            raise ValueError("Invalid Hugging Face dataset manifest.")
+    byte_tok = _ByteHashTokenizer()
+    sample_manifest = dict(manifest)
+    sample_manifest["tokenizer_hash"] = byte_tok.sha256()
+    sample_manifest["shard_index"] = 0
+    sample_manifest["shard_count"] = 1
+    streamer = HFManifestStreamer(
+        sample_manifest,
+        byte_tok,
+        hf_token_env=hf_token_env,
+        backend=backend,
+        http_get=http_get,
+        load_dataset_fn=load_dataset_fn,
+    )
+    max_bytes = max(1, int(max_bytes))
+    max_rows = max(1, int(max_rows))
+    out = []
+    total = 0
+    for _src_idx, _row_idx, _split, text in streamer.iter_samples():
+        if not text:
+            continue
+        size = len(text.encode("utf-8"))
+        if total + size > max_bytes:
+            remaining = max_bytes - total
+            if remaining > 0:
+                clipped = text.encode("utf-8")[:remaining].decode("utf-8", errors="ignore")
+                if clipped:
+                    out.append(clipped)
+                    total += len(clipped.encode("utf-8"))
+            break
+        out.append(text)
+        total += size
+        if len(out) >= max_rows or total >= max_bytes:
+            break
+    return out
+
+
+class _ByteHashTokenizer:
+    """Minimal stand-in exposing the byte tokenizer hash for manifest verification."""
+
+    def sha256(self):
+        return hashlib.sha256(b"tensornets-byte-tokenizer-v1").hexdigest()
+
+
 def _extract_text_from_row(row, text_field):
     if not isinstance(row, dict):
         return ""

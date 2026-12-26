@@ -137,6 +137,36 @@ class BPETokenizer(Tokenizer):
         return cls(tok)
 
     @classmethod
+    def train_texts(cls, texts, vocab_size=32000, *, min_frequency=2, special_tokens=SPECIAL_TOKENS):
+        """Train a byte-level BPE tokenizer from an iterable of in-memory text strings."""
+        tk = _require_tokenizers()
+        vocab_size = int(vocab_size)
+        if vocab_size < 256 + len(special_tokens):
+            raise ValueError(
+                f"BPE vocab_size must be at least {256 + len(special_tokens)} "
+                f"(256 byte symbols + {len(special_tokens)} special tokens), got {vocab_size}."
+            )
+
+        def _records():
+            for text in texts:
+                if isinstance(text, (bytes, bytearray)):
+                    text = text.decode("utf-8", errors="replace")
+                if text:
+                    yield str(text)
+
+        tok = tk.Tokenizer(tk.models.BPE())
+        tok.pre_tokenizer = tk.pre_tokenizers.ByteLevel(add_prefix_space=False)
+        tok.decoder = tk.decoders.ByteLevel()
+        trainer = tk.trainers.BpeTrainer(
+            vocab_size=vocab_size,
+            min_frequency=min_frequency,
+            special_tokens=list(special_tokens),
+            initial_alphabet=tk.pre_tokenizers.ByteLevel.alphabet(),
+        )
+        tok.train_from_iterator(_records(), trainer=trainer)
+        return cls(tok)
+
+    @classmethod
     def from_file(cls, path):
         tk = _require_tokenizers()
         p = Path(path)
@@ -236,7 +266,14 @@ def load_tokenizer(training_cfg=None, *, run_dir=None, path=None) -> Tokenizer:
     raise ValueError(f"Unknown tokenizer type: {ttype!r}.")
 
 
-def ensure_run_tokenizer(training_cfg, run_dir, *, corpus_path=None) -> Tokenizer:
+def configured_tokenizer_path(training_cfg) -> str:
+    """Return the explicitly configured training.tokenizer.path (may be empty)."""
+    if not isinstance(training_cfg, dict):
+        return ""
+    return str((training_cfg.get("tokenizer") or {}).get("path") or "").strip()
+
+
+def ensure_run_tokenizer(training_cfg, run_dir, *, corpus_path=None, text_samples=None) -> Tokenizer:
     """Return the run's tokenizer, copying or training tokenizer.json into run_dir for BPE runs."""
     tcfg = (training_cfg or {}).get("tokenizer") or {}
     if tcfg.get("type", "byte") == "byte":
@@ -246,12 +283,22 @@ def ensure_run_tokenizer(training_cfg, run_dir, *, corpus_path=None) -> Tokenize
     dst = rdir / "tokenizer.json"
     if dst.is_file():
         return BPETokenizer.from_file(dst)
+    explicit = configured_tokenizer_path(training_cfg)
+    if explicit and not Path(explicit).is_file():
+        raise FileNotFoundError(f"Configured tokenizer.path does not exist: {explicit}")
     existing = resolve_tokenizer_path(training_cfg, run_dir=None)
     if existing is not None:
         shutil.copy2(existing, dst)
         return BPETokenizer.from_file(dst)
+    vocab_size = int(tcfg.get("vocab_size") or (training_cfg.get("model") or {}).get("vocab_size") or 32000)
+    if text_samples is not None:
+        samples = [t for t in text_samples if isinstance(t, str) and t]
+        if not samples:
+            raise ValueError("Cannot train BPE tokenizer: the Hugging Face sample contained no text.")
+        tok = BPETokenizer.train_texts(samples, vocab_size=vocab_size)
+        tok.save(dst)
+        return tok
     if corpus_path is not None and Path(corpus_path).is_file():
-        vocab_size = int(tcfg.get("vocab_size") or (training_cfg.get("model") or {}).get("vocab_size") or 32000)
         tok = BPETokenizer.train([corpus_path], vocab_size=vocab_size)
         tok.save(dst)
         return tok

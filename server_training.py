@@ -43,23 +43,127 @@ def is_hf_provider(training=None):
     return (t.get("data_provider") or "local") == "huggingface"
 
 
+AUTO_BPE_PENDING_HASH = hashlib.sha256(b"tensornets-auto-bpe-pending-v1").hexdigest()
+
+
+def _explicit_tokenizer_missing(training):
+    """Return the configured tokenizer.path if it is set but does not point to a file."""
+    explicit = tokenizer.configured_tokenizer_path(training)
+    if explicit and not Path(explicit).is_file():
+        return explicit
+    return ""
+
+
+def hf_bpe_auto_train_pending(training=None, *, run_dir=None) -> bool:
+    """True if this is an HF + BPE config whose tokenizer.json will be trained from the HF stream."""
+    t = training or server_state.settings["training"]
+    if (t.get("tokenizer") or {}).get("type", "byte") != "bpe":
+        return False
+    if not is_hf_provider(t):
+        return False
+    rdir = run_dir if run_dir is not None else active_run_dir()
+    if rdir is not None and (Path(rdir) / "tokenizer.json").is_file():
+        return False
+    if tokenizer.configured_tokenizer_path(t):
+        return False
+    return tokenizer.resolve_tokenizer_path(t) is None
+
+
 def tokenizer_sha256_for_run(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
     tok_type = (t.get("tokenizer") or {}).get("type", "byte")
     if tok_type == "bpe":
         rdir = run_dir or active_run_dir()
-        if rdir is not None and (rdir / tokenizer.TOKENIZER_FILENAME).is_file():
-            return tokenizer.BPETokenizer.from_file(rdir / tokenizer.TOKENIZER_FILENAME).sha256()
+        if rdir is not None and (rdir / "tokenizer.json").is_file():
+            return tokenizer.BPETokenizer.from_file(rdir / "tokenizer.json").sha256()
+        missing = _explicit_tokenizer_missing(t)
+        if missing:
+            raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
         found = tokenizer.resolve_tokenizer_path(t)
         if found is not None:
             return tokenizer.BPETokenizer.from_file(found).sha256()
         cp = corpus_path(t)
-        if rdir is not None and cp.is_file():
+        if not is_hf_provider(t) and rdir is not None and cp.is_file():
             return tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=cp).sha256()
+        if is_hf_provider(t):
+            # The tokenizer is trained from a sample of the HF stream when the run starts.
+            return AUTO_BPE_PENDING_HASH
         raise FileNotFoundError(
             "BPE tokenizer requires a tokenizer.json path when using Hugging Face data without a local corpus."
         )
     return tokenizer.ByteTokenizer().sha256()
+
+
+def _record_run_tokenizer(rdir, tok, source):
+    """Record the run-local tokenizer.json in run.json (metadata only; arch_hash unaffected)."""
+    meta_file = Path(rdir) / "run.json"
+    if not meta_file.is_file():
+        return
+    try:
+        data = json.loads(meta_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        sha = tok.sha256()
+        if data.get("tokenizer_file") == "tokenizer.json" and data.get("tokenizer_sha256") == sha:
+            return
+        data["tokenizer_file"] = "tokenizer.json"
+        data["tokenizer_sha256"] = sha
+        if source:
+            data["tokenizer_source"] = source
+        tmp = meta_file.with_name(".run.json.tok.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, meta_file)
+    except Exception as ex:
+        server_state.event("Coordinator", f"Could not record tokenizer in run.json: {ex}", "WARN")
+
+
+def prepare_run_tokenizer(training, run_dir):
+    """Ensure run_dir/tokenizer.json exists for BPE runs, auto-training it from the HF stream if needed.
+
+    Must be called outside server_state.lock (network sampling and BPE training can be slow).
+    Returns the run tokenizer (ByteTokenizer for byte runs).
+    """
+    t = training or server_state.settings["training"]
+    if (t.get("tokenizer") or {}).get("type", "byte") != "bpe":
+        return tokenizer.ByteTokenizer()
+    rdir = Path(run_dir)
+    dst = rdir / "tokenizer.json"
+    if dst.is_file():
+        tok = tokenizer.BPETokenizer.from_file(dst)
+        _record_run_tokenizer(rdir, tok, None)
+        return tok
+    missing = _explicit_tokenizer_missing(t)
+    if missing:
+        raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
+    cp = corpus_path(t)
+    if is_hf_provider(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
+        hf_cfg = t.get("hf_dataset") or {}
+        manifest = data_providers.build_dataset_manifest(
+            t, AUTO_BPE_PENDING_HASH, shard_index=0, shard_count=1
+        )
+        server_state.event(
+            "Coordinator",
+            f"Training BPE tokenizer (vocab_size={t['tokenizer'].get('vocab_size')}) from a Hugging Face stream sample "
+            f"for run {rdir.name}",
+        )
+        samples = data_providers.sample_hf_manifest_text(
+            manifest,
+            hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
+        )
+        if not samples:
+            raise ValueError("Hugging Face stream sample for BPE tokenizer training was empty.")
+        sample_bytes = sum(len(x.encode("utf-8")) for x in samples)
+        tok = tokenizer.ensure_run_tokenizer(t, rdir, text_samples=samples)
+        _record_run_tokenizer(rdir, tok, "huggingface-stream-sample")
+        server_state.event(
+            "Coordinator",
+            f"Trained BPE tokenizer from {len(samples)} Hugging Face documents ({sample_bytes:,} bytes), "
+            f"vocab_size={tok.vocab_size}; saved {rdir.name}/tokenizer.json",
+        )
+        return tok
+    tok = tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=cp if cp.is_file() else None)
+    _record_run_tokenizer(rdir, tok, "configured" if tokenizer.configured_tokenizer_path(t) else "local-corpus")
+    return tok
 
 
 def corpus_sha256(training=None):
@@ -339,8 +443,8 @@ def merge(run_id):
         eval_bs = hp["eval_batch_size"]
         seed = hp["seed"]
 
+        run_tok = prepare_run_tokenizer(training, rdir)
         sh = shards(training, run_dir=rdir)
-        run_tok = tokenizer.ensure_run_tokenizer(training, rdir, corpus_path=corpus_path(training) if corpus_path(training).is_file() else None)
         trunk = core.unpack(
             core.Trunk(training),
             (rdir / "trunk.pt").read_bytes(),
@@ -656,12 +760,7 @@ def enqueue_training_job(d):
         precision_val = server_state.settings["hardware"].get("precision", "auto")
     # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
-        cp = corpus_path(run_training_copy)
-        tokenizer.ensure_run_tokenizer(
-            run_training_copy,
-            rdir_active,
-            corpus_path=cp if cp.is_file() else None,
-        )
+        prepare_run_tokenizer(run_training_copy, rdir_active)
     run_ah = config.arch_hash(run_training_copy)
     job_id = f"j-{next(server_state._job_seq):06d}"
     job_artifacts = {
@@ -1033,6 +1132,8 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
         }
 
     try:
+        if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
+            prepare_run_tokenizer(training, rdir)
         sh = shards(training, run_dir=rdir)
         val = core.join_shards(v for _, v in sh)
     except Exception as ex:
