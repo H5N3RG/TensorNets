@@ -60,8 +60,8 @@
         <span id="connections-count" class="pill">0 connections</span>
       </div>
     </div>
-    <div class="card-grid net-col-grid" data-grid-id="net-outgoing">
-      <div class="card collapsible-card" id="bidx-card" data-collapsible="net-broker">
+    <div class="net-col-grid">
+      <div class="card collapsible-card is-expanded" id="bidx-card" data-collapsible="net-broker">
         <div class="card-header" role="button" tabindex="0" aria-expanded="true">
           <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Broker (Masterserver)</h2></div>
           <div class="card-header-meta"><span id="bidx-state-pill" class="pill">Loading …</span><span id="fed-reg-pill" class="pill">Standalone</span></div>
@@ -135,7 +135,7 @@
         </div>
       </div>
 
-      <div class="card collapsible-card" data-collapsible="net-coordinator">
+      <div class="card collapsible-card is-expanded" data-collapsible="net-coordinator">
         <div class="card-header" role="button" tabindex="0" aria-expanded="true">
           <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Coordinator</h2></div>
           <div class="card-header-meta"><span id="coord-connections-count" class="pill">0 coordinators</span></div>
@@ -151,7 +151,7 @@
         </div>
       </div>
 
-      <div class="card collapsible-card" data-collapsible="net-lan">
+      <div class="card collapsible-card is-expanded" data-collapsible="net-lan">
         <div class="card-header" role="button" tabindex="0" aria-expanded="true">
           <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Discovered LAN peers</h2></div>
           <div class="card-header-meta"><span id="radar-lan-status" class="pill">Checking …</span><button id="radar-refresh-btn" type="button" class="subtle" style="padding:3px 10px;font-size:12px">Scan LAN</button></div>
@@ -173,8 +173,8 @@
         <button type="button" class="subtle net-ctrl-btn" id="open-address-btn" data-net-dialog="address">Address &amp; ports</button>
       </div>
     </div>
-    <div class="card-grid net-col-grid" data-grid-id="net-incoming">
-      <div class="card collapsible-card" id="radar-pending-card" data-collapsible="radar-pending">
+    <div class="net-col-grid">
+      <div class="card collapsible-card is-expanded" id="radar-pending-card" data-collapsible="radar-pending">
         <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Pending requests</h2></div><div class="card-header-meta"><span id="radar-pending-count" class="pill">0 pending</span></div></div>
         <div class="card-body">
           <p class="muted">Incoming connection requests waiting for your decision. Approving automatically exchanges a unique per-peer secret.</p>
@@ -182,7 +182,7 @@
         </div>
       </div>
 
-      <div class="card collapsible-card" data-collapsible="radar-approved">
+      <div class="card collapsible-card is-expanded" data-collapsible="radar-approved">
         <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Approved peers</h2></div><div class="card-header-meta"><span id="radar-approved-count" class="pill">0 approved</span></div></div>
         <div class="card-body">
           <p class="muted">Peers currently authorized to talk to this instance. Revoking or banning invalidates their credentials immediately.</p>

@@ -346,8 +346,8 @@ p {
   justify-content:space-between;
   gap:10px;
   flex-wrap:wrap;
-  padding:2px 2px 4px;
-  border-bottom:1px solid var(--border,#2a2f3a)
+  padding:2px 2px 6px;
+  border-bottom:1px solid var(--line)
 }
 .net-col-head h2 {
   margin:0;
@@ -363,6 +363,10 @@ p {
   display:flex;
   flex-direction:column;
   gap:14px
+}
+.net-col-grid > .card {
+  width:100%;
+  margin:0
 }
 .net-ctrl-btn {
   display:inline-flex;
@@ -380,7 +384,7 @@ p {
 .net-subsection {
   margin-top:16px;
   padding-top:14px;
-  border-top:1px solid var(--border,#2a2f3a)
+  border-top:1px solid var(--line)
 }
 .net-subhead {
   display:flex;
@@ -396,10 +400,10 @@ p {
 }
 .net-details {
   margin-top:12px;
-  border:1px solid var(--border,#2a2f3a);
-  border-radius:8px;
-  padding:8px 12px;
-  background:rgba(255,255,255,0.02)
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:9px 12px;
+  background:var(--surface2)
 }
 .net-details > summary {
   cursor:pointer;
@@ -415,14 +419,14 @@ dialog.net-dialog {
   width:min(94vw,680px);
   max-height:86vh;
   padding:0;
-  border:1px solid var(--border,#2a2f3a);
-  border-radius:12px;
-  background:var(--panel,#161a22);
-  color:var(--text,#e6eaf2);
-  box-shadow:0 20px 60px rgba(0,0,0,0.55)
+  border:1px solid var(--line);
+  border-radius:14px;
+  background:var(--surface);
+  color:var(--ink);
+  box-shadow:0 20px 60px rgba(15,32,24,0.28)
 }
 dialog.net-dialog::backdrop {
-  background:rgba(0,0,0,0.6);
+  background:rgba(15,32,24,0.45);
   backdrop-filter:blur(2px)
 }
 .net-dialog-head {
@@ -430,7 +434,7 @@ dialog.net-dialog::backdrop {
   align-items:center;
   justify-content:space-between;
   padding:14px 18px;
-  border-bottom:1px solid var(--border,#2a2f3a)
+  border-bottom:1px solid var(--line)
 }
 .net-dialog-head h2 {
   margin:0;
