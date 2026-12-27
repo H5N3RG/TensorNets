@@ -299,11 +299,39 @@
     <h2>Data provider</h2>
     <span class="pill" id="dp-active-pill">Local</span>
   </div>
-  <p class="muted">Choose how workers receive training data. Choose local data or a weighted mix of remote datasets. Verified bulk tiles are downloaded from public mirrors; Hugging Face sources stream via the Hub.</p>
+  <p class="muted">Choose local data, build a prepared corpus, or configure a weighted mix of remote datasets. Corpus size and training token budget are separate.</p>
   <div class="dp-switch" role="tablist" aria-label="Data provider">
     <button type="button" class="dp-tab" id="dp-tab-local" data-dp="local" role="tab" aria-selected="true">Local Corpus / Shards</button>
     <button type="button" class="dp-tab" id="dp-tab-hf" data-dp="huggingface" role="tab" aria-selected="false">Remote datasets</button>
   </div>
+</div>
+
+<div class="card" id="corpus-builder-card" style="margin-bottom:16px">
+  <h2>Corpus Builder</h2>
+  <p class="muted">Discover public catalog files, download once, clean and deduplicate text, and publish verified tiles to your training swarm. A build does not start training.</p>
+  <div class="grid">
+    <label class="field">Clean corpus target (GB)<input id="cb-target" type="number" min="0.001" max="64" step="any" value="4"></label>
+    <label class="field">Language (empty = any)<input id="cb-language" value="de" placeholder="de"></label>
+    <label class="field">Wikimedia project<input id="cb-wiki" value="dewiki" placeholder="dewiki"></label>
+    <label class="field">Snapshot<input id="cb-date" value="latest" placeholder="latest or YYYY-MM-DD"></label>
+    <label class="field">Training token budget (millions)<input id="cb-budget" type="number" min="0.001024" step="any" value="80"></label>
+  </div>
+  <details style="margin-top:12px"><summary>Custom source catalogue / mix (optional)</summary>
+    <p class="small muted">Leave empty to use the Wikimedia project above. JSON or CSV discovery maps any public HTTPS index to URL, size, hash, language, licence and format; declare additional download hosts explicitly. Multiple sources can have weights. Use environment-variable names for authentication.</p>
+    <textarea id="cb-sources" rows="9" style="width:100%;font-family:monospace" placeholder='[{"kind":"json","index_url":"https://example.org/catalog.json","items_path":"/items","next_path":"/next","fields":{"url":"/url","size_bytes":"/size","sha256":"/sha256","license":"/license","language":"/language"},"defaults":{"format":"jsonl.gz"},"weight":1}]'></textarea>
+    <div class="controls"><button type="button" id="cb-template">Insert JSON example</button><button type="button" id="cb-default">Use Wikimedia default</button></div>
+  </details>
+  <div class="controls" style="margin-top:12px">
+    <button class="primary" type="button" id="cb-start">Build corpus</button>
+    <select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
+    <button type="button" id="cb-refresh">Refresh</button>
+    <button type="button" id="cb-resume" disabled>Resume</button>
+    <button type="button" id="cb-cancel" disabled>Cancel</button>
+  </div>
+  <progress id="cb-progress" style="width:100%;margin-top:10px" max="1" value="0"></progress>
+  <p id="cb-status" class="small status-text" role="status">No build selected.</p>
+  <p id="cb-details" class="small muted"></p>
+  <div class="controls"><button class="primary" id="cb-activate" type="button" disabled>Activate prepared corpus</button><label class="small"><input id="cb-partial" type="checkbox"> Allow underfilled corpus</label></div>
 </div>
 
 <div id="data-panel-local">

@@ -527,6 +527,7 @@ def sample_hf_manifest_text(
     http_get=None,
     load_dataset_fn=None,
     bulk_fetch=None,
+    bulk_cache_dir=None,
 ):
     """Deterministically sample plain text from a Hugging Face dataset manifest.
 
@@ -557,6 +558,7 @@ def sample_hf_manifest_text(
         http_get=http_get,
         load_dataset_fn=load_dataset_fn,
         bulk_fetch=bulk_fetch,
+        bulk_cache_dir=bulk_cache_dir,
     )
     max_bytes = max(1, int(max_bytes))
     max_rows = max(1, int(max_rows))
@@ -624,6 +626,7 @@ class HFManifestStreamer:
         bulk_cache_dir=None,
         bulk_opener=None,
         bulk_fetch=None,
+        prepared_fetch=None,
         provenance_dir=None,
     ):
         if not isinstance(manifest, dict) or manifest.get("provider") not in ("huggingface", "registry"):
@@ -646,6 +649,7 @@ class HFManifestStreamer:
         self.bulk_cache_dir = Path(bulk_cache_dir) if bulk_cache_dir is not None else Path(__file__).resolve().parent / ".tensornets" / "dataset_cache"
         self.bulk_opener = bulk_opener
         self.bulk_fetch = bulk_fetch
+        self.prepared_fetch = prepared_fetch
         self.provenance_dir = Path(provenance_dir) if provenance_dir is not None else None
         self.last_sample = {}
         self._last_meta = {}
@@ -745,7 +749,7 @@ class HFManifestStreamer:
         for tile_idx, tile in enumerate(source["tiles"]):
             if tile_idx % self.shard_count != self.shard_index:
                 continue
-            fetch = lambda t, c: registry.fetch_tile(t, c, opener=self.bulk_opener)
+            fetch = lambda t, c: registry.fetch_tile(t, c, opener=self.bulk_opener, prepared_fetch=self.prepared_fetch)
             file = self.bulk_fetch(tile, self.bulk_cache_dir, fetch) if self.bulk_fetch else fetch(tile, self.bulk_cache_dir)
             for record_idx, (row, text) in enumerate(registry.iter_tile_records(file, tile, source["text_field"])):
                 metadata = {**tile, **self._metadata(row)}
@@ -753,8 +757,12 @@ class HFManifestStreamer:
                     continue
                 if text.strip():
                     self._last_meta = {"tile_sha256": tile["sha256"], "tile_url": tile["url"],
-                                       "document_id": tile["document_id"], "license": metadata["license"],
+                                       "document_id": str(row.get("document_id") or tile["document_id"])[:300], "license": metadata["license"],
                                        "language": metadata["language"]}
+                    if tile["url"].startswith("tns://prepared/"):
+                        self._last_meta.update(source_url=str(row.get("source_url",""))[:2000],
+                                               source_sha256=str(row.get("source_sha256",""))[:64],
+                                               revision=str(row.get("revision",""))[:100],title=str(row.get("title",""))[:300])
                     yield (tile_idx << 32) + record_idx, text
 
     def _iter_source(self, source):

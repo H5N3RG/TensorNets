@@ -311,3 +311,81 @@ tns logs --category transfer --search wire_receive --json
 Per-run JSONL is bounded by the existing log retention limit. The worker's
 diagnostic buffer is bounded too; events may be lost after a sudden process
 exit, so consult local stdout for the last emitted phase if necessary.
+
+### Corpus Builder: arbitrary catalogue indices and Wikimedia
+
+Open **Data → Corpus Builder**. An acquisition job is separate from training:
+choose a *clean UTF-8 byte target*, language, a source mix and a separate
+training-token budget, then build, inspect actual acquisition and activate a
+completed corpus. A source exhausted below the target is labelled underfilled
+and requires explicit partial activation. Activation starts no training and
+clears the active-run pointer to avoid accidentally training experts against an
+old corpus. Prepared tiles must be present for preflight to pass.
+
+The default Wikimedia adapter discovers the newest **complete** monthly
+[MediaWiki Content File Export](https://wikitech.wikimedia.org/wiki/MediaWiki_Content_File_Exports)
+from `mediawiki_content_current`, resolves its official SHA256SUMS, downloads
+verified XML/BZ2 artifacts with range-resume support, parses latest main-namespace
+pages, skips redirects and strips wikitext markup. It retains page/revision
+information and source attribution. Wikimedia text is not public domain;
+respect the project and document licence (normally CC BY-SA 4.0).
+Raw inputs may be several GB larger than the clean text target; inspect disk
+space and use a smaller source first if needed.
+
+A **generic catalogue descriptor** accepts JSON arrays (JSON Pointer),
+CSV columns or a direct file, with HTTPS origin and explicitly permitted
+download hosts. JSON pagination follows `next_path` links or, with
+`cursor_param`, embeds the returned cursor in the catalogue's query.
+For catalogues that directly embed records rather than file URLs, map a `text` field instead of `url`; the observed index-page SHA-256 is kept as provenance.
+Recognized raw formats are TXT, JSONL, gzip/bzip2 variants, Parquet, Gutenberg
+text and Wiki XML/BZ2. A source can specify an environment variable
+(`auth_env`) for a bearer credential; downloads require explicit
+`download_auth: true` and only receive the credential on the catalogue host.
+No credentials are included in run manifests. Unknown/restricted licences are
+skipped; a declared open licence must accurately describe the actual content.
+
+```json
+[
+  {
+    "kind": "json",
+    "index_url": "https://example.org/catalog.json",
+    "items_path": "/items",
+    "next_path": "/next",
+    "fields": {
+      "url": "/download/url",
+      "sha256": "/download/sha256",
+      "size_bytes": "/download/bytes",
+      "language": "language",
+      "license": "license"
+    },
+    "defaults": {"format": "jsonl.gz", "text_field": "text"},
+    "download_hosts": ["cdn.example.org"],
+    "weight": 1
+  },
+  {"kind": "wikimedia", "wiki": "dewiki", "date": "latest", "language": "de", "weight": 2}
+]
+```
+
+Source weights are approximate byte quotas, not training token weights.
+The importer downloads and checks publisher hashes when available; sources
+without hashes are explicitly recorded as observed TLS-acquired snapshots.
+It deduplicates normalized document text across the build using an on-disk
+SQLite index, retains per-record provenance, and emits deterministic compressed
+JSONL tiles (SHA-256, length, licence, language). The coordinator seeds prepared
+tiles on demand when private swarm is enabled; workers use the same verified
+CAS and fall back to authenticated run-scoped HTTP. The model pipeline still
+uses the existing dataset manifest/tokenizer/training contracts. Raw partial
+downloads are retained for resume; a resumed build reconstructs clean tiles
+from the verified raw cache. No public swarm or extra hosting service is needed.
+
+Both the normal CLI and the approval-aware **agent harness** expose:
+```bash
+tns corpus build --target-gb 4 --language de --wiki dewiki
+tns corpus status
+tns corpus status --id corpus-0123456789abcdef
+tns corpus activate corpus-0123456789abcdef --budget 80000000
+tns corpus cancel corpus-0123456789abcdef
+tns corpus resume corpus-0123456789abcdef
+```
+For custom indices, pass the descriptor array with `--sources-json` or paste it
+into the panel. Keep all participating nodes on the same updated version.

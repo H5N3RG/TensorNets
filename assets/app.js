@@ -331,7 +331,7 @@ function page(p) {
     loadBrokerIndex().catch(()=>{});
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
-if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
+if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});loadCorpusBuilds().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
 }
@@ -2660,6 +2660,70 @@ setTimeout(()=>{
   }
 },600);
 
+
+// ---- Corpus Builder ----
+let cbBusy=false,cbSelected=null;
+const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
+function cbSpec(){
+  const target=Number($('cb-target').value);
+  if(!Number.isFinite(target)||target<0.000001024||target>64)throw Error('Clean corpus target must be up to 64 GB.');
+  const language=$('cb-language').value.trim(),custom=$('cb-sources').value.trim();
+  const sources=custom?JSON.parse(custom):[{kind:'wikimedia',wiki:$('cb-wiki').value.trim(),date:$('cb-date').value.trim()||'latest',language:language}];
+  if(!Array.isArray(sources)||!sources.length)throw Error('Provide a JSON array of sources.');
+  return {target_bytes:Math.round(target*1e9),language,sources}
+}
+function renderCorpusBuilds(rows){
+  const job=$('cb-jobs'),previous=job.value;
+  const ids=rows.map(r=>r.id);
+  const old=Array.from(job.options).map(o=>o.value);
+  const next=ids.length?ids:[''];
+  if(JSON.stringify(old)!==JSON.stringify(next)){
+    job.replaceChildren(...(rows.length?rows.map(r=>new Option(r.id+' · '+r.status,r.id)):[new Option('No builds','')]));
+    if(ids.includes(previous))job.value=previous;
+  }else if(rows.length){
+    rows.forEach((r,i)=>{const label=r.id+' · '+r.status;if(job.options[i].textContent!==label)job.options[i].textContent=label});
+  }
+  cbSelected=rows.find(r=>r.id===job.value)||null;
+  const s=cbSelected,running=rows.some(r=>r.status==='running');
+  $('cb-start').disabled=running;
+  $('cb-cancel').disabled=!s||s.status!=='running';
+  $('cb-resume').disabled=!s||running||!['interrupted','cancelled','failed','underfilled'].includes(s.status);
+  $('cb-activate').disabled=!s||!['complete','underfilled'].includes(s.status)||(s.status==='underfilled'&&!$('cb-partial').checked);
+  if(!s){$('cb-status').textContent='No build selected.';$('cb-details').textContent='';$('cb-progress').value=0;return;}
+  $('cb-progress').value=Math.min(1,(s.clean_bytes||0)/(s.target_bytes||1));
+  $('cb-status').textContent=s.status+' · '+s.phase+' · '+cbGB(s.clean_bytes)+' / '+cbGB(s.target_bytes)+' clean text · '+(s.documents||0).toLocaleString()+' records · '+(s.tiles||0)+' tiles'+(s.message?' · '+s.message:'');
+  $('cb-details').textContent=[s.source,s.url,s.downloaded_bytes!=null?'Current raw download: '+cbGB(s.downloaded_bytes)+(s.download_total?' / '+cbGB(s.download_total):''):'',s.download_rate?'Rate: '+(s.download_rate/1e6).toFixed(2)+' MB/s':'',s.duplicates!=null?'Exact duplicate records removed: '+s.duplicates:''].filter(Boolean).join(' · ');
+}
+async function loadCorpusBuilds(){
+  if(cbBusy||!$('cb-jobs'))return;
+  cbBusy=true;
+  try{const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[])}
+  catch(e){$('cb-details').textContent=e.message}
+  finally{cbBusy=false}
+}
+async function corpusAction(action,extra={}){
+  $('cb-details').textContent='Submitting '+action+'…';
+  try{
+    const response=await api('/api/data/builder',{action,...extra});
+    await loadCorpusBuilds();
+    if(response.id&&action==='start'){$('cb-jobs').value=response.id;await loadCorpusBuilds();}
+    if(action==='activate'){await loadHfDataPanel();$('cb-details').textContent='Prepared corpus activated. Start a new training run when ready.';}
+  }catch(e){$('cb-details').textContent=e.message}
+}
+$('cb-start').onclick=()=>{try{corpusAction('start',{spec:cbSpec()})}catch(e){$('cb-details').textContent=e.message}};
+$('cb-refresh').onclick=loadCorpusBuilds;
+$('cb-jobs').onchange=loadCorpusBuilds;
+$('cb-partial').onchange=loadCorpusBuilds;
+$('cb-resume').onclick=()=>corpusAction('resume',{id:$('cb-jobs').value});
+$('cb-cancel').onclick=()=>corpusAction('cancel',{id:$('cb-jobs').value});
+$('cb-activate').onclick=()=>{
+  const budget=Math.round(Number($('cb-budget').value)*1e6);
+  if(!Number.isSafeInteger(budget)||budget<1024){$('cb-details').textContent='Invalid token budget';return;}
+  corpusAction('activate',{id:$('cb-jobs').value,token_budget:budget,allow_partial:$('cb-partial').checked})
+};
+$('cb-default').onclick=()=>{$('cb-sources').value=''};
+$('cb-template').onclick=()=>{$('cb-sources').value=JSON.stringify([{kind:'json',index_url:'https://example.org/catalog.json',items_path:'/items',next_path:'/next',fields:{url:'url',size_bytes:'size',sha256:'sha256',license:'license',language:'language',id:'id'},defaults:{format:'jsonl.gz',text_field:'text'},download_hosts:[],weight:1}],null,2)};
+setInterval(()=>{if(!document.hidden&&!$('page-data')?.hidden)loadCorpusBuilds()},3000);
 
 // ---- Modular Hugging Face Data Provider UI ----
 const HF_MIX_COLORS=['#147952','#2b6cb0','#b7791f','#805ad5','#c53030','#2c7a7b','#d69e2e','#3182ce'];

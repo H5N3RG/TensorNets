@@ -107,6 +107,18 @@ def exchange(run_id, body, remote_ip, peer_id=""):
             tile = _tile(run_id, digest)
             size = tile["size_bytes"]
             item = _records.get((run_id, digest))
+            if item is None and str(tile.get("url","")).startswith("tns://prepared/") and action=="lookup":
+                # Builder-produced tiles already exist in the coordinator CAS.
+                # Seed lazily; workers can also obtain the same verified tile via HTTP.
+                path = Path(server_state.ROOT)/".tensornets"/"dataset_cache"/digest
+                if path.is_file():
+                    if _seed is None:
+                        bind=server_state.active_address["bind_host"]
+                        if bind=="0.0.0.0":bind=config.lan_ip()
+                        _seed=swarm.Session(bind,server_training.run_dir_for(run_id))
+                    encoded=_seed.seed(path,run_id,digest,size,immutable=True)
+                    item=_record(run_id,digest,size,encoded)
+                    _seeded.add(digest)
             if action == "announce":
                 item = _record(run_id, digest, size, body["torrent"])
         else:

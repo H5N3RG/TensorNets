@@ -1074,6 +1074,26 @@ def cmd_logs(args):
         return 0
 
 
+def cmd_corpus(args):
+    from urllib.parse import quote
+    cfg=config.load()
+    url=f"http://127.0.0.1:{cfg['network']['port']}"
+    act=args.action
+    if act=="status":
+        out=_cli_coord_request(url,config.token(),"GET","/api/data/builder"+("?id="+quote(args.id,safe="") if args.id else ""))
+    else:
+        payload={"action":"start" if act=="build" else act}
+        if act=="build":
+            sources=json.loads(args.sources_json) if args.sources_json else [{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}]
+            payload["spec"]={"target_bytes":round(args.target_gb*1e9),"language":args.language,"sources":sources}
+        else:
+            payload["id"]=args.id
+            if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial)
+        out=_cli_coord_request(url,config.token(),"POST","/api/data/builder",payload)
+    print(json.dumps(out,indent=2,ensure_ascii=False))
+    return 0
+
+
 def cmd_train(args):
     cfg = config.load()
     tok = config.token()
@@ -1773,6 +1793,25 @@ def build_parser():
     lgs.add_argument("--service", action="store_true", help="Show managed background service stdout/stderr log")
     lgs.add_argument("--json", action="store_true", help="Print logs as JSON")
     lgs.set_defaults(func=cmd_logs)
+
+    corpus_p=sub.add_parser("corpus",help="Discover, build and activate prepared corpora")
+    corpus_sub=corpus_p.add_subparsers(dest="action",required=True)
+    cb=corpus_sub.add_parser("build")
+    cb.add_argument("--target-gb",type=float,default=4)
+    cb.add_argument("--language",default="de")
+    cb.add_argument("--wiki",default="dewiki")
+    cb.add_argument("--date",default="latest")
+    cb.add_argument("--sources-json",default="")
+    cb.set_defaults(func=cmd_corpus)
+    cs=corpus_sub.add_parser("status")
+    cs.add_argument("--id",default="")
+    cs.set_defaults(func=cmd_corpus)
+    for act in ("activate","resume","cancel"):
+        ca=corpus_sub.add_parser(act);ca.add_argument("id")
+        if act=="activate":
+            ca.add_argument("--budget",type=int,default=None)
+            ca.add_argument("--allow-partial",action="store_true")
+        ca.set_defaults(func=cmd_corpus)
 
     trn = sub.add_parser("train", help="Inspect preflight, status, or start training jobs")
     tsub = trn.add_subparsers(dest="action", required=True)

@@ -318,6 +318,19 @@ def run(job):
             f"mode={dataset_manifest.get('mode', 'distributed')})",
             flush=True,
         )
+        def fetch_prepared(tile,out):
+            digest=tile["sha256"]
+            path=f"/api/runs/{run_id}/prepared/{digest}"
+            # Each prepared tile is bounded; stream from coordinator without
+            # downloading the whole corpus or exposing the origin credentials.
+            req=urllib.request.Request(a.server+path,headers=_auth_headers())
+            started=time.monotonic();done=0
+            with opener.open(req,timeout=600) as response:
+                for chunk in iter(lambda:response.read(1024*1024),b""):
+                    done+=len(chunk)
+                    if done>tile["size_bytes"]:raise ValueError("Prepared tile exceeded manifest size")
+                    out.write(chunk)
+            eventlog.emit("transfer","prepared_http","Prepared tile downloaded over HTTP",sha256=digest[:12],**eventlog.transfer_fields(done,tile["size_bytes"],started))
         def materialize(index):
             manifest = {**dataset_manifest, "shard_index": index}
             streamer = data_providers.HFManifestStreamer(
@@ -325,6 +338,8 @@ def run(job):
                 provenance_dir=(config.ROOT / "run" / run_id / "dataset_provenance") if run_id else None,
                 hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
                 bulk_fetch=cache.bulk if cache else None,
+                bulk_cache_dir=Path(config.ROOT)/".tensornets"/"dataset_cache",
+                prepared_fetch=fetch_prepared,
             )
             started = time.monotonic()
             eventlog.emit("dataset", "shard_start", "Materializing dataset shard", shard=index, shards=manifest["shard_count"], manifest=manifest["manifest_id"], backend=streamer.backend)

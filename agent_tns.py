@@ -221,6 +221,18 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "usage": "tns hf manifest [--shard-index <i>] [--shard-count <n>]",
         "summary": "Preview the current Hugging Face dataset manifest and token budget.",
     },
+    {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
+     "summary":"Inspect actual clean corpus size and background acquisition progress."},
+    {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
+     "usage":"tns corpus build [--target-gb <GB>] [--language <code>] [--wiki <wiki>] [--date <latest|YYYY-MM-DD>] [--sources-json <JSON>]",
+     "summary":"Start a resumable external corpus import; does not activate data or start training."},
+    {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
+     "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
+     "summary":"Activate a verified prepared corpus; token budget is separate from clean byte target."},
+    {"id":"corpus resume","mode":"write","external":True,"topic":"corpus","aliases":(),"usage":"tns corpus resume <build_id>",
+     "summary":"Resume a stopped corpus acquisition using retained raw downloads."},
+    {"id":"corpus cancel","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus cancel <build_id>",
+     "summary":"Cancel corpus acquisition without deleting downloaded data."},
     # --- WRITE commands (approval-gated in Ask mode, executed directly in Auto mode) ---
     {
         "id": "start",
@@ -557,6 +569,19 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "hf search":
         p.add_argument("query", nargs="+")
         p.add_argument("--limit", type=int, default=12)
+    elif cmd_id == "corpus status":
+        p.add_argument("--id",default="")
+    elif cmd_id == "corpus build":
+        p.add_argument("--target-gb",type=float,default=4.0)
+        p.add_argument("--language",default="de")
+        p.add_argument("--wiki",default="dewiki")
+        p.add_argument("--date",default="latest")
+        p.add_argument("--sources-json",default="")
+    elif cmd_id in ("corpus activate","corpus resume","corpus cancel"):
+        p.add_argument("id")
+        if cmd_id=="corpus activate":
+            p.add_argument("--budget",type=int,default=None)
+            p.add_argument("--allow-partial",action="store_true",default=False)
     elif cmd_id == "hf manifest":
         p.add_argument("--shard-index", dest="shard_index", type=int, default=0)
         p.add_argument("--shard-count", dest="shard_count", type=int, default=None)

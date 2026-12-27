@@ -31,6 +31,7 @@ def is_worker_peer_authorized(path, req=None):
     is_worker_path = (
         path in ("/api/poll", "/api/heartbeat", "/api/progress", "/api/job-done", "/api/corpus", "/api/trunk", "/api/upload")
         or bool(re.match(r"^/api/runs/[^/]+/(corpus|trunk|tokenizer|upload|swarm)$", path))
+        or bool(re.fullmatch(r"/api/runs/[^/]+/prepared/[0-9a-f]{64}", path))
     )
     return is_worker_path and server_state.radar_manager.verify_peer_request(
         req.headers.get("X-Peer-Id", ""),

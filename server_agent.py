@@ -472,6 +472,18 @@ def _corpus_status(training):
     if server_training.is_hf_provider(training):
         hf = training.get("hf_dataset") or data_providers.default_hf_dataset()
         sources = hf.get("sources") or []
+        prepared = [s for s in sources if s.get("repo_id","").startswith("tns/prepared-corpus-")]
+        if prepared:
+            reports=[]
+            import server_corpus
+            for src in prepared:
+                try:
+                    r=server_corpus.result(src["repo_id"].split("tns/prepared-",1)[1])
+                    reports.append({"clean_bytes":r["clean_bytes"],"target_bytes":r["target_bytes"],"tiles":r["tiles"],"complete":r["complete"]})
+                except (ValueError,OSError,KeyError):pass
+            return {"ready":server_training.corpus_ready(training),"path":"prepared corpus","kind":"prepared",
+                    "provider":"registry","bytes":sum(r["clean_bytes"] for r in reports),"sources":len(sources),
+                    "token_budget":hf.get("token_budget",0),"mode":hf.get("mode","distributed"),"prepared":reports}
         return {
             "ready": bool(sources),
             "path": "huggingface",
@@ -594,14 +606,14 @@ def _agent_tool_training_preflight(args):
             blockers.append("Hugging Face data provider has no dataset sources configured")
         else:
             blockers.append(f"Corpus is missing or too small: {corpus['path']}")
-    elif corpus.get("kind") == "huggingface":
+    elif corpus.get("kind") in ("huggingface","prepared"):
         try:
             tok_hash = server_training.tokenizer_sha256_for_run(training)
             data_providers.build_dataset_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
             tokenizer_auto_train = server_training.hf_bpe_auto_train_pending(training)
             if tokenizer_auto_train:
                 warnings.append(
-                    "BPE tokenizer will be trained automatically from a sample of the Hugging Face stream when the run starts."
+                    "BPE tokenizer will be trained automatically from a sample of the configured dataset when the run starts."
                 )
         except Exception as ex:
             blockers.append(f"Hugging Face dataset manifest invalid: {ex}")
@@ -1397,6 +1409,22 @@ def _tns_files_delete(args):
     return {"ok": True, "deleted": f"upload:{uid}"}
 
 
+def _tns_corpus_build(args):
+    a=args or {}
+    target=float(a.get("target_gb",4))
+    if not 0.000001024<=target<=64:
+        raise ValueError("Invalid target GB")
+    lang=a.get("language","de")
+    sources=json.loads(a["sources_json"]) if a.get("sources_json") else [{"kind":"wikimedia","wiki":a.get("wiki","dewiki"),"date":a.get("date","latest"),"language":lang}]
+    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"target_bytes":round(target*1e9),"language":lang,"sources":sources}})
+
+
+def _tns_corpus_status(args):
+    from urllib.parse import quote
+    job=(args or {}).get("id","")
+    return _internal_api("GET","/api/data/builder"+("?id="+quote(job,safe="") if job else ""))
+
+
 _TNS_HANDLERS = {
     "status": _agent_tool_get_status,
     "preflight": _agent_tool_training_preflight,
@@ -1433,6 +1461,11 @@ _TNS_HANDLERS = {
     "hf use": _agent_tool_hf_use,
     "files list": _tns_files_list,
     "corpus use": _tns_corpus_use,
+    "corpus status": _tns_corpus_status,
+    "corpus build": _tns_corpus_build,
+    "corpus activate": lambda a:_internal_api("POST","/api/data/builder",{"action":"activate","id":a["id"],"token_budget":a.get("budget"),"allow_partial":a.get("allow_partial",False)}),
+    "corpus resume": lambda a:_internal_api("POST","/api/data/builder",{"action":"resume","id":a["id"]}),
+    "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
 }
 

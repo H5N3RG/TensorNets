@@ -74,6 +74,39 @@ class H:
             except Exception:
                 return s.send({"error": "Private swarm unavailable; use existing HTTP/source transport"}, code=503)
 
+        prepared_match = re.fullmatch(r"/api/runs/([^/]+)/prepared/([0-9a-f]{64})",u.path)
+        if prepared_match:
+            if request.method!="GET":return s.send({"error":"Method not allowed"},code=405)
+            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
+            rid,digest=prepared_match.groups()
+            if not server_auth.is_admin_token():
+                peer=request.headers.get("X-Peer-Id","")
+                with server_state.lock:
+                    authorized=any(j.get("run_id")==rid and server_state.settings["workers"].get(n,{}).get("peer_id")==peer for n,j in server_state.active.items())
+                if not authorized:return s.send({"error":"No authorized active job"},code=403)
+            try:
+                import server_corpus
+                return send_file(server_corpus.tile_for_run(rid,digest),mimetype="application/octet-stream",conditional=False)
+            except ValueError as ex:
+                return s.send({"error":str(ex)},code=404)
+
+        if u.path=="/api/data/builder":
+            if not server_auth.is_admin_token():return s.send({"error":"Invalid token"},code=403)
+            import server_corpus
+            try:
+                if request.method=="GET":
+                    return s.send(server_corpus.status(q.get("id")))
+                if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
+                d=request.get_json(force=True)
+                action=d.get("action","start")
+                if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
+                if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
+                if action=="resume":return s.send(server_corpus.resume(d["id"]))
+                if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False)))
+                return s.send({"error":"Unknown corpus builder action"},code=400)
+            except (ValueError,KeyError,TypeError) as ex:
+                return s.send({"error":str(ex)},code=400)
+
         # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|checkpoint|upload)
         run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|tokenizer|checkpoint|upload)$", u.path)
         if run_match:

@@ -148,21 +148,23 @@ def prepare_run_tokenizer(training, run_dir):
         manifest = data_providers.build_dataset_manifest(
             t, AUTO_BPE_PENDING_HASH, shard_index=0, shard_count=1
         )
+        is_prepared=any(str(tile.get("url","")).startswith("tns://prepared/") for src in manifest["sources"] for tile in src.get("tiles",[]))
         server_state.event(
             "Coordinator",
-            f"Training BPE tokenizer (vocab_size={t['tokenizer'].get('vocab_size')}) from a Hugging Face stream sample "
+            f"Training BPE tokenizer (vocab_size={t['tokenizer'].get('vocab_size')}) from a configured dataset sample "
             f"for run {rdir.name}",
         )
         samples = data_providers.sample_hf_manifest_text(
             manifest,
             hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
             **({"bulk_fetch": _swarm_bulk_fetch(rdir)} if server_state.settings["network"].get("private_swarm", False) else {}),
+            **({"bulk_cache_dir":Path(server_state.ROOT)/".tensornets"/"dataset_cache"} if any(src.get("provider")=="bulk" for src in manifest["sources"]) else {}),
         )
         if not samples:
-            raise ValueError("Hugging Face stream sample for BPE tokenizer training was empty.")
+            raise ValueError("Configured dataset sample for BPE tokenizer training was empty.")
         sample_bytes = sum(len(x.encode("utf-8")) for x in samples)
         tok = tokenizer.ensure_run_tokenizer(t, rdir, text_samples=samples)
-        _record_run_tokenizer(rdir, tok, "huggingface-stream-sample")
+        _record_run_tokenizer(rdir, tok, "prepared-corpus-sample" if is_prepared else "huggingface-stream-sample")
         server_state.event(
             "Coordinator",
             f"Trained BPE tokenizer from {len(samples)} Hugging Face documents ({sample_bytes:,} bytes), "
@@ -199,7 +201,17 @@ def corpus_ready(training=None):
     t = training or server_state.settings["training"]
     if is_hf_provider(t):
         hf = t.get("hf_dataset") or {}
-        return bool(hf.get("sources"))
+        sources=hf.get("sources") or []
+        # A prepared corpus is not merely a remote index: all manifest tiles
+        # must actually exist on the coordinator before the run can start.
+        for src in sources:
+            for tile in src.get("tiles",[]):
+                if str(tile.get("url","")).startswith("tns://prepared/"):
+                    path=Path(server_state.ROOT)/".tensornets"/"dataset_cache"/tile["sha256"]
+                    try:
+                        if not path.is_file() or path.stat().st_size!=tile["size_bytes"]:return False
+                    except OSError:return False
+        return bool(sources)
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         return True
@@ -398,6 +410,7 @@ def shards(training=None, *, run_dir=None):
                 provenance_dir=(rdir / "dataset_provenance") if rdir is not None else None,
                 hf_token_env=(t.get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN"),
                 bulk_fetch=_swarm_bulk_fetch(rdir),
+                bulk_cache_dir=Path(server_state.ROOT)/".tensornets"/"dataset_cache",
             )
             out.append(streamer.materialize_tokens(ctx_len=t["model"]["ctx_len"]))
         return out
@@ -696,7 +709,7 @@ def enqueue_training_job(d):
         raise ValueError("Unknown job type")
     if not corpus_ready():
         if is_hf_provider():
-            return {"error": "Configure at least one Hugging Face dataset source first"}, 409
+            return {"error": "Configure a dataset source or restore missing prepared corpus tiles first"}, 409
         return {"error": "Upload a corpus in the panel first"}, 409
     if is_hf_provider():
         tok_hash_check = tokenizer_sha256_for_run(server_state.settings["training"])

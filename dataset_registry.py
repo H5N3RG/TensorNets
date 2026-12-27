@@ -69,8 +69,14 @@ def validate_tile(raw):
     fmt = raw.get("format", "text")
     if fmt not in FORMATS:
         raise ValueError(f"Unsupported bulk tile format: {fmt!r}")
+    url = raw.get("url")
+    if isinstance(url,str) and url.startswith("tns://"):
+        if url != "tns://prepared/"+digest or fmt != "jsonl.gz":
+            raise ValueError("Invalid prepared tile reference")
+    else:
+        url = validate_url(url, check_host=False)
     return {
-        "url": validate_url(raw.get("url"), check_host=False),
+        "url": url,
         "sha256": digest,
         "size_bytes": size,
         "format": fmt,
@@ -183,11 +189,14 @@ def _verify_file(path, tile):
     return sha.hexdigest() == tile["sha256"]
 
 
-def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep):
+def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep, prepared_fetch=None):
     """Bounded, atomic, hash-verified CAS. Never forward provider credentials."""
     import eventlog
     tile = validate_tile(tile)
-    url = validate_url(tile["url"])
+    url = tile["url"]
+    prepared = url.startswith("tns://prepared/")
+    if not prepared:
+        validate_url(url)
     digest_id = tile["sha256"][:12]
     host = urllib.parse.urlsplit(url).hostname
     started = time.monotonic()
@@ -197,6 +206,21 @@ def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep):
     if _verify_file(target, tile):
         eventlog.emit("dataset", "raw_cache_hit", "Verified raw dataset cache hit", tile=digest_id, bytes_total=tile["size_bytes"])
         return target
+    if prepared:
+        if prepared_fetch is None:
+            raise ValueError("Prepared corpus tile missing from local cache")
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=cache_dir,delete=False) as fh:
+                tmp = Path(fh.name)
+                prepared_fetch(tile,fh)
+            if not _verify_file(tmp,tile):
+                raise ValueError("Prepared tile checksum/size mismatch")
+            os.replace(tmp,target)
+            eventlog.emit("dataset","prepared_tile_verified","Prepared tile received and verified",tile=digest_id,bytes_total=tile["size_bytes"])
+            return target
+        finally:
+            if tmp is not None:tmp.unlink(missing_ok=True)
     eventlog.emit("dataset", "origin_fetch_start", "Fetching pinned dataset tile from origin", tile=digest_id, host=host, bytes_total=tile["size_bytes"])
     opener = opener or urllib.request.build_opener(_BulkRedirect())
     for attempt in range(4):
