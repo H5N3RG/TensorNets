@@ -225,7 +225,7 @@ def run(job):
     shard = job.get("shard")
     shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else n_experts
     dataset_manifest = job.get("dataset_manifest")
-    if isinstance(dataset_manifest, dict) and dataset_manifest.get("provider") == "huggingface":
+    if isinstance(dataset_manifest, dict) and dataset_manifest.get("provider") in ("huggingface", "registry"):
         if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
             if tokenizer_path:
                 tok = tokenizer.BPETokenizer.from_json(call(tokenizer_path))
@@ -238,20 +238,26 @@ def run(job):
         if run_id and dataset_manifest.get("mode") in ("local", "distributed"):
             cache_dir = config.ROOT / "run" / run_id / "hf_cache"
         print(
-            f"Streaming Hugging Face manifest {dataset_manifest.get('manifest_id', '?')} "
+            f"Streaming dataset manifest {dataset_manifest.get('manifest_id', '?')} "
             f"(shard {dataset_manifest.get('shard_index', 0)}/{dataset_manifest.get('shard_count', 1)}, "
             f"mode={dataset_manifest.get('mode', 'distributed')})",
             flush=True,
         )
-        streamer = data_providers.HFManifestStreamer(
-            dataset_manifest,
-            tok,
-            cache_dir=cache_dir,
-            hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
-        )
-        hf_train, hf_val = streamer.materialize_tokens(ctx_len=ctx_len)
-        sh = [(hf_train, hf_val) for _ in range(shard_count)]
-        all_train = hf_train
+        def materialize(index):
+            manifest = {**dataset_manifest, "shard_index": index}
+            streamer = data_providers.HFManifestStreamer(
+                manifest, tok, cache_dir=cache_dir,
+                provenance_dir=(config.ROOT / "run" / run_id / "dataset_provenance") if run_id else None,
+                hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
+            )
+            return streamer.materialize_tokens(ctx_len=ctx_len)
+        if t in ("trunk", "baseline"):
+            sh = [materialize(i) for i in range(int(dataset_manifest["shard_count"]))]
+            all_train = core.join_shards(x for x, _ in sh)
+        else:
+            hf_train, hf_val = materialize(int(dataset_manifest["shard_index"]))
+            sh = [(hf_train, hf_val) for _ in range(shard_count)]
+            all_train = hf_train
     else:
         shards_dir = (training.get("corpus") or {}).get("shards_dir") or ""
         sdir_path = Path(shards_dir) if shards_dir else None

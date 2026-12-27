@@ -210,9 +210,7 @@ if ((!installer_mode)) && ((init_only || worker || systemd || no_install)); then
     else
       echo "PyTorch already installed in the environment; keeping it ($("$py" -c 'import torch; print(torch.__version__)' 2>/dev/null || echo unknown))."
     fi
-    if ((!worker)); then
-      "$py" -m pip install 'Flask>=3,<4' 'waitress>=3,<4' 'safetensors>=0.4,<1' 'numpy>=1.26,<3' 'tokenizers>=0.15,<1'
-    fi
+    "$py" -m pip install -r "$SOURCE_DIR/requirements.txt"
   else
     if [[ -x "$venv/bin/python" && "$PYTHON" == python3 ]]; then py="$venv/bin/python"; else py=$(command -v "$PYTHON"); fi
   fi

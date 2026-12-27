@@ -344,6 +344,9 @@ def join_shards(slices):
     if isinstance(first, (bytes, bytearray)):
         return b"".join(slices)
     if isinstance(first, np.ndarray):
+        if any(isinstance(s, np.memmap) for s in slices):
+            import dataset
+            return dataset.MultiSlice(dataset.ArraySlice(s) for s in slices)
         return np.concatenate(slices)
     if hasattr(first, "sample_batch"):
         import dataset

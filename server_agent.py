@@ -679,7 +679,7 @@ def _agent_tool_hf_presets(args):
     rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
     hf_cfg = training.get("hf_dataset") or data_providers.default_hf_dataset()
     return {
-        "presets": list(data_providers.CURATED_HF_PRESETS),
+        "presets": list(data_providers.CURATED_HF_PRESETS) + list(data_providers.CURATED_BULK_PRESETS),
         "data_provider": training.get("data_provider", "local"),
         "hf_dataset": hf_cfg,
         "gated_warning": data_providers.gated_sources_warning(hf_cfg),
@@ -748,6 +748,7 @@ def _agent_tool_hf_use(args):
     with server_state.lock:
         training = copy.deepcopy(server_state.settings["training"])
     hf_cfg = copy.deepcopy(training.get("hf_dataset") or data_providers.default_hf_dataset())
+    bulk = next((p for p in data_providers.CURATED_BULK_PRESETS if p["repo_id"] == repo_id), None)
     preset = data_providers.CURATED_BY_REPO.get(repo_id)
     src = {
         "repo_id": repo_id,
@@ -756,6 +757,10 @@ def _agent_tool_hf_use(args):
         "text_field": str(a.get("text_field") or (preset.get("text_field", "text") if preset else "text")),
         "weight": 1.0,
     }
+    if bulk:
+        src = copy.deepcopy(bulk)
+    elif preset and preset.get("provider") == "huggingface":
+        src.update(provider="huggingface", revision=preset.get("revision", "main"))
     hf_cfg["sources"] = [src]
     if a.get("mode"):
         hf_cfg["mode"] = str(a["mode"]).strip().lower()

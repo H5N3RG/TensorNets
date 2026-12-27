@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
+from dataset_registry import validate_source
 
 DATA_PROVIDERS = ('local', 'huggingface')
 HF_MODES = ('distributed', 'stream', 'local')
@@ -65,36 +66,7 @@ def validate_hf_dataset(raw):
         sources_raw = []
     if not isinstance(sources_raw, list) or len(sources_raw) > 32:
         raise ValueError('hf_dataset.sources must be a list of at most 32 sources.')
-    sources = []
-    for idx, s in enumerate(sources_raw):
-        if not isinstance(s, dict):
-            raise ValueError(f'hf_dataset.sources[{idx}] must be an object.')
-        rid = s.get('repo_id')
-        if not isinstance(rid, str) or not rid.strip() or len(rid.strip()) > 160 or '..' in rid or not _HF_REPO_ID_RE.match(rid.strip()):
-            raise ValueError(f'Invalid Hugging Face dataset repo_id: {rid!r}')
-        cfg = '' if s.get('config') is None else s.get('config', '')
-        if not isinstance(cfg, str) or len(cfg) > 128 or (cfg.strip() and not _HF_SAFE_TOKEN_RE.match(cfg.strip())):
-            raise ValueError(f'hf_dataset.sources[{idx}].config is invalid.')
-        split = s.get('split', 'train')
-        if not isinstance(split, str) or not split.strip() or len(split) > 64 or not _HF_SAFE_TOKEN_RE.match(split.strip()):
-            raise ValueError(f'hf_dataset.sources[{idx}].split is invalid.')
-        tf = s.get('text_field', 'text')
-        if not isinstance(tf, str) or not tf.strip() or len(tf) > 64 or not _HF_SAFE_TOKEN_RE.match(tf.strip()):
-            raise ValueError(f'hf_dataset.sources[{idx}].text_field is invalid.')
-        w = s.get('weight', 1.0)
-        if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0 or w > 1000:
-            raise ValueError(f'hf_dataset.sources[{idx}].weight must be a positive number.')
-        rev = 'main' if s.get('revision') is None else s.get('revision', 'main')
-        if not isinstance(rev, str) or len(rev) > 128 or (rev.strip() and not _HF_SAFE_TOKEN_RE.match(rev.strip())):
-            raise ValueError(f'hf_dataset.sources[{idx}].revision is invalid.')
-        sources.append({
-            'repo_id': rid.strip(),
-            'config': cfg.strip(),
-            'split': split.strip(),
-            'text_field': tf.strip(),
-            'weight': round(float(w), 6),
-            'revision': rev.strip() or 'main',
-        })
+    sources = [validate_source(s, idx) for idx, s in enumerate(sources_raw)]
     return {
         'mode': mode,
         'token_budget': int(tb),

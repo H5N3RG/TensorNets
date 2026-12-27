@@ -2620,7 +2620,7 @@ function setDataProviderTab(dp){
   const isHf=active==='huggingface';
   if($('data-panel-local'))$('data-panel-local').hidden=isHf;
   if($('data-panel-hf'))$('data-panel-hf').hidden=!isHf;
-  if($('dp-active-pill'))$('dp-active-pill').textContent=isHf?'Hugging Face Hub':'Local';
+  if($('dp-active-pill'))$('dp-active-pill').textContent=isHf?'Remote datasets':'Local';
   if($('dp-tab-local'))$('dp-tab-local').setAttribute('aria-selected',isHf?'false':'true');
   if($('dp-tab-hf'))$('dp-tab-hf').setAttribute('aria-selected',isHf?'true':'false');
   if(typeof refreshVisibleTileGrids==='function')requestAnimationFrame(refreshVisibleTileGrids);
@@ -2664,7 +2664,7 @@ function renderHfMixer(){
   const srcs=hfPanelState.hf.sources||[];
   if(!srcs.length){
     bar.innerHTML='<div class="hf-mix-empty">No dataset sources selected</div>';
-    list.innerHTML='<p class="small muted">Add a curated preset above or search the Hugging Face Hub to build your corpus mix.</p>';
+    list.innerHTML='<p class="small muted">Add a curated source, search the Hub, or import a bulk manifest.</p>';
     if(sum)sum.textContent='No datasets selected';
     if(warn)warn.hidden=true;
     return;
@@ -2686,7 +2686,12 @@ function renderHfMixer(){
         <span class="hf-swatch" style="background:${col}"></span>
         <div>
           <b>${esc(s.repo_id)}</b> <span class="small muted">(${esc(s.config||'default')} · ${esc(s.split||'train')} · field: ${esc(s.text_field||'text')})</span>
-          <div class="small muted">${pct}% · ~${shareM}M tokens</div>
+          <div class="small muted">${pct}% sampling weight · ~${shareM}M target tokens</div>
+          <div class="controls" style="margin-top:4px">
+            ${s.provider==='bulk'?'<span class="pill">'+(s.tiles||[]).length+' verified tiles</span>':`<label class="small">Revision <input data-hf-revision="${i}" value="${esc(s.revision||'main')}" size="10"></label>`}
+            <label class="small">License allowlist <input data-hf-filter="license" data-hf-index="${i}" placeholder="public-domain, cc0" value="${esc((s.filters?.license||[]).join(', '))}"></label>
+            <label class="small">Language allowlist <input data-hf-filter="language" data-hf-index="${i}" placeholder="de, en" value="${esc((s.filters?.language||[]).join(', '))}"></label>
+          </div>
         </div>
       </div>
       <div class="hf-mix-controls">
@@ -2718,8 +2723,11 @@ function addHfSource(src){
     config:src.config||'default',
     split:src.split||'train',
     text_field:src.text_field||'text',
-    weight:1.0,
+    weight:Number(src.weight)||1.0,
     revision:src.revision||'main',
+    provider:src.provider||'huggingface',
+    ...(src.tiles?{tiles:clone(src.tiles)}:{}),
+    ...(src.filters?{filters:clone(src.filters)}:{}),
   });
   renderHfMixer();
   refreshHfManifest().catch(()=>{});
@@ -2786,7 +2794,22 @@ if($('hf-mix-list')){
     }
   });
   $('hf-mix-list').addEventListener('change',e=>{
-    if(e.target.closest('[data-hf-weight]'))refreshHfManifest().catch(()=>{});
+    const f=e.target.closest('[data-hf-filter]');
+    const rev=e.target.closest('[data-hf-revision]');
+    if(f){
+      const src=hfPanelState.hf.sources[Number(f.dataset.hfIndex)];
+      if(src){
+        src.filters=src.filters||{};
+        const values=f.value.split(',').map(x=>x.trim()).filter(Boolean);
+        if(values.length)src.filters[f.dataset.hfFilter]=values;else delete src.filters[f.dataset.hfFilter];
+        src.provider=src.provider||'huggingface';
+      }
+    }
+    if(rev){
+      const src=hfPanelState.hf.sources[Number(rev.dataset.hfRevision)];
+      if(src){src.revision=rev.value.trim()||'main';src.provider=src.provider||'huggingface';}
+    }
+    if(f||rev||e.target.closest('[data-hf-weight]'))refreshHfManifest().catch(()=>{});
   });
   $('hf-mix-list').onclick=e=>{
     const btn=e.target.closest('[data-hf-remove]');
@@ -2855,12 +2878,30 @@ if($('hf-search-results'))$('hf-search-results').onclick=async e=>{
       split:info.suggested_split||'train',
       text_field:info.suggested_text_field||'text',
       gated:!!info.gated,
+      revision:info.revision||'main',
     });
   }catch(_){
     addHfSource({repo_id:rid,config:'default',split:'train',text_field:'text'});
   }finally{
     btn.disabled=false;
   }
+};
+
+if($('bulk-manifest-add'))$('bulk-manifest-add').onclick=async()=>{
+  const status=$('bulk-manifest-status');const file=$('bulk-manifest-file')?.files?.[0];
+  if(!file){status.textContent='Select a JSON manifest first.';return;}
+  if(file.size>2*1024*1024){status.textContent='Manifest exceeds 2 MB.';return;}
+  try{
+    const input=JSON.parse(await file.text());
+    const sources=Array.isArray(input)?input:(input.sources||[input]);
+    if(!Array.isArray(sources)||sources.length<1||sources.some(s=>s.provider!=='bulk'))throw new Error('Expected bulk source objects.');
+    // Validate via the same manifest endpoint before modifying the panel's mix.
+    const candidate=clone(hfPanelState.hf);
+    candidate.sources=[...candidate.sources,...sources];
+    await api('/api/data/hf/manifest',{hf_dataset:candidate});
+    for(const src of sources)addHfSource(src);
+    status.textContent='Manifest added. Review the mix and save.';
+  }catch(err){status.textContent='Import failed: '+err.message;}
 };
 
 if($('hf-manifest-refresh'))$('hf-manifest-refresh').onclick=()=>{refreshHfManifest();};

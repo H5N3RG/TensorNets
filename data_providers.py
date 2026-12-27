@@ -4,6 +4,8 @@ import json
 import math
 import os
 import random
+import time
+import tempfile
 import re
 import urllib.error
 import urllib.parse
@@ -11,6 +13,9 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
+
+import dataset_registry as registry
+from config import validate_hf_dataset
 
 DATA_PROVIDERS = ("local", "huggingface")
 HF_MODES = ("distributed", "stream", "local")
@@ -92,6 +97,93 @@ CURATED_HF_PRESETS = (
     },
 )
 
+CURATED_HF_PRESETS = CURATED_HF_PRESETS + ({'config': 'default',
+ 'description': 'Large open-license corpus. Use the document license and language filters; labels are '
+                'dataset-provided, not legal guarantees.',
+ 'gated': False,
+ 'label': 'Common Corpus (multilingual)',
+ 'languages': ['de', 'en', 'fr'],
+ 'license': 'Mixed open licenses',
+ 'provider': 'huggingface',
+ 'repo_id': 'PleIAs/common_corpus',
+ 'revision': '41a168bb09f9f77ab1161c1ad2dd6c82b0172d0b',
+ 'split': 'train',
+ 'text_field': 'text'},)
+
+CURATED_BULK_PRESETS = ({'config': 'mirror-20261227',
+ 'description': 'Nine checksum-pinned literary works via the UK Mirror Service. Original texts are '
+                'public-domain; verify local rights. Includes Goethe, Austen, Shelley and others.',
+ 'gated': False,
+ 'label': 'Project Gutenberg – Literary classics (EN/DE)',
+ 'languages': ['en', 'de'],
+ 'license': 'Public-domain originals (verify local rights)',
+ 'provider': 'bulk',
+ 'repo_id': 'gutenberg/classics-de-en',
+ 'revision': '2026-12-27',
+ 'tiles': [{'document_id': 'pg:1342',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': '81300b79e8a8d65ac530a97578417d06137e3bbc90622a10a65e5036183d2500',
+            'size_bytes': 738046,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/1/3/4/1342/1342-0.txt'},
+           {'document_id': 'pg:11',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': 'a3a27f8edbf7fcd9b8ba8435494440e24952deaa3e2f2d65192d4cb7ca403754',
+            'size_bytes': 151191,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/1/11/11-0.txt'},
+           {'document_id': 'pg:84',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': '06c37d2c52d208d3d81eb12c3b10b5edbd7728b73554325ddceadbe2fb427e77',
+            'size_bytes': 421633,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/8/84/84-0.txt'},
+           {'document_id': 'pg:1661',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': 'b9c105a5c0cf9fcb37c7d0211658851ed56074519c9455d15e20f04c0c5a3174',
+            'size_bytes': 607504,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/1/6/6/1661/1661-0.txt'},
+           {'document_id': 'pg:2701',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': 'f12eb530502755ef2b8f535e2ecef3e95802eab584e60ac7992ccf856256fdbe',
+            'size_bytes': 1234646,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/2/7/0/2701/2701-0.txt'},
+           {'document_id': 'pg:345',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': '8cf05c0f0ac5b282d84f2fb36dbccd744bdb5bce7b5612438a63b43cbe27b472',
+            'size_bytes': 870683,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/3/4/345/345-0.txt'},
+           {'document_id': 'pg:36',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': 'ef8bfe79774ca46dc18ee747957c397a3ebfa759ab32c6da2abb263f7414580f',
+            'size_bytes': 340601,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/3/36/36-0.txt'},
+           {'document_id': 'pg:35',
+            'format': 'gutenberg',
+            'language': 'en',
+            'license': 'public-domain-original',
+            'sha256': '507f5cca3fa0b2bac1d7e6daac24852564639d62a8b9247a7f714511a0b8e032',
+            'size_bytes': 181575,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/3/35/35-0.txt'},
+           {'document_id': 'pg:2229',
+            'format': 'gutenberg',
+            'language': 'de',
+            'license': 'public-domain-original',
+            'sha256': '258c07a8a3fbcabb1f7339bc27a21a10ec5541da3902f765413d695476baa7c0',
+            'size_bytes': 191547,
+            'url': 'https://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/2/2/2/2229/2229-0.txt'}]},)
+
 CURATED_BY_REPO = {p["repo_id"]: p for p in CURATED_HF_PRESETS}
 
 
@@ -134,73 +226,7 @@ def _validate_env_name(value, label="hf_dataset.hf_token_env"):
     return s
 
 
-def _validate_source(raw, idx=0):
-    if not isinstance(raw, dict):
-        raise ValueError(f"hf_dataset.sources[{idx}] must be an object.")
-    repo_id = _validate_repo_id(raw.get("repo_id"), f"hf_dataset.sources[{idx}].repo_id")
-    cfg = raw.get("config", "")
-    if cfg is None:
-        cfg = ""
-    if not isinstance(cfg, str) or len(cfg) > 128 or (cfg.strip() and not _SAFE_TOKEN_RE.match(cfg.strip())):
-        raise ValueError(f"hf_dataset.sources[{idx}].config is invalid.")
-    split = raw.get("split", "train")
-    if not isinstance(split, str) or not split.strip() or len(split) > 64 or not _SAFE_TOKEN_RE.match(split.strip()):
-        raise ValueError(f"hf_dataset.sources[{idx}].split is invalid.")
-    text_field = raw.get("text_field", "text")
-    if not isinstance(text_field, str) or not text_field.strip() or len(text_field) > 64 or not _SAFE_TOKEN_RE.match(text_field.strip()):
-        raise ValueError(f"hf_dataset.sources[{idx}].text_field is invalid.")
-    w = raw.get("weight", 1.0)
-    if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0 or w > 1000:
-        raise ValueError(f"hf_dataset.sources[{idx}].weight must be a positive number.")
-    rev = raw.get("revision", "main")
-    if rev is None:
-        rev = "main"
-    if not isinstance(rev, str) or len(rev) > 128 or (rev.strip() and not _SAFE_TOKEN_RE.match(rev.strip())):
-        raise ValueError(f"hf_dataset.sources[{idx}].revision is invalid.")
-    return {
-        "repo_id": repo_id,
-        "config": cfg.strip(),
-        "split": split.strip(),
-        "text_field": text_field.strip(),
-        "weight": round(float(w), 6),
-        "revision": rev.strip() or "main",
-    }
-
-
-def validate_hf_dataset(raw):
-    base = default_hf_dataset()
-    if raw is None:
-        return base
-    if not isinstance(raw, dict):
-        raise ValueError("training.hf_dataset must be an object.")
-    merged = {**base, **raw}
-    mode = merged.get("mode", "distributed")
-    if mode not in HF_MODES:
-        raise ValueError(f"hf_dataset.mode must be one of {', '.join(HF_MODES)}, got {mode!r}.")
-    tb = merged.get("token_budget")
-    if isinstance(tb, bool) or not isinstance(tb, int) or tb < 1024 or tb > 10_000_000_000_000:
-        raise ValueError("hf_dataset.token_budget must be an integer between 1024 and 10000000000000.")
-    seed = merged.get("seed")
-    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2_147_483_647:
-        raise ValueError("hf_dataset.seed must be an integer between 0 and 2147483647.")
-    vr = merged.get("val_ratio")
-    if isinstance(vr, bool) or not isinstance(vr, (int, float)) or not math.isfinite(vr) or vr < 0.01 or vr > 0.2:
-        raise ValueError("hf_dataset.val_ratio must be a number between 0.01 and 0.2.")
-    env_name = _validate_env_name(merged.get("hf_token_env", "HF_TOKEN"))
-    sources_raw = merged.get("sources")
-    if sources_raw is None:
-        sources_raw = []
-    if not isinstance(sources_raw, list) or len(sources_raw) > 32:
-        raise ValueError("hf_dataset.sources must be a list of at most 32 sources.")
-    sources = [_validate_source(s, i) for i, s in enumerate(sources_raw)]
-    return {
-        "mode": mode,
-        "token_budget": int(tb),
-        "seed": int(seed),
-        "val_ratio": round(float(vr), 6),
-        "hf_token_env": env_name,
-        "sources": sources,
-    }
+_validate_source = registry.validate_source
 
 
 def normalize_sources(sources):
@@ -219,14 +245,7 @@ def normalize_sources(sources):
         else:
             norm_w = round(s["weight"] / total, 6)
             running += norm_w
-        out.append({
-            "repo_id": s["repo_id"],
-            "config": s["config"],
-            "split": s["split"],
-            "text_field": s["text_field"],
-            "weight": norm_w,
-            "revision": s["revision"],
-        })
+        out.append({**s, "weight": norm_w})
     return out
 
 
@@ -281,9 +300,14 @@ def build_dataset_manifest(training_cfg, tokenizer_hash, shard_index=0, shard_co
         raise ValueError(f"shard_index must be in 0..{shard_count - 1}.")
 
     norm_sources = normalize_sources(hf["sources"])
+    version = 2 if registry.registry_required(norm_sources) else MANIFEST_SCHEMA_VERSION
+    provider = "registry" if version == 2 else "huggingface"
+    for source in norm_sources:
+        if source.get("provider") == "bulk" and len(source["tiles"]) < shard_count:
+            raise ValueError(f"Bulk source {source['repo_id']} needs at least {shard_count} tiles for {shard_count} worker shards.")
     canonical_body = {
-        "schema_version": MANIFEST_SCHEMA_VERSION,
-        "provider": "huggingface",
+        "schema_version": version,
+        "provider": provider,
         "mode": hf["mode"],
         "seed": hf["seed"],
         "token_budget": hf["token_budget"],
@@ -297,9 +321,9 @@ def build_dataset_manifest(training_cfg, tokenizer_hash, shard_index=0, shard_co
 
     # Strict allowlist: never include tokens, env var values, local paths, or corpus text.
     return {
-        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "schema_version": version,
         "manifest_id": manifest_id,
-        "provider": "huggingface",
+        "provider": provider,
         "mode": hf["mode"],
         "seed": hf["seed"],
         "token_budget": hf["token_budget"],
@@ -342,16 +366,47 @@ def _http_get_json(url, *, timeout=8.0, hf_token_env="HF_TOKEN", http_get=None):
     if parsed.scheme != "https" or parsed.hostname not in ("huggingface.co", "datasets-server.huggingface.co"):
         raise HFHubError(f"Refusing non-HuggingFace URL: {url}")
     req = urllib.request.Request(url, headers=_hf_auth_headers(hf_token_env), method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw)
-    except urllib.error.HTTPError as ex:
-        raise HFHubError(f"Hugging Face HTTP {ex.code} for {parsed.path}") from ex
-    except urllib.error.URLError as ex:
-        raise HFHubError(f"Hugging Face unreachable: {ex.reason}") from ex
-    except (TimeoutError, OSError, json.JSONDecodeError) as ex:
-        raise HFHubError(f"Hugging Face request failed: {ex}") from ex
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw)
+        except urllib.error.HTTPError as ex:
+            if ex.code in (429, 500, 502, 503, 504) and attempt < 3:
+                delay = registry.retry_delay(ex.headers, attempt)
+                if delay is not None:
+                    time.sleep(delay)
+                    continue
+            raise HFHubError(f"Hugging Face HTTP {ex.code} for {parsed.path}") from ex
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as ex:
+            if attempt < 3:
+                time.sleep(2**attempt)
+                continue
+            raise HFHubError(f"Hugging Face unreachable: {ex}") from ex
+        except (OSError, json.JSONDecodeError) as ex:
+            raise HFHubError(f"Hugging Face request failed: {ex}") from ex
+
+
+def pin_registry_sources(training, *, http_get=None):
+    """Resolve HF branches/tags once on the coordinator before a registry run."""
+    import copy
+    out = copy.deepcopy(training)
+    hf = out["hf_dataset"]
+    for source in hf["sources"]:
+        if source.get("provider") == "bulk":
+            continue
+        revision = source.get("revision") or "main"
+        if re.fullmatch(r"[a-fA-F0-9]{40}", revision):
+            continue
+        repo = urllib.parse.quote(source["repo_id"], safe="/")
+        url = f"{HF_HUB_API_BASE}/{repo}/revision/{urllib.parse.quote(revision, safe='')}"
+        info = _http_get_json(url, hf_token_env=hf.get("hf_token_env", "HF_TOKEN"), http_get=http_get)
+        sha = info.get("sha") if isinstance(info, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", sha):
+            raise HFHubError(f"Could not resolve immutable revision of {source['repo_id']}.")
+        source["revision"] = sha.lower()
+    return out
+
 
 
 def _extract_license(item):
@@ -441,6 +496,7 @@ def inspect_hf_dataset(repo_id, *, timeout=8.0, hf_token_env="HF_TOKEN", http_ge
     desc = meta.get("description") or ""
     return {
         "repo_id": rid,
+        "revision": str(meta.get("sha") or "main"),
         "license": _extract_license(meta),
         "gated": gated,
         "downloads": int(meta.get("downloads") or 0),
@@ -479,7 +535,7 @@ def sample_hf_manifest_text(
     """
     if not isinstance(manifest, dict):
         raise ValueError("manifest must be an object.")
-    if manifest.get("provider") != "huggingface":
+    if manifest.get("provider") not in ("huggingface", "registry"):
         if "hf_dataset" in manifest or "data_provider" in manifest:
             byte_hash = hashlib.sha256(b"tensornets-byte-tokenizer-v1").hexdigest()
             manifest = build_dataset_manifest(manifest, byte_hash, shard_index=0, shard_count=1)
@@ -503,7 +559,7 @@ def sample_hf_manifest_text(
     out = []
     total = 0
     for _src_idx, _row_idx, _split, text in streamer.iter_samples():
-        if not text:
+        if not text or (streamer.v2 and _split != "train"):
             continue
         size = len(text.encode("utf-8"))
         if total + size > max_bytes:
@@ -561,8 +617,11 @@ class HFManifestStreamer:
         backend="auto",
         http_get=None,
         load_dataset_fn=None,
+        bulk_cache_dir=None,
+        bulk_opener=None,
+        provenance_dir=None,
     ):
-        if not isinstance(manifest, dict) or manifest.get("provider") != "huggingface":
+        if not isinstance(manifest, dict) or manifest.get("provider") not in ("huggingface", "registry"):
             raise ValueError("Invalid Hugging Face dataset manifest.")
         verify_manifest_tokenizer(manifest, tok)
         self.manifest = manifest
@@ -577,7 +636,18 @@ class HFManifestStreamer:
         self.shard_count = max(1, int(manifest["shard_count"]))
         self.seed = int(manifest["seed"])
         self.val_ratio = float(manifest["val_ratio"])
-        self.sources = list(manifest["sources"])
+        self.sources = [registry.validate_source(s, i) for i, s in enumerate(manifest["sources"])]
+        self.v2 = manifest.get("provider") == "registry"
+        self.bulk_cache_dir = Path(bulk_cache_dir) if bulk_cache_dir is not None else Path(__file__).resolve().parent / ".tensornets" / "dataset_cache"
+        self.bulk_opener = bulk_opener
+        self.provenance_dir = Path(provenance_dir) if provenance_dir is not None else None
+        self.last_sample = {}
+        self._last_meta = {}
+        if self.v2:
+            self.page_size = 100
+            for source in self.sources:
+                if source.get("provider") == "bulk" and len(source["tiles"]) < self.shard_count:
+                    raise ValueError(f"Bulk source {source['repo_id']} has too few tiles for {self.shard_count} shards.")
         self.worker_token_budget = max(1, int(manifest["token_budget"]) // self.shard_count)
         self.backend = self._resolve_backend(backend)
 
@@ -614,13 +684,17 @@ class HFManifestStreamer:
         ds = loader(source["repo_id"], **kwargs)
         tf = source["text_field"]
         for row_idx, row in enumerate(ds):
-            if row_idx % self.shard_count != self.shard_index:
+            logical_tile = row_idx // self.page_size if self.v2 else row_idx
+            if logical_tile % self.shard_count != self.shard_index or not registry.matches_filters(row, source.get("filters", {})):
                 continue
             text = _extract_text_from_row(row, tf)
             if text:
+                self._last_meta = self._metadata(row)
                 yield row_idx, text
 
     def _iter_source_http(self, source):
+        if source.get("revision") not in (None, "", "main"):
+            raise HFHubError("Pinned HF revisions require native datasets streaming (install the datasets package); /rows cannot honor revisions.")
         tf = source["text_field"]
         page = 0
         while True:
@@ -641,14 +715,42 @@ class HFManifestStreamer:
             for local_i, entry in enumerate(rows):
                 row = entry.get("row") if isinstance(entry, dict) and "row" in entry else entry
                 row_idx = entry.get("row_idx", offset + local_i) if isinstance(entry, dict) else offset + local_i
+                if not registry.matches_filters(row, source.get("filters", {})):
+                    continue
                 text = _extract_text_from_row(row, tf)
                 if text:
+                    self._last_meta = self._metadata(row)
                     yield int(row_idx), text
             if len(rows) < self.page_size:
                 break
             page += 1
 
+    @staticmethod
+    def _metadata(row):
+        if not isinstance(row, dict):
+            return {}
+        return {k: v[:512] for k, v in row.items()
+                if k in ("identifier", "id", "url", "source", "license", "language", "date")
+                and isinstance(v, str)}
+
+    def _iter_source_bulk(self, source):
+        for tile_idx, tile in enumerate(source["tiles"]):
+            if tile_idx % self.shard_count != self.shard_index:
+                continue
+            file = registry.fetch_tile(tile, self.bulk_cache_dir, opener=self.bulk_opener)
+            for record_idx, (row, text) in enumerate(registry.iter_tile_records(file, tile, source["text_field"])):
+                metadata = {**tile, **self._metadata(row)}
+                if not registry.matches_filters(metadata, source.get("filters", {})):
+                    continue
+                if text.strip():
+                    self._last_meta = {"tile_sha256": tile["sha256"], "tile_url": tile["url"],
+                                       "document_id": tile["document_id"], "license": metadata["license"],
+                                       "language": metadata["language"]}
+                    yield (tile_idx << 32) + record_idx, text
+
     def _iter_source(self, source):
+        if source.get("provider") == "bulk":
+            return self._iter_source_bulk(source)
         if self.backend == "datasets":
             return self._iter_source_datasets(source)
         return self._iter_source_http(source)
@@ -685,7 +787,16 @@ class HFManifestStreamer:
             except StopIteration:
                 active.pop(chosen_pos)
                 continue
-            split_name = "val" if self._is_val_sample(chosen["idx"], row_idx) else "train"
+            if self.v2:
+                text_hash = hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+                bucket = int(hashlib.sha256(f"{self.seed}:{text_hash}".encode()).hexdigest()[:8], 16) % 10000
+                split_name = "val" if bucket < int(round(self.val_ratio * 10000)) else "train"
+                source = self.sources[chosen["idx"]]
+                self.last_sample = {"provider": source.get("provider", "huggingface"), "repo_id": source["repo_id"],
+                                    "revision": source["revision"], "source_index": chosen["idx"], "row_index": row_idx,
+                                    "text_sha256": text_hash, "split": split_name, **self._last_meta}
+            else:
+                split_name = "val" if self._is_val_sample(chosen["idx"], row_idx) else "train"
             yield chosen["idx"], row_idx, split_name, text
 
     def _cache_paths(self):
@@ -698,6 +809,8 @@ class HFManifestStreamer:
     def materialize_tokens(self, *, ctx_len=128, max_tokens=None):
         """Stream, tokenize, and split into disjoint (train_tokens, val_tokens) int64 arrays up to worker budget."""
         budget = self.worker_token_budget if max_tokens is None else max(1, int(max_tokens))
+        if self.v2:
+            return self._materialize_registry(budget, ctx_len)
         tr_path, va_path = self._cache_paths()
         if tr_path is not None and tr_path.is_file() and va_path.is_file():
             tr_arr = np.fromfile(tr_path, dtype=np.uint32).astype(np.int64)
@@ -754,3 +867,91 @@ class HFManifestStreamer:
             va_arr.astype(np.uint32).tofile(va_path)
 
         return tr_arr, va_arr
+
+    def _materialize_registry(self, budget, ctx_len):
+        """Write uint32 incrementally, cache atomically, and persist the actual source record ledger."""
+        # Token budgets and context changes must not accidentally reuse an earlier cache.
+        prefix = f"{self.manifest['manifest_id']}_s{self.shard_index}of{self.shard_count}_b{budget}_c{ctx_len}"
+        final = self.cache_dir / prefix if self.cache_dir is not None else None
+        def read_cache(path, mmap):
+            if not (path / "complete.json").is_file() or not (path / "provenance.jsonl").is_file():
+                return None
+            try:
+                report = json.loads((path / "complete.json").read_text())
+                result = []
+                for split in ("train", "val"):
+                    file = path / (split + ".u32")
+                    count = report[split + "_tokens"]
+                    if count < ctx_len + 2 or file.stat().st_size != count * 4:
+                        return None
+                    result.append(np.memmap(file, dtype=np.uint32, mode="r") if mmap else np.fromfile(file, dtype=np.uint32))
+                return tuple(result)
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+        if final is not None:
+            cached = read_cache(final, True)
+            if cached is not None:
+                return cached
+            final.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=final.parent if final is not None else None, prefix=".dataset-") as work:
+            work = Path(work)
+            counts = {"train": 0, "val": 0}
+            source_counts = {}
+            seen = set()
+            with (work / "train.u32").open("wb") as tr, (work / "val.u32").open("wb") as va, (work / "provenance.jsonl").open("w", encoding="utf-8") as ledger:
+                # Reserve a deterministic validation budget rather than silently moving training-token tails.
+                quotas = {"val": max(ctx_len + 2, int(budget * self.val_ratio))}
+                quotas["train"] = budget - quotas["val"]
+                if min(quotas.values()) < ctx_len + 2:
+                    raise ValueError("Token budget too small for disjoint training and validation.")
+                for _, _, split, text in self.iter_samples():
+                    record = self.last_sample
+                    digest = record["text_sha256"]
+                    if digest in seen or counts[split] >= quotas[split]:
+                        continue
+                    seen.add(digest)
+                    ids = self.tok.encode(text)
+                    if self.tok.eos_id is not None:
+                        ids.append(int(self.tok.eos_id))
+                    ids = ids[:quotas[split] - counts[split]]
+                    if not ids:
+                        continue
+                    np.asarray(ids, dtype=np.uint32).tofile(tr if split == "train" else va)
+                    counts[split] += len(ids)
+                    key = str(record["source_index"])
+                    source_counts[key] = source_counts.get(key, 0) + len(ids)
+                    ledger.write(json.dumps({**record, "tokens": len(ids)}, ensure_ascii=False) + "\n")
+                    if all(counts[k] >= quotas[k] for k in quotas):
+                        break
+            if min(counts.values()) < ctx_len + 2:
+                raise ValueError(f"Dataset produced too few disjoint train/validation tokens: {counts}; increase tiles or budget, or loosen filters.")
+            (work / "complete.json").write_text(json.dumps({"manifest_id": self.manifest["manifest_id"], "train_tokens": counts["train"],
+                "val_tokens": counts["val"], "requested_tokens": budget, "source_tokens": source_counts}, indent=2))
+            if sum(counts.values()) < budget:
+                print(f"Dataset {prefix}: requested {budget:,}, acquired {sum(counts.values()):,} tokens.", flush=True)
+            if final is None:
+                if self.provenance_dir is not None:
+                    self.provenance_dir.mkdir(parents=True, exist_ok=True)
+                    for name in ("complete.json", "provenance.jsonl"):
+                        target = self.provenance_dir / f"{prefix}.{name}"
+                        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                            with (work / name).open("rb") as src:
+                                import shutil
+                                shutil.copyfileobj(src, tmp)
+                            temp_path = Path(tmp.name)
+                        os.replace(temp_path, target)
+                return read_cache(work, False)
+            # Publish the entire directory only after all files have been closed.
+            if final.exists():
+                existing = read_cache(final, True)
+                if existing is not None:
+                    return existing
+                raise ValueError(f"Invalid dataset cache {final.name}; remove that cache directory and retry.")
+            try:
+                os.rename(work, final)
+            except OSError:
+                existing = read_cache(final, True)
+                if existing is not None:
+                    return existing
+                raise
+            return read_cache(final, True)

@@ -387,6 +387,7 @@ def shards(training=None, *, run_dir=None):
                 manifest,
                 tok,
                 cache_dir=cache_dir,
+                provenance_dir=(rdir / "dataset_provenance") if rdir is not None else None,
                 hf_token_env=(t.get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN"),
             )
             out.append(streamer.materialize_tokens(ctx_len=t["model"]["ctx_len"]))
@@ -785,6 +786,24 @@ def enqueue_training_job(d):
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
     # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
+    if is_hf_provider(run_training_copy) and data_providers.registry.registry_required(run_training_copy["hf_dataset"]["sources"]):
+        meta_file = rdir_active / "run.json"
+        with server_state.lock:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            pinned = meta.get("dataset_sources_pinned", False)
+        if not pinned:
+            resolved = data_providers.pin_registry_sources(run_training_copy)
+            with server_state.lock:
+                # A concurrent start may already have pinned the same run.
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                if not meta.get("dataset_sources_pinned"):
+                    meta["training"] = resolved
+                    meta["dataset_sources_pinned"] = True
+                    tmp = meta_file.with_name(".run.json.dataset.tmp")
+                    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    os.replace(tmp, meta_file)
+        with server_state.lock:
+            run_training_copy = load_run_meta(rid)["training"]
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
         prepare_run_tokenizer(run_training_copy, rdir_active)
     run_ah = config.arch_hash(run_training_copy)
@@ -804,6 +823,25 @@ def enqueue_training_job(d):
             shard_index=slot,
             shard_count=max(1, len(run_training_copy["experts"])),
         )
+        if dataset_manifest["provider"] == "registry":
+            canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
+            raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            with server_state.lock:
+                path = rdir_active / "dataset-manifest.json"
+                if path.exists() and path.read_bytes() != raw:
+                    raise ValueError("This run already has a different dataset manifest. Start a new run.")
+                if not path.exists():
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_bytes(raw)
+                    os.replace(tmp, path)
+                meta_file = rdir_active / "run.json"
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta["dataset_manifest_id"] = dataset_manifest["manifest_id"]
+                meta["dataset_manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+                meta["corpus_sha256"] = meta["dataset_manifest_sha256"]
+                tmp = meta_file.with_name(".run.json.manifest.tmp")
+                tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp, meta_file)
     else:
         job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
     resume_requested = bool(resume_flag or resume_run_id)

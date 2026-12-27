@@ -292,10 +292,10 @@
     <h2>Data provider</h2>
     <span class="pill" id="dp-active-pill">Local</span>
   </div>
-  <p class="muted">Choose how workers receive training data. With <b>Hugging Face Hub</b>, the coordinator only shares a compact manifest and each worker streams its own disjoint shard directly.</p>
+  <p class="muted">Choose how workers receive training data. Choose local data or a weighted mix of remote datasets. Verified bulk tiles are downloaded from public mirrors; Hugging Face sources stream via the Hub.</p>
   <div class="dp-switch" role="tablist" aria-label="Data provider">
     <button type="button" class="dp-tab" id="dp-tab-local" data-dp="local" role="tab" aria-selected="true">Local Corpus / Shards</button>
-    <button type="button" class="dp-tab" id="dp-tab-hf" data-dp="huggingface" role="tab" aria-selected="false">Hugging Face Hub</button>
+    <button type="button" class="dp-tab" id="dp-tab-hf" data-dp="huggingface" role="tab" aria-selected="false">Remote datasets</button>
   </div>
 </div>
 
@@ -320,7 +320,7 @@
 <div id="data-panel-hf" hidden>
 <div class="card-grid" data-grid-id="data-hf">
   <div class="card collapsible-card" data-collapsible="hf-browser">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Hugging Face dataset browser</h2></div><div class="card-header-meta"><span class="small muted">Presets &amp; Hub search</span></div></div>
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Dataset source registry</h2></div><div class="card-header-meta"><span class="small muted">Public sources &amp; Hub search</span></div></div>
     <div class="card-body">
     <div class="controls">
       <input id="hf-search-input" type="search" placeholder="Search Hugging Face datasets..." style="flex:1;min-width:220px">
@@ -328,8 +328,12 @@
     </div>
     <p id="hf-search-status" role="status" class="small status-text"></p>
     <div id="hf-search-results" class="hf-results"></div>
-    <h3 style="margin-top:16px">Curated pretraining presets</h3>
+    <h3 style="margin-top:16px">Curated data sources</h3>
     <div id="hf-presets" class="hf-preset-grid"></div>
+    <h3 style="margin-top:16px">Import a bulk manifest</h3>
+    <p class="small muted">JSON source with HTTPS URLs, SHA-256, byte sizes, text/JSONL format and declared license. The worker verifies every tile before using it.</p>
+    <div class="controls"><input id="bulk-manifest-file" type="file" accept=".json,application/json"><button type="button" id="bulk-manifest-add">Add manifest</button></div>
+    <p id="bulk-manifest-status" role="status" class="small status-text"></p>
     </div>
   </div>
 
@@ -364,8 +368,8 @@
     </div>
     <p id="hf-budget-estimate" class="small muted" style="margin-top:10px"></p>
     <div class="hf-modes" role="radiogroup" aria-label="Data acquisition mode">
-      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="distributed" checked> <span><b>Distributed – Worker shards (Recommended)</b><br><span class="small muted">Each worker streams its own deterministic disjoint shard directly from Hugging Face (zero coordinator bottleneck).</span></span></label>
-      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="stream"> <span><b>Streaming – On demand</b><br><span class="small muted">Stream directly without keeping a local tokenized shard cache on workers.</span></span></label>
+      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="distributed" checked> <span><b>Distributed – Worker shards (Recommended)</b><br><span class="small muted">Experts consume their assigned remote shard; trunk and baseline consume all shards.</span></span></label>
+      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="stream"> <span><b>Streaming – On demand</b><br><span class="small muted">No persistent tokenized cache on workers; verified raw bulk tiles remain cached.</span></span></label>
       <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="local"> <span><b>Local cache</b><br><span class="small muted">Materialize and reuse local uint32 tokenized cache files per worker.</span></span></label>
     </div>
     </div>

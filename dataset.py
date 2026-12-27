@@ -172,6 +172,19 @@ class ShardSlice:
         return t[:, :-1], t[:, 1:]
 
 
+class ArraySlice:
+    """Zero-copy window adapter for an already materialized NumPy/memmap shard."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def __len__(self):
+        return len(self.array)
+
+    def read_window(self, local_offset, length):
+        return self.array[local_offset:local_offset + length]
+
+
 class MultiSlice:
     """Zero-copy union of multiple ShardSlice objects for sampling across partitions."""
 

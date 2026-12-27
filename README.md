@@ -122,6 +122,42 @@ TN_TOKEN='<coordinator-token>' python node.py http://<coordinator-ip>:8700 --dev
 
 Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda:0|xpu|mps`.
 
+## Remote dataset registry (manifest v2)
+
+Open **Data → Remote datasets**. Mix Hugging Face sources and checksum-pinned bulk tiles using the same weighted mixer. No provider account is required for public datasets. The legacy `data_provider: "huggingface"` configuration key and `/api/data/hf/*` routes remain compatible.
+
+- **Hugging Face:** search the Hub, select a preset (including [PleIAs Common Corpus](https://huggingface.co/datasets/PleIAs/common_corpus)), optionally enter exact license/language metadata allowlists, and save. New registry runs resolve branch/tag revisions to immutable Hub commit SHAs before tokenizer training. Unknown/unmatched metadata is excluded when a filter is enabled. The native `datasets` streaming library is installed by default; the legacy Datasets Server fallback cannot guarantee historical revisions and refuses pinned revisions.
+- **Project Gutenberg starter:** nine original literary texts (English/German) with pinned checksums via the [UK Mirror Service](https://www.mirrorservice.org/). This starter is deliberately small, not a sufficient corpus for a serious language model. Start with **0.04M tokens**, four expert slots and a small architecture. Gutenberg requests for bulk content should use mirrors, not its main website ([robot access policy](https://www.gutenberg.org/policy/robot_access.html)). The source labels refer to the original public-domain works, not a blanket legal guarantee for every ebook edition or jurisdiction.
+- **Import bulk manifest:** upload a JSON source object or array of bulk source objects. Each tile must have HTTPS URL, SHA-256, exact byte size, format, declared license and language. Supported formats: `text`, `jsonl`, `text.gz`, `jsonl.gz`, `gutenberg`. JSONL uses the configured `text_field` (default `text`). A source must include at least as many tiles as expert slots. One tile belongs to exactly one expert shard; trunk/baseline consume every shard. Imported manifests are validated before saving.
+
+Example schema (placeholder SHA/size/URL; replace with actual values):
+
+```json
+{
+  "provider": "bulk",
+  "repo_id": "my-corpus/books",
+  "revision": "2026-12-27",
+  "weight": 1,
+  "tiles": [
+    {
+      "url": "https://raw.githubusercontent.com/OWNER/REPO/COMMIT/tile-000.jsonl",
+      "sha256": "<64 lowercase hex characters>",
+      "size_bytes": 12345,
+      "format": "jsonl",
+      "license": "CC0-1.0",
+      "language": "en",
+      "document_id": "tile-000"
+    }
+  ]
+}
+```
+
+Bulk downloads are size-bounded, SHA-256 verified before tokenization and stored in a content-addressed cache under `.tensornets/dataset_cache/`. HTTP 429 and temporary server errors receive bounded backoff respecting feasible Retry-After values; permanent errors and changed checksums fail closed. Only known public hosts can be accessed by default. To permit your own HTTPS mirror, set `TN_DATASET_ALLOWED_HOSTS=mirror.example.org` in the local process/service environment on the relevant nodes; remote manifests cannot grant themselves network access. No URL credentials or query tokens are accepted.
+
+Registry v2 stores a canonical `dataset-manifest.json` with its hash in `run.json`. Token shards are written incrementally as uint32 files, with exact-text deduplication within each shard, deterministic disjoint sample-level train/validation assignment, actual token counts and a `provenance.jsonl` ledger. Gutenberg books are split into non-overlapping paragraph blocks; this is **not** a whole-book held-out evaluation. Filtered source weights are document-sampling weights, not guaranteed final token proportions; inspect actual counts in `complete.json`. An exhausted source may produce fewer tokens than requested; insufficient train/validation data fails explicitly. In stream mode the worker retains the provenance ledger without persisting token caches.
+
+Upgrade every coordinator/worker before starting v2 runs. Legacy local and v1 HF manifests remain supported. Native HF streaming avoids the Datasets Server rows API but may still read skipped upstream rows; this is not yet a shared cross-node P2P cache or a guarantee against rate limits. Dataset-provided rights labels require review before distributing data or model artifacts.
+
 ## OpenAI-compatible inference API (`/v1`)
 
 Every Coordinator serves trained models over standard OpenAI-compatible endpoints (accepting `Authorization: Bearer <token>` or `X-Token: <token>` using `.tensornets/token`):

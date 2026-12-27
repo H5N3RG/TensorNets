@@ -1328,7 +1328,7 @@ def api_data_hf_presets():
     rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
     hf_cfg = training.get("hf_dataset") or data_providers.default_hf_dataset()
     return H().send({
-        "presets": list(data_providers.CURATED_HF_PRESETS),
+        "presets": list(data_providers.CURATED_HF_PRESETS) + list(data_providers.CURATED_BULK_PRESETS),
         "default_hf_dataset": data_providers.default_hf_dataset(),
         "data_provider": training.get("data_provider", "local"),
         "hf_dataset": hf_cfg,

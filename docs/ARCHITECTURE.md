@@ -494,3 +494,24 @@ targets private networks and Tailnets, consistent with the current security note
    preset.
 2. **Run storage:** Store runs under `run/<run_id>/` to avoid collisions, and treat any existing
    flat `run/*.pt` files as a `legacy` run.
+
+### Remote dataset registry v2
+
+The existing HF configuration and job route are retained as a compatibility
+envelope. A source may be a legacy Hugging Face source, a registry Hugging Face
+source (provider/filters), or a bulk source composed of immutable descriptors
+(HTTPS URL, size, SHA-256, format, license, language, document ID). Registry
+sources select manifest schema v2 and provider `registry`; update workers before
+dispatching this new format. The same source validator is imported by the
+stdlib-only config and full data-provider module.
+
+The coordinator snapshots resolved HF revisions plus the tokenizer identity
+into the run manifest. Bulk source tiles are assigned by index modulo shard
+count; native HF registry rows are assigned by fixed 100-row logical tiles.
+Trunk and baseline workers materialize all shards. Expert workers materialize
+only their assigned shard. Train/validation selection is deterministic by text
+hash and seed; exact duplicate sample text is deduplicated within each worker
+shard and assigned the same split across workers. The token cache contains
+uint32 arrays, provenance JSONL and an atomic completion record, and combined
+memmap shards are sampled without concatenating the entire corpus into RAM.
+Source rights are metadata, not independent legal attestations.

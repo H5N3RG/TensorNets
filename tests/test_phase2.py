@@ -200,7 +200,7 @@ class CliTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "checkout"
         self.root.mkdir()
-        for name in ("cli.py", "config.py"):
+        for name in ("cli.py", "config.py", "dataset_registry.py"):
             shutil.copy2(ROOT / name, self.root / name)
         shutil.copytree(ROOT / "samples", self.root / "samples")
 

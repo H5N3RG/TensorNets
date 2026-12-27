@@ -243,7 +243,7 @@ class TnsCliTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "tn_cli"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "hardware.py", "tns"):
+        for name in ("cli.py", "config.py", "dataset_registry.py", "hardware.py", "tns"):
             shutil.copy2(ROOT / name, self.root / name)
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
@@ -409,7 +409,7 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "tn_cli"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "hardware.py", "tns"):
+        for name in ("cli.py", "config.py", "dataset_registry.py", "hardware.py", "tns"):
             shutil.copy2(ROOT / name, self.root / name)
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
@@ -546,7 +546,7 @@ class TnsStartTokenOutputTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "tn_cli"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "hardware.py", "tns"):
+        for name in ("cli.py", "config.py", "dataset_registry.py", "hardware.py", "tns"):
             shutil.copy2(ROOT / name, self.root / name)
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
