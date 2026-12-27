@@ -516,7 +516,7 @@ def records(path,item):
                 yield {"text":chunk}
 
 
-def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lambda:False, fetcher_factory=Fetcher):
+def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lambda:False, fetcher_factory=Fetcher, planned_items=None, claim=None):
     spec=validate_spec(spec)
     job_dir,cache_dir=Path(job_dir),Path(cache_dir)
     job_dir.mkdir(parents=True,exist_ok=True);cache_dir.mkdir(parents=True,exist_ok=True)
@@ -541,22 +541,22 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                       "license":group[0],"language":group[1],"document_id":"tile-"+digest[:16]})
         progress(phase="tile_ready",clean_bytes=total,documents=docs,tiles=len(tiles),duplicates=dup)
         tmp=None;file_bytes=0;encoded_bytes=0;tile_docs=0;group=None
-    def add(row,item,raw_sha):
-        nonlocal fh,raw_fh,tmp,file_bytes,encoded_bytes,tile_docs,group,total,docs,dup
+    def candidate(row,item,raw_sha):
         lang=language_code(row.get("language") or item["language"])
         license_=str(row.get("license") or item["license"]).lower().strip()
         if license_ not in OPEN_LICENSES or (spec["language"] and lang!=spec["language"]):return
         body=clean_text(row["text"])
         if len(body)<100 or len(body)>MAX_RECORD-8192:return
         digest=hashlib.sha256(body.encode()).hexdigest()
-        inserted=db.execute("INSERT OR IGNORE INTO seen VALUES (?)",(digest,)).rowcount
-        if not inserted:dup+=1;return
-        g=(license_,lang or "unknown")
         n=len(body.encode("utf-8"))
         rowid=str(row.get("document_id") or row.get("id") or item["document_id"]+":"+digest[:16])[:300]
         doc={"text":body,"id":rowid,"document_id":rowid,"language":lang or "unknown","license":license_,
              "source_url":provenance_url(row.get("source_url") or row.get("url") or item["url"],item["url"]),
              "source_sha256":raw_sha,"title":str(row.get("title",""))[:300],"revision":str(row.get("revision",""))[:100]}
+        return digest,n,(license_,lang or "unknown"),doc
+    def write_candidate(c):
+        nonlocal fh,raw_fh,tmp,file_bytes,encoded_bytes,tile_docs,group,total,docs,dup
+        digest,n,g,doc=c
         encoded=(json.dumps(doc,ensure_ascii=False,separators=(",",":"))+"\n").encode()
         if fh is not None and (g!=group or file_bytes+n>spec["tile_bytes"] or encoded_bytes+len(encoded)>256*CHUNK):flush()
         if fh is None:
@@ -566,10 +566,30 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
         encoded_bytes+=len(encoded);file_bytes+=n;total+=n;docs+=1;tile_docs+=1
         if docs%1000==0:
             db.commit();progress(phase="clean",clean_bytes=total,documents=docs,duplicates=dup,tiles=len(tiles))
+    pending=[];pending_bytes=0
+    def flush_pending():
+        nonlocal pending_bytes,dup
+        if not pending:return
+        if cancelled():raise InterruptedError("Corpus build cancelled")
+        accepted=claim([[c[0],c[1]] for c in pending]) if claim else [True]*len(pending)
+        if len(accepted)!=len(pending):raise ValueError("Invalid deduplication response")
+        for c,ok in zip(pending,accepted):
+            if ok:write_candidate(c)
+            else:dup+=1
+        pending.clear();pending_bytes=0
+    def add(row,item,raw_sha,quota):
+        nonlocal pending_bytes,dup
+        c=candidate(row,item,raw_sha)
+        if c is None:return
+        if not db.execute("INSERT OR IGNORE INTO seen VALUES (?)",(c[0],)).rowcount:
+            dup+=1;return
+        pending.append(c);pending_bytes+=c[1]
+        if len(pending)>=256 or pending_bytes>=8*CHUNK or total+pending_bytes>=quota:
+            flush_pending()
     try:
         weights=sum(x["weight"] for x in spec["sources"])
         cumulative=0.0
-        for source in spec["sources"]:
+        for source_idx,source in enumerate(spec["sources"]):
             cumulative+=source["weight"]
             quota=min(spec["target_bytes"],int(spec["target_bytes"]*cumulative/weights))
             before=total
@@ -579,7 +599,7 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                 if token:
                     fetcher.auth_host=url_host(source["index_url"])
                     fetcher.download_headers={"Authorization":"Bearer "+token}
-            discovery=discover_wikimedia(source,fetcher) if source["kind"]=="wikimedia" else discover_catalog(source,fetcher)
+            discovery=iter(planned_items[source_idx]) if planned_items is not None else (discover_wikimedia(source,fetcher) if source["kind"]=="wikimedia" else discover_catalog(source,fetcher))
             progress(phase="discover",clean_bytes=total,source=source.get("wiki") or source.get("index_url"))
             for item in discovery:
                 if cancelled():raise InterruptedError("Corpus build cancelled")
@@ -591,7 +611,7 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                     if k not in seen_origins:
                         origin.append({"url":item["url"],"sha256":sha,"publisher_verified":False,"size_bytes":item["index_bytes"],"license":item["license"],"snapshot":"observed-index-page"})
                         seen_origins.add(k)
-                    add(item["row"],item,sha)
+                    add(item["row"],item,sha,quota)
                     continue
                 raw,sha=download(item,raw_dir,fetcher,progress,cancelled)
                 origin.append({"url":item["url"],"sha256":sha,"publisher_verified":bool(item.get("sha256")),
@@ -599,19 +619,20 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                 progress(phase="clean",clean_bytes=total,url=item["url"],documents=docs)
                 for row in records(raw,item):
                     if cancelled():raise InterruptedError("Corpus build cancelled")
-                    add(row,item,sha)
+                    add(row,item,sha,quota)
                     if total>=quota:break
+            flush_pending()
             source_reports.append({"source":source.get("wiki") or source.get("index_url"),"clean_bytes":total-before})
             if total>=spec["target_bytes"]:break
         flush()
         db.commit()
-        if not tiles:raise ValueError("No eligible text found; check language, license and data format")
+        if not tiles and planned_items is None:raise ValueError("No eligible text found; check language, license and data format")
         if len(tiles)>1024:raise ValueError("Too many prepared tiles; increase tile size or reduce source fragmentation")
         result={"clean_bytes":total,"target_bytes":spec["target_bytes"],"documents":docs,"duplicates":dup,"tiles":len(tiles),
                 "complete":total>=spec["target_bytes"],"origins":origin,"sources":source_reports,
                 "source":{"provider":"bulk","repo_id":"tns/prepared-"+job_dir.name,"config":"clean-v1","split":"train",
                           "text_field":"text","revision":job_dir.name,"weight":1.0,"tiles":tiles}}
-        registry.validate_source(result["source"])
+        if tiles:registry.validate_source(result["source"])
         atomic_json(job_dir/"result.json",result)
         return result
     finally:

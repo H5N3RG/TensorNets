@@ -1,8 +1,15 @@
-"""Coordinator-owned corpus build jobs and authenticated prepared tile delivery."""
+"""Coordinator-side planning, leases, hash-only deduplication and tile rendezvous.
+
+Raw/clean payloads are prepared and retained by explicitly enabled workers.
+Only source descriptors, document hashes and finished tile manifests are stored
+during planning/building. Old coordinator-built corpora remain readable.
+"""
 import copy
+from contextlib import closing
 import json
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -12,11 +19,18 @@ import config
 import corpus_builder as builder
 import dataset_registry as registry
 import eventlog
+import prepared_peer
 import server_state
 import server_training
+import swarm
 
 _lock=threading.RLock()
 _active={}
+_peers={}
+LEASE_SECONDS=90
+MAX_ITEMS=8192
+MAX_PLAN_BYTES=32*1024**2
+MAX_TASKS=64
 
 
 def _root():
@@ -37,101 +51,409 @@ def _read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _db(job_id):
+    db=sqlite3.connect(job_dir(job_id)/"claims.sqlite")
+    db.execute("CREATE TABLE IF NOT EXISTS claims (sha TEXT PRIMARY KEY, task TEXT NOT NULL, bytes INTEGER NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS claims_task ON claims(task)")
+    return db
+
+
+def _release(job_id,task):
+    with closing(_db(job_id)) as db, db:
+        db.execute("DELETE FROM claims WHERE task=?",(task["id"],))
+
+
+def discover_plan(spec, *, cancelled=lambda:False, fetcher_factory=None):
+    """Pin eligible source items, then partition non-overlapping origin groups."""
+    fetcher_factory=fetcher_factory or builder.Fetcher
+    tasks=[];seen=set();count=0;encoded=0
+    weight=sum(src["weight"] for src in spec["sources"])
+    cumulative=0.0;previous=0
+    for src in spec["sources"]:
+        cumulative+=src["weight"]
+        upto=min(spec["target_bytes"],int(spec["target_bytes"]*cumulative/weight))
+        quota=upto-previous;previous=upto
+        if quota<1024:continue
+        fetcher=fetcher_factory({"dumps.wikimedia.org"} if src["kind"]=="wikimedia" else src["hosts"])
+        items=[]
+        iterator=builder.discover_wikimedia(src,fetcher) if src["kind"]=="wikimedia" else builder.discover_catalog(src,fetcher)
+        for item in iterator:
+            if cancelled():raise InterruptedError("Build cancelled")
+            if spec["language"] and item["language"] and item["language"]!=spec["language"]:continue
+            identity=("inline",item["document_id"],item["index_sha256"]) if item["format"]=="inline" else ("url",item["url"],item.get("sha256"))
+            if identity in seen:continue
+            seen.add(identity);count+=1;encoded+=len(json.dumps(item,ensure_ascii=False).encode())
+            if count>MAX_ITEMS or encoded>MAX_PLAN_BYTES:
+                raise ValueError("Catalog plan exceeds 8192 items / 32 MiB; use a narrower index or paginated bulk files")
+            items.append(item)
+        if not items:continue
+        # A file is assigned to exactly one task. Large shard sets can train
+        # concurrently; tiny corpora avoid dozens of redundant full downloads.
+        n=min(len(items),max(1,quota//spec["tile_bytes"]), max(1,MAX_TASKS//len(spec["sources"])),16)
+        buckets=[items[i::n] for i in range(n)]
+        for idx,bucket in enumerate(buckets):
+            target=quota*(idx+1)//n-quota*idx//n
+            worker_src={**src}
+            if worker_src.get("download_auth") and not str(worker_src.get("auth_env","")).startswith("TNS_CORPUS_"):
+                raise ValueError("Worker download credentials require a locally set TNS_CORPUS_* environment variable")
+            tasks.append({"id":f"part-{len(tasks):03d}","spec":{**spec,"target_bytes":target,"sources":[worker_src]},
+                          "items":bucket,"state":"pending","attempts":0})
+    if not tasks:raise ValueError("No eligible source files in catalog")
+    return tasks
+
+
+def _save_plan(jid,job):
+    builder.atomic_json(job_dir(jid)/"plan.json",job["tasks"])
+
+
+def _status(jid,job):
+    tasks=job["tasks"]
+    out=dict(job["state"])
+    reports=[t.get("report",{}) if t["state"]=="complete" else t.get("progress",{}) if t["state"] in ("leased","failed","pending") else {} for t in tasks]
+    for k in ("clean_bytes","documents","tiles","duplicates"):
+        out[k]=sum(r.get(k,0) for r in reports)
+    out["tasks"]=[{"id":t["id"],"worker":t.get("worker"),"status":t["state"],"target_bytes":t["spec"]["target_bytes"],
+                   **{k:v for k,v in r.items() if k in ("phase","clean_bytes","documents","tiles","downloaded_bytes","download_total","download_rate","url","message")}}
+                  for t,r in zip(tasks,reports)]
+    out["execution"]="distributed"
+    out["updated_at"]=datetime.now(timezone.utc).isoformat()
+    return out
+
+
+def _write_status(jid,job):
+    # Atomic summary is small; detailed catalog/payload references are private.
+    builder.atomic_json(job_dir(jid)/"status.json",_status(jid,job))
+
+
+def _finish(jid,job):
+    tasks=job["tasks"]
+    if not tasks or any(t["state"] not in ("complete","failed") for t in tasks):return
+    if any(t["state"]=="failed" for t in tasks):
+        job["state"].update(status="failed",phase="worker_failed",message="One or more worker tasks failed; resume to retry remaining tasks")
+    else:
+        reports=[t["report"] for t in tasks]
+        tiles=[tile for r in reports for tile in r["source"]["tiles"]]
+        total=sum(r["clean_bytes"] for r in reports)
+        deficit=job["spec"]["target_bytes"]-total
+        # A small source can exhaust before its assigned share. Let source
+        # groups that hit quota continue scanning their verified local input.
+        # Claims from completed tasks stay reserved, so refill cannot duplicate
+        # previously committed text. It may underfill after all input exhausts.
+        candidates=[t for t in tasks if t["report"].get("complete") and not t.get("refilled")]
+        available=MAX_TASKS-len(tasks)
+        if deficit>=1024 and available>0 and candidates and len(tiles)<900:
+            n=min(len(candidates),available,max(1,deficit//1024))
+            for idx,t in enumerate(candidates[:n]):
+                quota=deficit*(idx+1)//n-deficit*idx//n
+                t["refilled"]=True
+                tasks.append({"id":f"part-{len(tasks):03d}","spec":{**t["spec"],"target_bytes":quota},
+                              "items":t["items"],"state":"pending","attempts":0,"worker":t["worker"]})
+            job["state"].update(phase="waiting_workers",message="Reallocating unused clean-byte quota to source groups with more content")
+            _save_plan(jid,job);_write_status(jid,job)
+            return
+        if not tiles or len(tiles)>1024:
+            job["state"].update(status="failed",phase="failed",message="No eligible text or too many tiles; adjust source selection/tile size")
+        else:
+            report={"clean_bytes":total,"target_bytes":job["spec"]["target_bytes"],
+                    "documents":sum(r["documents"] for r in reports),"duplicates":sum(r["duplicates"] for r in reports),
+                    "tiles":len(tiles),"complete":total>=job["spec"]["target_bytes"],
+                    "origins":[x for r in reports for x in r.get("origins",[])],
+                    "sources":[x for r in reports for x in r.get("sources",[])],
+                    "execution":"distributed",
+                    "source":{"provider":"bulk","repo_id":"tns/prepared-"+jid,"config":"clean-v1","split":"train","text_field":"text",
+                              "revision":jid,"weight":1.0,"tiles":tiles}}
+            try:
+                registry.validate_source(report["source"])
+            except ValueError as ex:
+                job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,500))
+                _write_status(jid,job);_active.pop(jid,None)
+                return
+            builder.atomic_json(job_dir(jid)/"result.json",report)
+            job["state"].update(status="complete" if report["complete"] else "underfilled",phase="ready",
+                message="Ready to activate; tiles retained on workers" if report["complete"] else "Sources/worker quotas exhausted below target; partial activation requires confirmation")
+            server_state.event("Corpus Builder",f"{jid}: {total:,} clean bytes on workers",category="dataset",code="corpus_build_done")
+    _write_status(jid,job)
+    _active.pop(jid,None)
+
+
+def _expire(jid,job):
+    changed=False
+    for task in job["tasks"]:
+        if task["state"]=="leased" and time.monotonic()>task["deadline"]:
+            _release(jid,task)
+            task["state"]="pending" if task["attempts"]<3 else "failed"
+            task.pop("lease",None);task["progress"]={"message":"Worker lease expired"}
+            changed=True
+    if changed:
+        _save_plan(jid,job);_write_status(jid,job)
+        _finish(jid,job)
+
+
 def status(job_id=None):
     with _lock:
         if job_id:
             path=job_dir(job_id)/"status.json"
             if not path.is_file():raise ValueError("Unknown corpus build")
+            job=_active.get(job_id)
+            if job:
+                _expire(job_id,job)
+                return _status(job_id,job)
             out=_read(path)
-            if out["status"]=="running" and job_id not in _active:
-                out={**out,"status":"interrupted","message":"Coordinator restarted; resume to reuse downloaded raw files"}
+            if out["status"]=="running":
+                out={**out,"status":"interrupted","message":"Coordinator restarted; resume pinned manifest and unfinished worker tasks"}
             return out
         root=_root()/"jobs"
-        rows=[]
-        if root.is_dir():
-            for child in root.iterdir():
-                if re.fullmatch(r"corpus-[a-f0-9]{16}",child.name) and (child/"status.json").is_file():
-                    rows.append(status(child.name))
-        rows.sort(key=lambda r:r.get("created_at",""),reverse=True)
-        return {"builds":rows[:50]}
+        rows=[status(p.name) for p in root.iterdir() if re.fullmatch(r"corpus-[a-f0-9]{16}",p.name) and (p/"status.json").is_file()] if root.is_dir() else []
+        return {"builds":sorted(rows,key=lambda r:r.get("created_at",""),reverse=True)[:50]}
 
 
-def _launch(job_id,spec):
-    directory=job_dir(job_id)
-    directory.mkdir(parents=True,exist_ok=True)
-    stop=threading.Event()
-    _active[job_id]=stop
-    state={"id":job_id,"status":"running","phase":"queued","target_bytes":spec["target_bytes"],"clean_bytes":0,
-           "documents":0,"tiles":0,"created_at":datetime.now(timezone.utc).isoformat(),"language":spec["language"]}
-    builder.atomic_json(directory/"spec.json",spec)
-    builder.atomic_json(directory/"status.json",state)
-    def run():
-        last=0
-        def progress(**fields):
-            nonlocal last
-            # Status is for operator UI; avoid logging query credentials.
-            if "url" in fields:fields["url"]=eventlog.clean_text(fields["url"],400)
-            if "source" in fields:fields["source"]=eventlog.clean_text(fields["source"],400)
-            with _lock:
-                prior=state.get("phase")
-                state.update(fields,updated_at=datetime.now(timezone.utc).isoformat())
-                now=time.monotonic()
-                if now-last>=1 or prior!=state.get("phase"):
-                    builder.atomic_json(directory/"status.json",state);last=now
-        try:
-            server_state.event("Corpus Builder",f"Corpus build {job_id} started",category="dataset",code="corpus_build_start",details={"target_bytes":spec["target_bytes"]})
-            result=builder.build(spec,directory,cache_dir(),progress=progress,cancelled=stop.is_set)
-            with _lock:
-                state.update(status="complete" if result["complete"] else "underfilled",phase="ready",clean_bytes=result["clean_bytes"],
-                             documents=result["documents"],duplicates=result["duplicates"],tiles=result["tiles"],
-                             message="Ready to activate" if result["complete"] else "Sources exhausted before target; explicit partial activation required")
-            server_state.event("Corpus Builder",f"Corpus {job_id} prepared: {result['clean_bytes']:,} clean bytes",category="dataset",code="corpus_build_done",
-                               details={"clean_bytes":result["clean_bytes"],"target_bytes":result["target_bytes"],"tiles":result["tiles"]})
-        except InterruptedError:
-            state.update(status="cancelled",phase="cancelled",message="Cancelled; resumable raw downloads retained")
-        except Exception as ex:
-            state.update(status="failed",phase="failed",message=eventlog.clean_text(ex,1000))
-            server_state.event("Corpus Builder",f"Corpus build {job_id} failed: {state['message']}","ERROR",category="dataset",code="corpus_build_failed")
-        finally:
-            with _lock:
-                state["updated_at"]=datetime.now(timezone.utc).isoformat()
-                builder.atomic_json(directory/"status.json",state)
-                _active.pop(job_id,None)
-    threading.Thread(target=run,name=job_id,daemon=True).start()
-    return dict(state)
+def _launch(jid,spec,old=None):
+    d=job_dir(jid);d.mkdir(parents=True,exist_ok=True)
+    job={"spec":spec,"tasks":[],"stop":threading.Event(),"state":{"id":jid,"status":"running","phase":"discover",
+         "target_bytes":spec["target_bytes"],"created_at":(old or {}).get("created_at",datetime.now(timezone.utc).isoformat()),"language":spec["language"]}}
+    builder.atomic_json(d/"spec.json",spec)
+    if (d/"plan.json").is_file():
+        job["tasks"]=_read(d/"plan.json")
+        for task in job["tasks"]:
+            if task["state"]!="complete":
+                _release(jid,task);task.update(state="pending",attempts=0,progress={});task.pop("lease",None)
+        # An underfilled, already finished pinned plan cannot yield more data by
+        # rerunning the same quotas. Start a larger/new build instead.
+        if all(t["state"]=="complete" for t in job["tasks"]) and old and old.get("status")=="underfilled":
+            raise ValueError("Pinned plan exhausted; start a new build with more sources or activate partial corpus")
+        job["state"].update(phase="waiting_workers",message="Waiting for enabled updated workers")
+        _save_plan(jid,job)
+    _active[jid]=job;_write_status(jid,job)
+    if job["tasks"] and all(t["state"]=="complete" for t in job["tasks"]):
+        _finish(jid,job)
+    if not job["tasks"]:
+        def plan():
+            try:
+                tasks=discover_plan(spec,cancelled=job["stop"].is_set)
+                with _lock:
+                    if _active.get(jid) is not job:return
+                    job["tasks"]=tasks
+                    _save_plan(jid,job)
+                    job["state"].update(phase="waiting_workers",message="Manifest pinned; waiting for enabled updated workers")
+                    _write_status(jid,job)
+                server_state.event("Corpus Builder",f"{jid}: pinned {len(tasks)} worker preparation tasks",category="dataset",code="corpus_plan_ready")
+            except Exception as ex:
+                with _lock:
+                    if _active.get(jid) is not job:return
+                    job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,1000))
+                    _write_status(jid,job);_active.pop(jid,None)
+        threading.Thread(target=plan,name=jid,daemon=True).start()
+    return _status(jid,job)
 
 
 def start(raw):
     spec=builder.validate_spec(raw)
+    if not server_state.settings["roles"]["coordinator"]:raise ValueError("Coordinator role is disabled")
     with _lock:
         if _active:raise ValueError("A corpus build is already running")
         return _launch("corpus-"+secrets.token_hex(8),spec)
 
 
-def resume(job_id):
+def resume(jid):
     with _lock:
         if _active:raise ValueError("A corpus build is already running")
-        old=status(job_id)
+        old=status(jid)
         if old["status"] not in ("failed","interrupted","cancelled","underfilled"):
             raise ValueError("Only a stopped/partial build can be resumed")
-        return _launch(job_id,_read(job_dir(job_id)/"spec.json"))
+        return _launch(jid,_read(job_dir(jid)/"spec.json"),old)
 
 
-def cancel(job_id):
+def cancel(jid):
     with _lock:
-        stop=_active.get(job_id)
-        if stop is None:raise ValueError("Corpus build is not running")
-        stop.set()
-        return {"id":job_id,"status":"cancelling"}
+        job=_active.pop(jid,None)
+        if job is None:raise ValueError("Corpus build is not running")
+        job["stop"].set()
+        job["state"].update(status="cancelled",phase="cancelled",message="Cancelled; worker raw caches and completed tasks retained")
+        _write_status(jid,job)
+        return {"id":jid,"status":"cancelled"}
+
+
+def register_peer(name,ip,advertisement,peer_id=""):
+    """Register only an observed private address, never an arbitrary URL."""
+    with _lock:
+        if not isinstance(advertisement,dict) or not swarm.trusted_ip(ip):return
+        port,key=advertisement.get("port"),advertisement.get("key")
+        if type(port) is not int or not 1<=port<=65535 or not isinstance(key,str) or not prepared_peer.DIGEST.fullmatch(key):return
+        _peers[name]={"ip":ip,"port":port,"key":key,"seen":time.monotonic(),"peer_id":peer_id}
+
+
+def touch_peer(name,ip,peer_id):
+    with _lock:
+        peer=_peers.get(name)
+        if peer and peer["ip"]==ip and peer["peer_id"]==peer_id:
+            peer["seen"]=time.monotonic()
+
+
+def remember_replica(tile,name,peer_id,ip):
+    with _lock:
+        peer=_peers.get(name)
+        if not peer or peer["peer_id"]!=peer_id or peer["ip"]!=ip:
+            raise ValueError("Replica worker is not registered")
+        _remember(tile,name,peer_id)
+        peer["seen"]=time.monotonic()
+
+
+def worker_status(name):
+    with _lock:
+        for jid,job in list(_active.items()):
+            _expire(jid,job)
+            for task in job["tasks"]:
+                if task["state"]=="leased" and task.get("worker")==name:
+                    return {"build_id":jid,"task_id":task["id"],"target_bytes":task["spec"]["target_bytes"],**task.get("progress",{})}
+        return None
+
+
+def worker_busy(name):
+    return worker_status(name) is not None
+
+
+def poll(name,peer_id=""):
+    with _lock:
+        if name not in _peers or _peers[name].get("peer_id")!=peer_id:return None
+        for jid,job in list(_active.items()):
+            _expire(jid,job)
+            if jid not in _active:continue
+            if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
+            pending=[t for t in job["tasks"] if t["state"]=="pending"]
+            if not pending:continue
+            # Reuse the same worker's raw cache when retrying, if it returns.
+            t=next((x for x in pending if x.get("worker")==name),pending[0])
+            _release(jid,t)
+            t.update(state="leased",worker=name,peer_id=peer_id,lease=secrets.token_hex(16),
+                     deadline=time.monotonic()+LEASE_SECONDS,attempts=t["attempts"]+1,progress={},claimed_bytes=0)
+            job["state"].update(phase="worker_build",message="Workers downloading and preparing assigned source groups")
+            _save_plan(jid,job);_write_status(jid,job)
+            server_state.event(name,f"{jid} / {t['id']}: corpus preparation assigned",category="dataset",code="corpus_worker_start")
+            return {"build_id":jid,"task_id":t["id"],"lease":t["lease"],"worker":name,"spec":t["spec"],"items":t["items"]}
+        return None
+
+
+def _location_file(digest):
+    if not prepared_peer.DIGEST.fullmatch(digest):raise ValueError("Invalid prepared digest")
+    return _root()/"locations"/(digest+".json")
+
+
+def _remember(tile,name,peer_id):
+    path=_location_file(tile["sha256"])
+    old=_read(path) if path.is_file() else {"tile":tile,"owners":[]}
+    owner={"name":name,"peer_id":peer_id}
+    if owner not in old["owners"]:old["owners"].append(owner)
+    builder.atomic_json(path,old)
+
+
+def locations(tile):
+    with _lock:
+        path=_location_file(tile["sha256"])
+        if not path.is_file():return []
+        old=_read(path)
+        if old["tile"]["size_bytes"]!=tile["size_bytes"]:return []
+        out=[]
+        for owner in old["owners"]:
+            peer=_peers.get(owner["name"])
+            if not peer or peer["peer_id"]!=owner["peer_id"] or time.monotonic()-peer["seen"]>LEASE_SECONDS:continue
+            out.append({"ip":peer["ip"],"port":peer["port"],"token":prepared_peer.token(peer["key"],tile["sha256"]),
+                        "swarm":bool(server_state.settings["network"].get("private_swarm"))})
+        return out
+
+
+def worker_action(body,peer_id="",ip=""):
+    jid,tid=body.get("build_id"),body.get("task_id")
+    job_dir(jid)
+    with _lock:
+        job=_active.get(jid)
+        if job:_expire(jid,job)
+        job=_active.get(jid)
+        task=next((t for t in job["tasks"] if t["id"]==tid),None) if job else None
+        action=body.get("action")
+        if not task or task["state"]!="leased" or task.get("lease")!=body.get("lease") or task.get("peer_id")!=peer_id or task.get("worker")!=body.get("name"):
+            return {"accepted":False,"cancelled":True}
+        task["deadline"]=time.monotonic()+LEASE_SECONDS
+        peer=_peers.get(task["worker"])
+        if peer and peer["peer_id"]==peer_id and peer["ip"]==ip:peer["seen"]=time.monotonic()
+        if action=="heartbeat":return {"accepted":True}
+        if action=="progress":
+            fields=body.get("progress") or {}
+            clean={k:v for k,v in fields.items() if k in ("clean_bytes","documents","tiles","duplicates","downloaded_bytes","download_total","download_rate") and type(v) is int and 0<=v<=builder.MAX_RAW}
+            clean.update({k:eventlog.clean_text(v,400) for k,v in fields.items() if k in ("phase","url","message")})
+            task["progress"]={**task.get("progress",{}),**clean}
+            _write_status(jid,job);return {"accepted":True}
+        if action=="claim":
+            rows=body.get("documents")
+            if not isinstance(rows,list) or not 1<=len(rows)<=256:raise ValueError("Invalid document hash batch")
+            accepted=[]
+            with closing(_db(jid)) as db, db:
+                current=task.get("claimed_bytes",0)
+                for sha,n in rows:
+                    if not isinstance(sha,str) or not prepared_peer.DIGEST.fullmatch(sha) or type(n) is not int or not 100<=n<=4*builder.MAX_RECORD:
+                        raise ValueError("Invalid document hash/size")
+                    owner=db.execute("SELECT task,bytes FROM claims WHERE sha=?",(sha,)).fetchone()
+                    if owner is None:
+                        if current+n>task["spec"]["target_bytes"]+4*builder.MAX_RECORD:
+                            raise ValueError("Worker exceeded clean byte quota")
+                        current+=n
+                        db.execute("INSERT INTO claims VALUES (?,?,?)",(sha,tid,n));accepted.append(True)
+                    else:accepted.append(owner==(tid,n))
+            task["claimed_bytes"]=current
+            return {"accepted":True,"documents":accepted}
+        if action=="finish":
+            if body.get("error"):
+                _release(jid,task);task.update(state="failed" if task["attempts"]>=3 else "pending",
+                    progress={"message":eventlog.clean_text(body["error"],500)})
+                server_state.event(task["worker"],f"{jid} / {tid}: {task['progress']['message']}","WARN",category="dataset",code="corpus_worker_failed")
+            else:
+                report=body["report"]
+                tiles=[registry.validate_tile(t) for t in report["source"]["tiles"]]
+                if len({t["sha256"] for t in tiles})!=len(tiles):raise ValueError("Duplicate tile digests")
+                if any(type(report.get(k)) is not int or report[k]<0 for k in ("clean_bytes","documents","tiles","duplicates")):
+                    raise ValueError("Invalid worker report counters")
+                planned={(i["url"],i.get("sha256") or i.get("index_sha256") or "") for i in task["items"]}
+                for origin in report.get("origins",[]):
+                    url,sha=origin.get("url"),origin.get("sha256")
+                    if not isinstance(sha,str) or not prepared_peer.DIGEST.fullmatch(sha) or ((url,sha) not in planned and (url,"") not in planned):
+                        raise ValueError("Worker provenance differs from pinned plan")
+                if len(tiles)>1024 or any(not t["url"].startswith("tns://prepared/") or t["license"] not in builder.OPEN_LICENSES for t in tiles):
+                    raise ValueError("Invalid prepared worker tiles")
+                with closing(_db(jid)) as db, db:
+                    count,total=db.execute("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM claims WHERE task=?",(tid,)).fetchone()
+                if count!=report["documents"] or total!=report["clean_bytes"] or len(tiles)!=report["tiles"] or bool(tiles)!=bool(count):
+                    raise ValueError("Worker result differs from deduplication ledger")
+                if total>task["spec"]["target_bytes"]+4*builder.MAX_RECORD:
+                    raise ValueError("Worker exceeded clean byte quota")
+                for tile in tiles:_remember(tile,task["worker"],peer_id)
+                task.update(state="complete",report={**report,"source":{**report["source"],"tiles":tiles}})
+                server_state.event(task["worker"],f"{jid} / {tid}: {total:,} clean bytes, {len(tiles)} verified tiles published",
+                                   category="dataset",code="corpus_worker_done")
+            task.pop("lease",None);_save_plan(jid,job);_write_status(jid,job);_finish(jid,job)
+            return {"accepted":True}
+        raise ValueError("Unknown corpus worker action")
+
+
+def tile_ready(tile):
+    path=cache_dir()/tile["sha256"]
+    return (path.is_file() and path.stat().st_size==tile["size_bytes"]) or bool(locations(tile))
+
+
+def fetch_prepared(tile,out):
+    cache_dir().mkdir(parents=True,exist_ok=True)
+    for loc in locations(tile):
+        try:
+            prepared_peer.fetch(tile,out,loc,use_swarm=server_state.settings["network"].get("private_swarm",False),directory=cache_dir())
+            return
+        except Exception as ex:
+            out.seek(0);out.truncate()
+            server_state.event("Corpus Builder",f"Prepared peer {tile['sha256'][:12]} unavailable ({type(ex).__name__})","WARN",category="dataset")
+    raise ValueError("Prepared tile has no reachable owner; reconnect the worker that built it")
 
 
 def result(job_id):
-    directory=job_dir(job_id)
-    path=directory/"result.json"
+    path=job_dir(job_id)/"result.json"
     if not path.is_file():raise ValueError("Build has no completed manifest")
     return _read(path)
-
-
 def activate(job_id,budget=None,allow_partial=False):
     st=status(job_id)
     if st["status"] not in ("complete","underfilled"):
@@ -142,8 +464,8 @@ def activate(job_id,budget=None,allow_partial=False):
     source=registry.validate_source(report["source"])
     for tile in source["tiles"]:
         path=cache_dir()/tile["sha256"]
-        if not registry._verify_file(path,tile):
-            raise ValueError("Prepared corpus tile missing or corrupt; rebuild corpus")
+        if not registry._verify_file(path,tile) and not locations(tile):
+            raise ValueError("Prepared corpus tile unavailable; reconnect its owner worker")
     with server_state.lock:
         if server_state.active or server_state.jobs or server_state.merge_running:
             raise ValueError("Cannot activate a corpus while training or merge is active")
@@ -165,7 +487,7 @@ def activate(job_id,budget=None,allow_partial=False):
     return {"id":job_id,"clean_bytes":report["clean_bytes"],"tiles":report["tiles"],"token_budget":training["hf_dataset"]["token_budget"]}
 
 
-def tile_for_run(run_id,digest):
+def manifest_tile(run_id,digest):
     server_training.valid_run_id(run_id)
     if not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Invalid tile digest")
@@ -176,6 +498,9 @@ def tile_for_run(run_id,digest):
                if t.get("sha256")==digest and t.get("url")=="tns://prepared/"+digest),None)
     if tile is None:raise ValueError("Tile not in this run's prepared manifest")
     tile=registry.validate_tile(tile)
-    file=cache_dir()/digest
-    if not file.is_file() or file.stat().st_size!=tile["size_bytes"]:raise ValueError("Prepared tile missing")
-    return file
+    return tile
+
+
+def tile_for_run(run_id,digest):
+    tile=manifest_tile(run_id,digest)
+    return registry.fetch_tile(tile,cache_dir(),prepared_fetch=fetch_prepared)

@@ -22,10 +22,13 @@ import dataset
 import pairing
 import tokenizer
 import swarm
+import prepared_peer
+import corpus_worker
 
 PROTOCOL = 3
 _swarm_cache = None
 _swarm_key = None
+_prepared_peer = None
 
 def worker_swarm(job):
     global _swarm_cache, _swarm_key
@@ -321,6 +324,19 @@ def run(job):
         def fetch_prepared(tile,out):
             digest=tile["sha256"]
             path=f"/api/runs/{run_id}/prepared/{digest}"
+            # Origin owner serves directly first; the existing run swarm will
+            # announce the verified copy. The coordinator is HTTP fallback.
+            try:
+                owner_locations=json.loads(call(path+"/locations"))["locations"]
+            except Exception:
+                owner_locations=[]
+            for loc in owner_locations:
+                try:
+                    prepared_peer.fetch(tile,out,loc,use_swarm=config.load()["network"].get("private_swarm",False),
+                                        directory=Path(config.ROOT)/".tensornets"/"dataset_cache")
+                    return
+                except Exception:
+                    out.seek(0);out.truncate()
             # Each prepared tile is bounded; stream from coordinator without
             # downloading the whole corpus or exposing the origin credentials.
             req=urllib.request.Request(a.server+path,headers=_auth_headers())
@@ -331,13 +347,22 @@ def run(job):
                     if done>tile["size_bytes"]:raise ValueError("Prepared tile exceeded manifest size")
                     out.write(chunk)
             eventlog.emit("transfer","prepared_http","Prepared tile downloaded over HTTP",sha256=digest[:12],**eventlog.transfer_fields(done,tile["size_bytes"],started))
+        def acquire_bulk(tile,cache_dir,fetch):
+            path=cache.bulk(tile,cache_dir,fetch) if cache else fetch(tile,cache_dir)
+            if _prepared_peer and run_id and tile["url"].startswith("tns://prepared/"):
+                try:
+                    _prepared_peer.publish(tile)
+                    call(f"/api/runs/{run_id}/prepared/{tile['sha256']}/replica",{"name":a.name})
+                except Exception as ex:
+                    eventlog.emit("dataset","prepared_replica_failed","Verified local copy retained; replica announcement failed","WARN",error_type=type(ex).__name__)
+            return path
         def materialize(index):
             manifest = {**dataset_manifest, "shard_index": index}
             streamer = data_providers.HFManifestStreamer(
                 manifest, tok, cache_dir=cache_dir,
                 provenance_dir=(config.ROOT / "run" / run_id / "dataset_provenance") if run_id else None,
                 hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
-                bulk_fetch=cache.bulk if cache else None,
+                bulk_fetch=acquire_bulk,
                 bulk_cache_dir=Path(config.ROOT)/".tensornets"/"dataset_cache",
                 prepared_fetch=fetch_prepared,
             )
@@ -469,12 +494,19 @@ def heartbeat(stop, diagnostics=None):
 
 
 def main():
+    global _prepared_peer
     _init_cli()
+    try:
+        _prepared_peer=prepared_peer.Peer(a.server,config.ROOT/".tensornets",private_swarm=config.load()["network"].get("private_swarm",False))
+        print(f"Prepared corpus peer: {_prepared_peer.ip}:{_prepared_peer.http.server_port} (private, authenticated)",flush=True)
+    except Exception as ex:
+        print(f"Prepared corpus peer unavailable: {type(ex).__name__}; training still supported",flush=True)
     print(f"{a.name} running on {dev} · {caps['backend']} · {caps['device_name']}", flush=True)
     last_assignment = None
     pending_done = None
     while True:
         try:
+            if _prepared_peer is not None:_prepared_peer.set_swarm_enabled(config.load()["network"].get("private_swarm",False))
             if _swarm_cache is not None and not config.load()['network'].get('private_swarm', False):
                 worker_swarm({})
             if pending_done is not None:
@@ -482,11 +514,16 @@ def main():
                 pending_done = None
             if a.stop_file and Path(a.stop_file).exists():
                 break
-            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps}))
+            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":1 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
             assignment = data.get("assignment")
             if assignment != last_assignment:
                 print("Panel assignment:", assignment, flush=True)
                 last_assignment = assignment
+            if data.get("corpus_job"):
+                try:
+                    corpus_worker.run(data["corpus_job"],_prepared_peer,call,stop_file=a.stop_file)
+                except Exception as ex:
+                    print("Corpus preparation stopped:",eventlog.clean_text(ex,500),flush=True)
             if data["job"]:
                 pending_done = {"name": a.name}
                 job = data["job"]
@@ -517,6 +554,8 @@ def main():
         if a.once or (pending_done is None and a.stop_file and Path(a.stop_file).exists()):
             break
         time.sleep(3)
+    if _prepared_peer is not None:
+        _prepared_peer.close();_prepared_peer=None
 
 
 if __name__ == "__main__":

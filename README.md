@@ -354,13 +354,11 @@ training-token budget, then build, inspect actual acquisition and activate a
 completed corpus. A source exhausted below the target is labelled underfilled
 and requires explicit partial activation. Activation starts no training and
 clears the active-run pointer to avoid accidentally training experts against an
-old corpus. Prepared tiles must be present for preflight to pass.
+old corpus. Prepared tiles must have a local cache or a currently registered owner worker for preflight to pass.
 
 The default Wikimedia adapter discovers the newest **complete** monthly
 [MediaWiki Content File Export](https://wikitech.wikimedia.org/wiki/MediaWiki_Content_File_Exports)
-from `mediawiki_content_current`, resolves its official SHA256SUMS, downloads
-verified XML/BZ2 artifacts with range-resume support, parses latest main-namespace
-pages, skips redirects and strips wikitext markup. It retains page/revision
+from `mediawiki_content_current`, resolves its official SHA256SUMS, pins XML/BZ2 artifacts with their sizes and publisher hashes. Workers download them with range-resume support, parse latest main-namespace pages, skip redirects and strip wikitext markup. It retains page/revision
 information and source attribution. Wikimedia text is not public domain;
 respect the project and document licence (normally CC BY-SA 4.0).
 Raw inputs may be several GB larger than the clean text target; inspect disk
@@ -374,7 +372,7 @@ For catalogues that directly embed records rather than file URLs, map a `text` f
 Recognized raw formats are TXT, JSONL, gzip/bzip2 variants, Parquet, Gutenberg
 text and Wiki XML/BZ2. A source can specify an environment variable
 (`auth_env`) for a bearer credential; downloads require explicit
-`download_auth: true` and only receive the credential on the catalogue host.
+`download_auth: true` and a locally configured `TNS_CORPUS_*` environment variable on each downloading worker. The credential is only sent to the catalogue host.
 No credentials are included in run manifests. Unknown/restricted licences are
 skipped; a declared open licence must accurately describe the actual content.
 
@@ -400,17 +398,41 @@ skipped; a declared open licence must accurately describe the actual content.
 ]
 ```
 
-Source weights are approximate byte quotas, not training token weights.
-The importer downloads and checks publisher hashes when available; sources
-without hashes are explicitly recorded as observed TLS-acquired snapshots.
-It deduplicates normalized document text across the build using an on-disk
-SQLite index, retains per-record provenance, and emits deterministic compressed
-JSONL tiles (SHA-256, length, licence, language). The coordinator seeds prepared
-tiles on demand when private swarm is enabled; workers use the same verified
-CAS and fall back to authenticated run-scoped HTTP. The model pipeline still
-uses the existing dataset manifest/tokenizer/training contracts. Raw partial
-downloads are retained for resume; a resumed build reconstructs clean tiles
-from the verified raw cache. No public swarm or extra hosting service is needed.
+Source weights are approximate clean-byte quotas, not training token weights.
+The coordinator only enumerates and pins the origin manifest and assigns
+non-overlapping source-file groups to enabled, updated workers. It does not
+download raw files or build the complete prepared corpus itself. Inline JSON/CSV
+catalogues are the exception: the index already contains the records, so the
+bounded plan includes their text. Each worker downloads its assigned source
+files, verifies publisher hashes when available (unpinned input is explicitly
+recorded as an observed TLS snapshot), cleans the text, and keeps raw partial
+downloads and immutable prepared JSONL tiles in its own local cache.
+
+The coordinator's SQLite ledger accepts batches of normalized SHA-256 document
+hashes and byte counts, eliminating exact duplicate content across workers
+without receiving their text. Leases expire if a worker disappears; cancelled
+or failed jobs can resume from the pinned plan. Completed tasks are retained,
+unfinished tasks retry (preferably on the original worker), and unused byte
+quotas can be reassigned to sources with remaining content. A single indivisible
+compressed source file is assigned to one worker; multi-file exports are
+parallelized across available workers. If sources exhaust below the target, the
+result remains explicitly underfilled. The coordinator and workers are trusted
+peers, not Byzantine-proof validators; payload integrity is verified against
+the published tile hash at every acquisition.
+
+Prepared tiles remain on their producing workers. Consumers resolve the
+manifest's SHA-256 to a live private IPv4 owner, directly fetch from its
+authenticated per-tile HTTP listener, or use its private BitTorrent seed when
+swarm is enabled on both nodes. Verified copies are announced to the existing
+training swarm and registered as replica owners. The private peer listener is
+bound to the worker's route toward the coordinator, using a dynamically chosen
+TCP port (set `TNS_PREPARED_PORT` in the worker environment for a fixed port); ensure that trusted LAN/Tailnet peers can reach it. No public listener
+or public tracker is required. Keep at least one tile owner online; after a
+restart, the worker's persistent published cache is re-advertised. Legacy
+coordinator-built corpora still work. The coordinator may fetch individual
+tiles on demand for tokenizer sampling, evaluation/merge, or HTTP fallback;
+no full corpus is staged there at build time. Local worker mode naturally
+stores its assigned data on the same machine as the coordinator.
 
 Both the normal CLI and the approval-aware **agent harness** expose:
 ```bash

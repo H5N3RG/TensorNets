@@ -147,19 +147,33 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(server_state,"active_run_id",None)
     monkeypatch.setattr(server_state,"merge_running",False)
     origin,src,_=make_origin()
-    real=cb.build
-    monkeypatch.setattr(cb,"build",lambda spec,d,c,**kw:real(spec,d,c,fetcher_factory=factory(origin),**kw))
+    import prepared_peer, corpus_worker
+    real_plan=server_corpus.discover_plan
+    monkeypatch.setattr(server_corpus,"discover_plan",lambda spec,**kw:real_plan(spec,fetcher_factory=factory(origin),**kw))
+    monkeypatch.setattr(server_corpus,"_peers",{})
+    peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"builder-worker"/".tensornets")
     client=server.app.test_client();headers={"X-Token":server_state.TOKEN}
     assert client.post("/api/data/builder",json={"action":"start"}).status_code==403
     response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":{"target_bytes":2_000_000,"tile_bytes":1024*1024,"language":"de","sources":[src]}})
     assert response.status_code==200,response.data
     jid=response.json["id"]
     deadline=time.monotonic()+15
+    def call_worker(p,body=None):
+        with server.app.test_client() as c:
+            response=c.post(p,json=body,headers=headers)
+            assert response.status_code==200,response.data
+            return response.data
     while time.monotonic()<deadline:
+        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":3,"device":"cpu","corpus_protocol":1,"corpus_peer":peer.advertise()}))
+        if poll.get("corpus_job"):
+            corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
         state_now=client.get("/api/data/builder?id="+jid,headers=headers).json
         if state_now["status"]!="running":break
         time.sleep(.05)
     assert state_now["status"]=="complete",state_now
+    assert not server_corpus.cache_dir().exists()
+    assert len(list(peer.cache.iterdir()))>=2
+    assert not (server_corpus.job_dir(jid).parent/"raw").exists()
     import agent_tns
     import server_agent
     assert agent_tns.classify_tns_command("tns corpus build --target-gb 4")["mode"]=="write"
@@ -206,7 +220,8 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
         return res.data
     monkeypatch.setattr(node,"call",call)
     node.run(job)
-    assert paths and all("/prepared/" in p for p in paths)
+    assert all("/prepared/" in p for p in paths)
+    peer.close()
     checkpoint=run/rid/"trunk.pt"
     assert checkpoint.is_file()
     core.verify_checkpoint_arch(core.inspect_checkpoint_file(checkpoint)[0],training)
@@ -267,3 +282,168 @@ def test_prepared_swarm_seeds_from_coordinator_cas(tmp_path,monkeypatch):
             assert got.read_bytes()==raw
         finally:worker.close()
     finally:server_swarm.reset()
+
+
+def test_distributed_builder_two_workers_http_and_swarm(tmp_path,monkeypatch):
+    """Two genuine cache listeners, concurrent task claims, no central payload."""
+    import time
+    import urllib.request
+    import concurrent.futures
+    import config, server, server_state, server_corpus, prepared_peer, corpus_worker, eventlog
+    root=tmp_path/"coordinator";root.mkdir()
+    cfg=config.defaults();cfg["roles"]["coordinator"]=True
+    cfg["workers"]={n:{"enabled":True,"slot":0} for n in ("A","B","old")}
+    cfg["network"]["private_swarm"]=True
+    for attr,val in {"ROOT":root,"RUN":root/"run","settings":cfg,"active":{},"jobs":{},"nodes":{},"active_run_id":None}.items():
+        monkeypatch.setattr(server_state,attr,val)
+    monkeypatch.setattr(server_corpus,"_active",{})
+    monkeypatch.setattr(server_corpus,"_peers",{})
+    (root/"run").mkdir()
+    base="https://catalog.example.org"
+    def payload(first):
+        return gzip.compress("".join(json.dumps({"text":f"Record {i} "+("A clean training sentence about public research and history. "*21),"id":str(i),"language":"de","license":"cc0"})+"\n" for i in range(first,first+4200)).encode())
+    raw=[payload(0),payload(700)]
+    items=[{"url":f"/part{i}.jsonl.gz","sha256":hashlib.sha256(d).hexdigest(),"size":len(d),"language":"de","license":"cc0"} for i,d in enumerate(raw)]
+    origin=Origin({base+"/index.json":json.dumps({"items":items}).encode(),**{base+f"/part{i}.jsonl.gz":d for i,d in enumerate(raw)}})
+    real_plan=server_corpus.discover_plan
+    monkeypatch.setattr(server_corpus,"discover_plan",lambda spec,**kw:real_plan(spec,fetcher_factory=factory(origin),**kw))
+    hdr={"X-Token":server_state.TOKEN}
+    def call(path,body=None):
+        with server.app.test_client() as c:
+            r=c.get(path,headers=hdr) if body is None else c.post(path,json=body,headers=hdr)
+            assert r.status_code==200,r.data
+            return r.data
+    peers={n:prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/n,private_swarm=True) for n in ("A","B")}
+    try:
+        job=json.loads(call("/api/data/builder",{"action":"start","spec":{"target_bytes":4_000_000,"tile_bytes":1024*1024,
+              "language":"de","sources":[{"kind":"json","index_url":base+"/index.json"}]}}))
+        jid=job["id"]
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            st=json.loads(call("/api/data/builder?id="+jid))
+            if st["phase"]!="discover":break
+            time.sleep(.02)
+        assert st["phase"]=="waiting_workers",st
+        assert origin.calls==[(base+"/index.json",None)]
+        # Old workers and disabled workers cannot lease tasks.
+        assert not json.loads(call("/api/poll",{"name":"old","slot":0,"protocol":3,"device":"cpu"})).get("corpus_job")
+        tasks={}
+        for n,peer in peers.items():
+            reply=json.loads(call("/api/poll",{"name":n,"protocol":3,"corpus_protocol":1,"corpus_peer":peer.advertise()}))
+            tasks[n]=reply["corpus_job"]
+            assert tasks[n]
+        assert tasks["A"]["task_id"]!=tasks["B"]["task_id"]
+        assert tasks["A"]["items"][0]["url"]!=tasks["B"]["items"][0]["url"]
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            futures=[pool.submit(corpus_worker.run,tasks[n],peers[n],call,fetcher_factory=factory(origin)) for n in peers]
+            reports=[f.result(timeout=30) for f in futures]
+        report=server_corpus.result(jid)
+        assert report["complete"],report
+        assert report["duplicates"]>0
+        assert not server_corpus.cache_dir().exists()
+        assert len([p for p,_ in origin.calls if p.endswith(".jsonl.gz")])==2
+        seen=set();total=0
+        for worker_report,peer in zip(reports,peers.values()):
+            for tile in worker_report["source"]["tiles"]:
+                for _,data in reg.iter_tile_records(peer.cache/tile["sha256"],tile,"text"):
+                    assert data not in seen;seen.add(data);total+=len(data.encode())
+        assert total==report["clean_bytes"]
+        tile=reports[0]["source"]["tiles"][0]
+        location=server_corpus.locations(tile)[0]
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(f"http://{location['ip']}:{location['port']}/tile/{tile['sha256']}")
+        assert err.value.code==403
+        output=io.BytesIO()
+        prepared_peer.fetch(tile,output,location)
+        assert hashlib.sha256(output.getvalue()).hexdigest()==tile["sha256"]
+        # The owner is a real lazy seed. Verify a genuine private torrent,
+        # not silent fallback; then close and re-register it on a new port.
+        pytest.importorskip("libtorrent")
+        events=[];real_emit=eventlog.emit
+        def emit(*args,**kw):
+            events.append(args[1]);return real_emit(*args,**kw)
+        monkeypatch.setattr(eventlog,"emit",emit)
+        output=io.BytesIO();directory=tmp_path/"download";directory.mkdir()
+        prepared_peer.fetch(tile,output,location,use_swarm=True,directory=directory)
+        assert hashlib.sha256(output.getvalue()).hexdigest()==tile["sha256"]
+        assert "peer_verified" in events and "prepared_seed_fallback" not in events
+        owner=peers["A"];owner.close()
+        peers["A"]=prepared_peer.Peer("http://127.0.0.1:8700",owner.root,private_swarm=True)
+        call("/api/poll",{"name":"A","protocol":3,"corpus_protocol":1,"corpus_peer":peers["A"].advertise()})
+        output=io.BytesIO();prepared_peer.fetch(tile,output,server_corpus.locations(tile)[0])
+        assert hashlib.sha256(output.getvalue()).hexdigest()==tile["sha256"]
+    finally:
+        for peer in peers.values():peer.close()
+
+
+def test_corpus_lease_cancel_resume_and_expiry(tmp_path,monkeypatch):
+    import time
+    import server_corpus as sc, server_state, config
+    cfg=config.defaults();cfg["roles"]["coordinator"]=True
+    monkeypatch.setattr(server_state,"ROOT",tmp_path)
+    monkeypatch.setattr(server_state,"settings",cfg)
+    monkeypatch.setattr(sc,"_active",{})
+    monkeypatch.setattr(sc,"_peers",{})
+    origin,src,_=make_origin()
+    real=sc.discover_plan
+    monkeypatch.setattr(sc,"discover_plan",lambda spec,**kw:real(spec,fetcher_factory=factory(origin),**kw))
+    info=sc.start({"target_bytes":2_000_000,"tile_bytes":1024*1024,"sources":[src]})
+    jid=info["id"]
+    deadline=time.monotonic()+5
+    while sc.status(jid)["phase"]=="discover" and time.monotonic()<deadline: time.sleep(.01)
+    assert sc.status(jid)["phase"]=="waiting_workers"
+    sc.register_peer("A","127.0.0.1",{"port":12000,"key":"1"*64})
+    sc.register_peer("B","127.0.0.1",{"port":12001,"key":"2"*64})
+    task=sc.poll("A")
+    base={"build_id":jid,"task_id":task["task_id"],"name":"A","lease":task["lease"]}
+    payload={"action":"claim","documents":[["a"*64,1000]]}
+    assert sc.worker_action({**base,**payload})["documents"]==[True]
+    assert sc.worker_action({**base,**payload})["documents"]==[True]
+    sc.cancel(jid);assert sc.worker_action({**base,**payload})["cancelled"]
+    sc.resume(jid)
+    assert len(origin.calls)==2 # index and its next page, never rediscovered
+    task2=sc.poll("A")
+    assert task2["lease"]!=task["lease"]
+    sc._active[jid]["tasks"][0]["deadline"]=time.monotonic()-1
+    task3=sc.poll("B")
+    assert task3["lease"]!=task2["lease"]
+    assert sc.worker_action({**base,**payload})["cancelled"]
+    assert sc.worker_action({**base,"lease":task3["lease"],"name":"B",**payload})["documents"]==[True]
+    sc.cancel(jid)
+
+
+def test_underfill_quota_is_reassigned_without_rescanning_origins(tmp_path,monkeypatch):
+    import time
+    import config, server_corpus as sc, server_state, prepared_peer, corpus_worker
+    cfg=config.defaults();cfg["roles"]["coordinator"]=True
+    monkeypatch.setattr(server_state,"ROOT",tmp_path/"coord")
+    monkeypatch.setattr(server_state,"settings",cfg)
+    monkeypatch.setattr(sc,"_active",{})
+    monkeypatch.setattr(sc,"_peers",{})
+    base="https://catalog.example.org"
+    def payload(first,n):
+        return gzip.compress("".join(json.dumps({"text":f"Record {i} "+("Text with distinctive content for the corpus and provenance. "*24),"language":"de","license":"cc0"})+"\n" for i in range(first,first+n)).encode())
+    raw=[payload(0,20),payload(1000,2500)]
+    src={"kind":"json","index_url":base+"/index"}
+    items=[{"url":f"/part{i}.jsonl.gz","sha256":hashlib.sha256(d).hexdigest(),"size":len(d),"language":"de","license":"cc0"} for i,d in enumerate(raw)]
+    origin=Origin({base+"/index":json.dumps({"items":items}).encode(),**{base+f"/part{i}.jsonl.gz":d for i,d in enumerate(raw)}})
+    real=sc.discover_plan
+    monkeypatch.setattr(sc,"discover_plan",lambda spec,**kw:real(spec,fetcher_factory=factory(origin),**kw))
+    peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"worker")
+    try:
+        job=sc.start({"target_bytes":2_500_000,"tile_bytes":1024*1024,"sources":[src]})
+        jid=job["id"];deadline=time.monotonic()+15
+        sc.register_peer("A","127.0.0.1",peer.advertise())
+        def call(_,payload):return json.dumps(sc.worker_action(payload,ip="127.0.0.1")).encode()
+        while time.monotonic()<deadline:
+            task=sc.poll("A")
+            if task:corpus_worker.run(task,peer,call,fetcher_factory=factory(origin))
+            st=sc.status(jid)
+            if st["status"]!="running":break
+            time.sleep(.01)
+        assert st["status"]=="complete",st
+        assert len(st["tasks"])==3
+        assert len([p for p,_ in origin.calls if p.endswith(".jsonl.gz")])==2
+        assert st["duplicates"]>0
+        assert not sc.cache_dir().exists()
+    finally:peer.close()

@@ -74,11 +74,11 @@ class H:
             except Exception:
                 return s.send({"error": "Private swarm unavailable; use existing HTTP/source transport"}, code=503)
 
-        prepared_match = re.fullmatch(r"/api/runs/([^/]+)/prepared/([0-9a-f]{64})",u.path)
+        prepared_match = re.fullmatch(r"/api/runs/([^/]+)/prepared/([0-9a-f]{64})(/locations|/replica)?",u.path)
         if prepared_match:
-            if request.method!="GET":return s.send({"error":"Method not allowed"},code=405)
+            rid,digest,operation=prepared_match.groups()
+            if request.method!=("POST" if operation=="/replica" else "GET"):return s.send({"error":"Method not allowed"},code=405)
             if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
-            rid,digest=prepared_match.groups()
             if not server_auth.is_admin_token():
                 peer=request.headers.get("X-Peer-Id","")
                 with server_state.lock:
@@ -86,9 +86,35 @@ class H:
                 if not authorized:return s.send({"error":"No authorized active job"},code=403)
             try:
                 import server_corpus
+                if operation=="/replica":
+                    d=request.get_json(force=True);peer=request.headers.get("X-Peer-Id","")
+                    name=server_training.valid_name(d.get("name"))
+                    with server_state.lock:
+                        if peer:
+                            name=next((wn for wn,wp in server_state.settings["workers"].items() if wp.get("peer_id")==peer),name)
+                        job=server_state.active.get(name,{})
+                        if job.get("run_id")!=rid:return s.send({"error":"No active job"},code=403)
+                    server_corpus.remember_replica(server_corpus.manifest_tile(rid,digest),name,peer,request.remote_addr)
+                    return s.send({"ok":True})
+                if operation=="/locations":
+                    return s.send({"locations":server_corpus.locations(server_corpus.manifest_tile(rid,digest))})
                 return send_file(server_corpus.tile_for_run(rid,digest),mimetype="application/octet-stream",conditional=False)
             except ValueError as ex:
                 return s.send({"error":str(ex)},code=404)
+
+        if u.path=="/api/data/builder/worker":
+            if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
+            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
+            import server_corpus
+            try:
+                body=request.get_json(force=True)
+                reply=server_corpus.worker_action(body,request.headers.get("X-Peer-Id",""),request.remote_addr)
+                if reply.get("accepted"):
+                    with server_state.lock:
+                        if body.get("name") in server_state.nodes:server_state.nodes[body["name"]]["seen"]=time.time()
+                return s.send(reply)
+            except (ValueError,KeyError,TypeError) as ex:
+                return s.send({"error":str(ex)},code=400)
 
         if u.path=="/api/data/builder":
             if not server_auth.is_admin_token():return s.send({"error":"Invalid token"},code=403)
@@ -548,6 +574,7 @@ class H:
                 server_workers._sync_all_approved_radar_workers()
                 now = time.time()
                 newly_offline = []
+                import server_corpus
                 with server_state.lock:
                     roster = {}
                     for n, pref in server_state.settings["workers"].items():
@@ -560,6 +587,7 @@ class H:
                             **pref,
                             "online": now - v.get("seen", 0) < 15,
                             "busy": server_state.active.get(n),
+                            "corpus_busy":server_corpus.worker_status(n),
                             "error": server_state.worker_errors.get(n, ""),
                         }
                     snap_run_id = server_state.active_run_id
@@ -764,8 +792,9 @@ class H:
                 with server_state.lock:
                     if name not in server_state.settings["workers"]:
                         return s.send({"error": "Worker not registered"}, code=404)
-                    if name in server_state.active:
-                        return s.send({"error": "Worker is still training"}, code=409)
+                    import server_corpus
+                    if name in server_state.active or server_corpus.worker_busy(name):
+                        return s.send({"error": "Worker is training or preparing a corpus"}, code=409)
                     workers = {**server_state.settings["workers"], name: {**server_state.settings["workers"][name], "slot": slot, "enabled": enabled}}
                     config.save({**server_state.settings, "workers": workers})
                     server_state.settings["workers"] = workers
@@ -808,8 +837,14 @@ class H:
                         caps = previous_caps
                     if caps is not None:
                         server_state.nodes[name]["capabilities"] = caps
+                    import server_corpus
+                    # Bind advertised cache listener to the authenticated worker and observed private IP.
+                    peer_matches = not req_peer_id or pref.get("peer_id") == req_peer_id
+                    if peer_matches and d.get("corpus_protocol")==1:
+                        server_corpus.register_peer(name,request.remote_addr,d.get("corpus_peer"),req_peer_id)
                     can_take = (
-                        pref["enabled"]
+                        peer_matches and pref["enabled"]
+                        and not server_corpus.worker_busy(name)
                         and name not in server_state.active
                         and (name != server_state.local_worker_name or (server_state.settings["roles"]["worker"] and server_state.settings["roles"]["worker_target"] == "local"))
                     )
@@ -824,7 +859,8 @@ class H:
                         server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
-                    return s.send({"job": job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
+                    corpus_job = server_corpus.poll(name,req_peer_id) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol")==1 else None
+                    return s.send({"job": job, "corpus_job": corpus_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)
                 name = server_training.valid_name(d["name"])
@@ -837,6 +873,8 @@ class H:
                     if name in server_state.nodes:
                         server_state.nodes[name]["seen"] = time.time()
                         server_workers.store_capabilities(name, d)
+                        import server_corpus
+                        server_corpus.touch_peer(name,request.remote_addr,req_peer_id)
                         server_state.ingest_worker_diagnostics(name, server_state.active.get(name), d.get("diagnostics"), req_peer_id, request.headers.get("X-Peer-Secret", ""))
                 return s.send({})
             if u.path == "/api/progress":

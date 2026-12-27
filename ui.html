@@ -308,7 +308,7 @@
 
 <div class="card" id="corpus-builder-card" style="margin-bottom:16px">
   <h2>Corpus Builder</h2>
-  <p class="muted">Discover public catalog files, download once, clean and deduplicate text, and publish verified tiles to your training swarm. A build does not start training.</p>
+  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training.</p>
   <div class="grid">
     <label class="field">Clean corpus target (GB)<input id="cb-target" type="number" min="0.001" max="64" step="any" value="4"></label>
     <label class="field">Language (empty = any)<input id="cb-language" value="de" placeholder="de"></label>

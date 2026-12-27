@@ -118,10 +118,16 @@ def _record_run_tokenizer(rdir, tok, source):
 
 
 def _swarm_bulk_fetch(run_dir):
-    if run_dir is None or not server_state.settings["network"].get("private_swarm", False):
-        return None
     import server_swarm
-    return lambda tile, cache, fetch: server_swarm.coordinator_bulk_fetch(run_dir, tile, cache, fetch)
+    import server_corpus
+    import dataset_registry
+    def acquire(tile,cache,fetch):
+        if tile["url"].startswith("tns://prepared/"):
+            fetch=lambda t,c:dataset_registry.fetch_tile(t,c,prepared_fetch=server_corpus.fetch_prepared)
+        if run_dir is not None and server_state.settings["network"].get("private_swarm",False):
+            return server_swarm.coordinator_bulk_fetch(run_dir,tile,cache,fetch)
+        return fetch(tile,cache)
+    return acquire
 
 
 def prepare_run_tokenizer(training, run_dir):
@@ -157,7 +163,7 @@ def prepare_run_tokenizer(training, run_dir):
         samples = data_providers.sample_hf_manifest_text(
             manifest,
             hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
-            **({"bulk_fetch": _swarm_bulk_fetch(rdir)} if server_state.settings["network"].get("private_swarm", False) else {}),
+            bulk_fetch=_swarm_bulk_fetch(rdir),
             **({"bulk_cache_dir":Path(server_state.ROOT)/".tensornets"/"dataset_cache"} if any(src.get("provider")=="bulk" for src in manifest["sources"]) else {}),
         )
         if not samples:
@@ -202,15 +208,12 @@ def corpus_ready(training=None):
     if is_hf_provider(t):
         hf = t.get("hf_dataset") or {}
         sources=hf.get("sources") or []
-        # A prepared corpus is not merely a remote index: all manifest tiles
-        # must actually exist on the coordinator before the run can start.
+        # Each prepared tile must have a local cache or a currently registered owner.
+        import server_corpus
         for src in sources:
             for tile in src.get("tiles",[]):
                 if str(tile.get("url","")).startswith("tns://prepared/"):
-                    path=Path(server_state.ROOT)/".tensornets"/"dataset_cache"/tile["sha256"]
-                    try:
-                        if not path.is_file() or path.stat().st_size!=tile["size_bytes"]:return False
-                    except OSError:return False
+                    if not server_corpus.tile_ready(tile):return False
         return bool(sources)
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
@@ -749,7 +752,8 @@ def enqueue_training_job(d):
             return {"error": "Local coordinator is running inference"}, 409
         if name == server_state.local_worker_name and (not role["worker"] or role["worker_target"] != "local"):
             return {"error": "Local worker is disabled or changing roles"}, 409
-        if name in server_state.active or name in server_state.jobs or server_state.merge_running:
+        import server_corpus
+        if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
             return {"error": "Worker or merge is busy"}, 409
         t = server_state.settings["training"]
         ah = config.arch_hash(t)
@@ -903,7 +907,8 @@ def enqueue_training_job(d):
     if dataset_manifest is not None:
         job_payload["dataset_manifest"] = dataset_manifest
     with server_state.lock:
-        if name in server_state.active or name in server_state.jobs or server_state.merge_running:
+        import server_corpus
+        if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
             return {"error": "Worker or merge is busy"}, 409
         if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
             return {"error": "This part of the model is already training"}, 409
