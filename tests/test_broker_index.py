@@ -336,9 +336,11 @@ def test_ui_assets_include_index_view(isolated_server, monkeypatch):
     page = http.get("/")
     assert page.status_code == 200
     html = page.get_data(as_text=True)
-    assert 'data-net-tab="index"' in html and 'id="net-panel-index"' in html
-    assert 'id="bidx-search"' in html
-    assert "join" not in html[html.index('id="net-panel-index"'):html.index('id="net-panel-bind"')].lower()
+    assert 'data-net-tab="broker"' in html and 'id="net-panel-broker"' in html
+    assert 'id="bidx-card"' in html and 'id="bidx-search"' in html
+    bidx_start = html.index('id="bidx-card"')
+    bidx_end = html.index('data-collapsible="fed-coord"', bidx_start)
+    assert "join" not in html[bidx_start:bidx_end].lower()
     js = http.get("/assets/app.js")
     css = http.get("/assets/app.css")
     assert js.status_code == 200 and css.status_code == 200

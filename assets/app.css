@@ -308,10 +308,9 @@ p {
   display:none
 }
 
-#net-panel-radar,
-#net-panel-federation,
-#net-panel-index,
-#net-panel-bind,
+#net-panel-connections,
+#net-panel-broker,
+#net-panel-security,
 #data-panel-local,
 #data-panel-hf {
   flex:1 1 auto;
@@ -320,10 +319,9 @@ p {
   flex-direction:column
 }
 
-#net-panel-radar[hidden],
-#net-panel-federation[hidden],
-#net-panel-index[hidden],
-#net-panel-bind[hidden],
+#net-panel-connections[hidden],
+#net-panel-broker[hidden],
+#net-panel-security[hidden],
 #data-panel-local[hidden],
 #data-panel-hf[hidden] {
   display:none
@@ -1454,6 +1452,8 @@ details.advanced h3 {
 .bidx-run{margin:0 0 6px}
 .bidx-run:last-child{margin-bottom:0}
 .bidx-empty{padding:18px;border:1px dashed var(--border,#2a2f3a);border-radius:8px;text-align:center}
+.bidx-fix-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px}
+.advanced-tokens-details{border-top:1px solid var(--border,#2a2f3a);padding-top:12px}
 
 
 /* ---- Modular Hugging Face Data Provider ---- */

@@ -315,3 +315,44 @@ def test_switch_connection_role_and_apply_network_preserves_broker_urls(isolated
     assert server_state.settings["broker"]["enabled"] is False
     assert server_state.settings["broker"]["urls"] == []
     assert disc.get_json()["connections"] == []
+
+
+def test_network_ui_three_tab_structure_and_clean_forms(isolated_net_server, monkeypatch):
+    monkeypatch.setattr(server_state, "ROOT", ROOT)
+    http = server.app.test_client()
+    html = http.get("/").get_data(as_text=True)
+    js = http.get("/assets/app.js").get_data(as_text=True)
+    css = http.get("/assets/app.css").get_data(as_text=True)
+
+    # Exactly three Network sub-tabs: Connections, Broker, Security & Access
+    for tab in ("connections", "broker", "security"):
+        assert f'data-net-tab="{tab}"' in html
+        assert f'id="net-panel-{tab}"' in html
+        assert f'#net-panel-{tab}' in css
+    for old_tab in ("radar", "federation", "index", "bind"):
+        assert f'data-net-tab="{old_tab}"' not in html
+        assert f'id="net-panel-{old_tab}"' not in html
+
+    # Removed duplicate / stale controls
+    assert 'id="fed-enabled"' not in html
+    assert 'id="masters"' not in html
+    assert 'id="master-index"' not in html
+    assert 'id="remote-coordinator-card"' not in html
+    assert 'id="remote-coordinator-link-card"' in html
+
+    # Tokens live inside a collapsed <details> under Security & Access
+    sec_html = html[html.index('id="net-panel-security"'):html.index('id="page-data"')]
+    assert '<details id="security-advanced-tokens"' in sec_html
+    assert '<details id="security-advanced-tokens" open' not in sec_html
+    adv_html = sec_html[sec_html.index('id="security-advanced-tokens"'):]
+    assert 'id="fed-broker-token"' in adv_html
+    assert 'id="adv-broker-token-form"' in adv_html
+    assert 'id="remote-form"' in adv_html
+
+    # Fresh-state form syncing without stale one-shot locks
+    assert "fedFormLoaded" not in js
+    assert "radarFwLoaded" not in js
+    assert "isEditingForm" in js
+    assert "/api/connections/activate" in js
+    assert "/api/connections/switch-role" in js
+    assert "/api/connections/disconnect" in js

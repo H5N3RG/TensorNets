@@ -351,7 +351,7 @@ class UiSanityTest(unittest.TestCase):
             'id="training-experts"', 'id="expert-add"', 'id="training-arch-hash"', 'id="training-save"',
             'id="steps-override"', 'id="load-sample"', 'id="arch-experts"',
             "/api/schema", "/api/presets", "/api/presets/apply", "/api/samples", "/api/corpus/sample",
-            "Broker servers", "Load starter corpus",
+            "Broker Index", "Load starter corpus",
         ):
             self.assertIn(needle, self.combined, needle)
         for legacy in ("['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):
