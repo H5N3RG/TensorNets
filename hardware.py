@@ -33,9 +33,9 @@ MPS_MIN_DISK_GIB = 4.0
 
 TORCH_WHEEL_INFO = {
     "cuda": {
-        "index_url": "https://download.pytorch.org/whl/cu124",
+        "index_url": "",
         "wheel_size_mb": 2800,
-        "label": "CUDA (cu124)",
+        "label": "CUDA (wheel selection at install time)",
     },
     "rocm": {
         "index_url": os.environ.get("TN_TORCH_ROCM_INDEX", "https://download.pytorch.org/whl/rocm6.3"),
@@ -58,6 +58,71 @@ TORCH_WHEEL_INFO = {
         "label": "Lightweight CPU",
     },
 }
+
+
+# Official published CUDA wheel families. Ordering is descending and capped by
+# nvidia-smi's supported CUDA runtime, not the locally installed nvcc toolkit.
+CUDA_CHANNELS = ((13, 5), (13, 4), (13, 2), (13, 0), (12, 9), (12, 8),
+                 (12, 6), (12, 4), (12, 1), (11, 8))
+TORCH_INDEX_ROOT = "https://download.pytorch.org/whl"
+
+
+def cuda_wheel_candidates(nvidia):
+    override = os.environ.get("TN_TORCH_CUDA_INDEX", "").strip()
+    if override:
+        return [override]
+    gpus = nvidia.get("gpus") or []
+    if not gpus or not nvidia.get("driver_usable"):
+        return []
+    # All detected CUDA devices must be compatible. Unknown older architectures
+    # are treated conservatively instead of guessing that CUDA 13 supports them.
+    capacities = [g.get("compute_cap") for g in gpus]
+    known = [cc for cc in capacities if cc is not None]
+    if known and min(known) < CUDA_MIN_COMPUTE_CAP:
+        return []
+    legacy = len(known) != len(capacities) or min(known, default=0) < 7.5
+    match = re.fullmatch(r"(\d+)\.(\d+)", str(nvidia.get("cuda_version") or ""))
+    if match:
+        ceiling = tuple(map(int, match.groups()))
+    else:
+        # Without the driver's CUDA version we cannot reliably choose a wheel.
+        return []
+    if legacy:
+        ceiling = min(ceiling, (12, 6))
+    return [f"{TORCH_INDEX_ROOT}/cu{major}{minor}" for major, minor in CUDA_CHANNELS
+            if (major, minor) <= ceiling]
+
+
+def resolve_cuda_wheel(nvidia, python=sys.executable, *, runner=None):
+    """Probe the real target Python's pip tags, without downloading a wheel.
+
+    Only official CUDA indexes are considered by default. A deliberate override
+    is respected and never silently replaced. No silent CPU fallback.
+    """
+    candidates = cuda_wheel_candidates(nvidia)
+    version = platform.python_version()
+    if not candidates:
+        raise RuntimeError("No compatible CUDA channel from the NVIDIA driver/GPU. "
+                           "Check nvidia-smi or set TN_TORCH_CUDA_INDEX explicitly.")
+    runner = runner or _run_cmd
+    failures = []
+    for index in candidates:
+        print(f"Checking CUDA torch wheel for Python {version}: {index}", file=sys.stderr)
+        cmd = [python, "-m", "pip", "--disable-pip-version-check", "--isolated",
+               "index", "versions", "torch", "--only-binary=:all:",
+               "--index-url", index, "--timeout", "8", "--retries", "1"]
+        rc, stdout, stderr = runner(cmd, timeout=30)
+        if rc == 0 and re.search(r"(?m)^torch\s+\(", stdout, re.I):
+            return index
+        if "No matching distribution found" in stderr or "No matching distribution found" in stdout:
+            failures.append(f"{index}: no compatible wheel")
+        else:
+            failures.append(f"{index}: index unavailable or pip probe failed")
+    raise RuntimeError(f"No compatible CUDA Torch wheel for Python {version}. "
+                       + "; ".join(failures)
+                       + ". Check network/Python support; use a supported Python (PYTHON=python3.12), "
+                         "upgrade the NVIDIA driver if required, or deliberately select --backend cpu.")
+
 
 
 def _run_cmd(cmd: list[str], timeout: float = 4.0) -> tuple[int, str, str]:
@@ -374,7 +439,7 @@ def probe_amd() -> dict[str, Any]:
         rc, out, _ = _run_cmd(["lspci"])
         if rc == 0 and out:
             for line in out.splitlines():
-                if re.search(r"(VGA|Display|3D)", line, re.I) and re.search(r"(AMD|ATI|Radeon|Instinct)", line, re.I):
+                if re.search(r"(VGA|Display|3D)", line, re.I) and re.search(r"\b(?:AMD|ATI|Radeon|Instinct)\b|Advanced Micro Devices", line, re.I):
                     name = line.split(":", 2)[-1].strip()
                     gpus.append({"name": name, "vram_mib": None, "arch": None})
 
@@ -566,7 +631,14 @@ def recommend_backend(probes: dict[str, Any]) -> dict[str, Any]:
                 "lightweight CPU PyTorch is installed for training and Vulkan is noted for future lightweight inference backends."
             )
 
-    wheel = TORCH_WHEEL_INFO[selected]
+    wheel = dict(TORCH_WHEEL_INFO[selected])
+    if selected == "cuda":
+        candidates = cuda_wheel_candidates(nvidia)
+        if candidates:
+            wheel["index_url"] = candidates[0]
+            wheel["label"] = f"CUDA ({candidates[0].rsplit('/', 1)[-1]}, checked during install)"
+        else:
+            warnings.append("CUDA wheel channel could not be inferred; installer will request a supported driver or explicit index.")
     return {
         "backend": selected,
         "label": wheel["label"],
@@ -711,9 +783,17 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="TensorNets stdlib-only hardware & backend audit")
     p.add_argument("--prefix", default=None, help="Install prefix path for free disk space check")
     p.add_argument("--json", action="store_true", help="Print JSON report")
+    p.add_argument("--resolve-cuda-wheel", action="store_true", help="Resolve a compatible CUDA wheel index using this Python and pip")
     p.add_argument("--backend-only", action="store_true", help="Print only the recommended PyTorch backend")
     args = p.parse_args(argv)
 
+    if args.resolve_cuda_wheel:
+        try:
+            print(resolve_cuda_wheel(probe_nvidia()))
+            return 0
+        except RuntimeError as ex:
+            print(f"CUDA wheel selection failed: {ex}", file=sys.stderr)
+            return 1
     report = audit_hardware(prefix=args.prefix)
     if args.backend_only:
         print(report["recommendation"]["backend"])

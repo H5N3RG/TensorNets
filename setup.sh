@@ -159,7 +159,16 @@ install_torch() {
   fi
   case "$want" in
     cpu)  "$py_bin" -m pip install --index-url https://download.pytorch.org/whl/cpu torch;;
-    cuda) "$py_bin" -m pip install --index-url "${TN_TORCH_CUDA_INDEX:-https://download.pytorch.org/whl/cu124}" torch;;
+    cuda)
+      local cuda_index
+      cuda_index=$("$py_bin" "$SOURCE_DIR/hardware.py" --resolve-cuda-wheel) || return 1
+      echo "Selected CUDA wheel index: $cuda_index"
+      "$py_bin" -m pip --isolated install --only-binary=:all: --index-url "$cuda_index" torch
+      "$py_bin" -c 'import torch; assert torch.cuda.is_available(), "CUDA wheel installed, but NVIDIA runtime is unavailable"; x=torch.ones(1, device="cuda"); assert (x+1).item()==2; print("CUDA verified:", torch.__version__, torch.cuda.get_device_name(0))' || {
+        echo "CUDA runtime smoke test failed. Check NVIDIA driver and CUDA wheel compatibility; CPU was not installed automatically." >&2
+        return 1
+      }
+      ;;
     rocm) "$py_bin" -m pip install --index-url "${TN_TORCH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm6.3}" torch;;
     xpu)  "$py_bin" -m pip install --index-url "${TN_TORCH_XPU_INDEX:-https://download.pytorch.org/whl/xpu}" torch;;
     mps)  "$py_bin" -m pip install torch;;

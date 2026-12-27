@@ -82,6 +82,16 @@ tns update --check                # Show installed vs. remote commit without cha
 tns uninstall [--purge]           # Remove CLI shim, systemd unit, and optionally data
 ```
 
+CUDA installation selects an official PyTorch wheel channel from the NVIDIA
+driver's supported CUDA version and detected compute capability, then probes
+wheel availability for the actual virtualenv Python before installing.
+Older GPUs stay on compatible CUDA 12 channels. The installer verifies a real
+CUDA tensor operation before continuing rather than silently switching to CPU.
+If no matching wheel exists, select a supported Python with
+`PYTHON=python3.12`, deliberately choose `--backend cpu`, or supply
+`TN_TORCH_CUDA_INDEX` to override the CUDA channel.
+
+
 On first visit to the Web UI (when `setup_completed` is false), the **First-Run Setup Wizard** opens automatically to walk through Hardware Audit, Instance Name & Role, Training Preset, Network & Firewall, and optional Agent setup. It can be skipped or re-opened anytime from the sidebar or **Instance identity & roles**.
 
 ### Checkpoint upload limit
