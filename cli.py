@@ -743,28 +743,20 @@ def cmd_init(args):
     print(f"  Firewall : mode={cfg['firewall']['mode']}, max_peers={cfg['firewall']['max_peers']}")
     label, url = _role_endpoint(role, cfg)
     print(f"  {label:<9}: {url}")
-    if role == "worker":
-        print("  Note     : Worker-only mode has no Web UI. Run 'tns start --role coordinator' for the Web UI panel.")
     print(f"  Token    : {tok}")
+    if role == "broker":
+        print(f"  Broker   : {config.broker_token()}")
     print("  Next     : run 'tns start' to launch the server.")
     return 0
 
 
 
 def _role_endpoint(role, cfg, port_override=None):
-    """Return (label, url) for the endpoint a role actually serves."""
-    net = cfg.get("network", {})
-    if role == "worker":
-        host = net.get("bind_host") or net.get("advertise_host") or "127.0.0.1"
-        port = port_override if port_override is not None else net.get("port", 8700)
-        return "Worker RPC", f"http://{host}:{port}"
-    if role == "broker":
-        host = net.get("bind_host") or net.get("advertise_host") or "127.0.0.1"
-        if port_override is not None:
-            port = int(port_override)
-        else:
-            port = (cfg.get("broker") or {}).get("listen_port", 8710)
-        return "Broker API", f"http://{host}:{port}"
+    """Return (label, url) for the Web UI panel served by server.py for every role."""
+    if port_override is not None:
+        net = cfg.get("network", {})
+        host = net.get("advertise_host") or net.get("bind_host") or "127.0.0.1"
+        return "Panel", f"http://{host}:{int(port_override)}"
     return "Panel", config.panel_url(cfg)
 
 
@@ -832,6 +824,25 @@ def cmd_start(args):
         ):
             cfg["roles"]["worker_target"] = "local"
             cfg_changed = True
+    elif explicit_role == "worker":
+        desired_roles = {
+            **cfg["roles"],
+            "coordinator": False,
+            "worker": True,
+            "worker_target": "remote",
+        }
+        if cfg["roles"] != desired_roles:
+            cfg["roles"] = desired_roles
+            cfg_changed = True
+    elif explicit_role == "broker":
+        desired_roles = {
+            **cfg["roles"],
+            "coordinator": False,
+            "broker": True,
+        }
+        if cfg["roles"] != desired_roles:
+            cfg["roles"] = desired_roles
+            cfg_changed = True
 
     port = getattr(args, "port", None)
     host = getattr(args, "host", None)
@@ -854,18 +865,10 @@ def cmd_start(args):
             print(f"  Token : {config.token()}")
             return 0
 
-    if role == "broker":
-        script = str(config.ROOT / "broker.py")
-        cmd = [sys.executable, "-u", script]
-        if port is not None:
-            cmd += ["--port", str(port)]
-    elif role == "worker":
-        script = str(config.ROOT / "node.py")
-        bind = f"{host or cfg['network']['bind_host']}:{port or cfg['network']['port']}"
-        cmd = [sys.executable, "-u", script, "--listen", bind]
-    else:
-        script = str(config.ROOT / "server.py")
-        cmd = [sys.executable, "-u", script]
+    # Always launch server.py so the Web UI panel and role-appropriate APIs
+    # are reachable regardless of start role (coordinator, worker, broker, or combinations).
+    script = str(config.ROOT / "server.py")
+    cmd = [sys.executable, "-u", script]
 
     if foreground:
         os.execv(sys.executable, cmd)
@@ -874,13 +877,11 @@ def cmd_start(args):
     if existing:
         running_role = existing.get("role") or role
         print(f"TensorNets is already running (pid {existing['pid']}, role={running_role}).")
-        if running_role == "coordinator":
-            print(f"  Panel : {config.panel_url(cfg)}")
-            print(f"  Token : {config.token()}")
-        elif running_role == "broker":
-            label, url = _role_endpoint("broker", cfg, port_override=port)
-            print(f"  {label} : {url}")
-            print(f"  Token : {config.broker_token()}")
+        label, url = _role_endpoint(running_role, cfg, port_override=port)
+        print(f"  {label} : {url}")
+        print(f"  Token : {config.token()}")
+        if running_role == "broker" or cfg["roles"].get("broker"):
+            print(f"  Broker Token : {config.broker_token()}")
         return 0
 
     config.ensure_state()
@@ -918,12 +919,9 @@ def cmd_start(args):
     print(f"Started TensorNets ({role}) in background (pid {proc.pid}).")
     label, url = _role_endpoint(role, cfg, port_override=port)
     print(f"  {label} : {url}")
-    if role == "coordinator":
-        print(f"  Token : {config.token()}")
-    elif role == "broker":
-        print(f"  Token : {config.broker_token()}")
-    if role == "worker":
-        print("  Note  : Worker-only mode has no Web UI. Run 'tns start --role coordinator' for the Web UI panel.")
+    print(f"  Token : {config.token()}")
+    if role == "broker" or cfg["roles"].get("broker"):
+        print(f"  Broker Token : {config.broker_token()}")
     print(f"  Logs  : {SERVICE_LOG_FILE}")
     return 0
 

@@ -247,7 +247,7 @@ class H:
                     server_state.pair_window.clear()
                 server_state.event("Instance", f"Remote coordinator {address}: {'Registration confirmed' if tok else 'Target saved'}")
                 return s.send(server_workers.role_status())
-            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/federation/status", "/api/federation/config", "/api/federation/inference/models", "/api/federation/index"} and not server_state.settings["roles"]["coordinator"]:
+            if u.path not in {"/api/state", "/api/config", "/api/logs", "/api/training", "/api/schema", "/api/presets", "/api/samples", "/api/hardware", "/api/federation/status", "/api/federation/config", "/api/federation/inference/models", "/api/federation/index"} and not server_state.settings["roles"]["coordinator"]:
                 return s.send({"error": "This instance's coordinator role is disabled"}, code=409)
             if u.path == "/api/federation/status":
                 with server_state.lock:
@@ -1418,3 +1418,4 @@ def register_routes(app):
     app.add_url_rule('/', methods=['GET'], view_func=dispatch)
     app.add_url_rule('/api/<path:unused>', methods=['GET', 'POST', 'PUT'], view_func=dispatch)
     app.register_error_handler(413, too_large)
+

@@ -86,10 +86,12 @@ if __name__ == "__main__":
     host = a.host if a.host is not None else cfg["network"]["bind_host"]
     port = a.port if a.port is not None else cfg["network"]["port"]
     server_state.active_address.update({"bind_host": host, "port": port})
-    print(f"Panel: http://{cfg['network']['advertise_host']}:{port} (Bind: {host}:{port})", flush=True)
+    active_roles = [name for name, enabled in (("Coordinator", server_state.settings["roles"].get("coordinator")), ("Worker", server_state.settings["roles"].get("worker")), ("Broker", server_state.settings["roles"].get("broker"))) if enabled]
+    roles_label = " + ".join(active_roles) if active_roles else "Panel only"
+    print(f"Panel: http://{cfg['network']['advertise_host']}:{port} (Bind: {host}:{port}, Roles: {roles_label})", flush=True)
     if a.print_token:
         print(f"Token: {server_state.TOKEN}", flush=True)
-    if not server_training.corpus_ready():
+    if server_state.settings["roles"].get("coordinator") and not server_training.corpus_ready():
         print("No corpus found; upload one in the panel.", flush=True)
     # Bind first; do not spawn a local worker if the service port is unusable.
     server = create_server(app, host=host, port=port, threads=DEFAULT_THREADS, max_request_body_size=50_000_000)

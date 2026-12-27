@@ -491,15 +491,15 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
                 rc = mod.cmd_start(args)
         return rc, out.getvalue(), err.getvalue(), popen
 
-    def test_cmd_start_worker_prints_worker_rpc_not_panel(self):
+    def test_cmd_start_worker_launches_server_and_prints_panel(self):
         mod = self._isolated_cli()
         rc, out, err, popen = self._start(mod, "worker")
         self.assertEqual(rc, 0, err)
         self.assertTrue(popen.called)
-        self.assertIn("Worker RPC : http://127.0.0.1:8700", out)
-        self.assertIn("Worker-only mode has no Web UI", out)
-        self.assertIn("tns start --role coordinator", out)
-        self.assertNotIn("Panel :", out)
+        self.assertIn("server.py", popen.call_args[0][0][-1])
+        self.assertIn("Panel : http://127.0.0.1:8700", out)
+        self.assertIn(f"  Token : {mod.config.token()}", out)
+        self.assertNotIn("Worker-only mode has no Web UI", out)
         self.assertTrue(mod.SERVICE_PID_FILE.is_file())
 
     def test_cmd_start_coordinator_prints_panel(self):
@@ -510,12 +510,13 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
         self.assertIn("Panel : http://127.0.0.1:8700", out)
         self.assertNotIn("Worker RPC", out)
 
-    def test_cmd_start_broker_prints_broker_api(self):
+    def test_cmd_start_broker_launches_server_and_prints_panel(self):
         mod = self._isolated_cli()
         rc, out, err, popen = self._start(mod, "broker")
         self.assertEqual(rc, 0, err)
-        self.assertIn("Broker API :", out)
-        self.assertNotIn("Panel :", out)
+        self.assertIn("server.py", popen.call_args[0][0][-1])
+        self.assertIn("Panel : http://127.0.0.1:8700", out)
+        self.assertIn(f"  Broker Token : {mod.config.broker_token()}", out)
 
     def test_cmd_start_detects_immediate_exit(self):
         mod = self._isolated_cli()
@@ -528,11 +529,11 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
         self.assertNotIn("boot line 4", err)
         self.assertNotIn("Started TensorNets", out)
 
-    def test_init_worker_summary_uses_worker_rpc(self):
+    def test_init_worker_summary_uses_panel_url(self):
         init = self.run_tns("init", "--non-interactive", "--role", "worker", "--preset", "laptop-cpu")
         self.assertEqual(init.returncode, 0, init.stderr)
-        self.assertIn("Worker RPC", init.stdout)
-        self.assertNotIn("Panel    :", init.stdout)
+        self.assertIn("Panel    :", init.stdout)
+        self.assertNotIn("Worker-only mode has no Web UI", init.stdout)
         js = self.run_tns("init", "--non-interactive", "--role", "worker", "--preset", "laptop-cpu", "--json")
         self.assertEqual(js.returncode, 0, js.stderr)
         self.assertIn("panel_url", json.loads(js.stdout))
@@ -634,19 +635,20 @@ class TnsStartTokenOutputTest(unittest.TestCase):
         self.assertIn("Panel : http://127.0.0.1:8700", out)
         self.assertIn(f"  Token : {mod.config.token()}", out)
 
-    def test_cmd_start_broker_prints_broker_token(self):
+    def test_cmd_start_broker_prints_panel_and_broker_tokens(self):
         mod = self._isolated_cli()
         rc, out, err, popen = self._start(mod, "broker")
         self.assertEqual(rc, 0, err)
-        self.assertIn("Broker API :", out)
-        self.assertIn(f"  Token : {mod.config.broker_token()}", out)
-        self.assertNotIn(mod.config.token(), out)
+        self.assertIn("Panel : http://127.0.0.1:8700", out)
+        self.assertIn(f"  Token : {mod.config.token()}", out)
+        self.assertIn(f"  Broker Token : {mod.config.broker_token()}", out)
 
-    def test_cmd_start_worker_does_not_print_token(self):
+    def test_cmd_start_worker_prints_panel_token(self):
         mod = self._isolated_cli()
         rc, out, err, popen = self._start(mod, "worker")
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("Token :", out)
+        self.assertIn("Panel : http://127.0.0.1:8700", out)
+        self.assertIn(f"  Token : {mod.config.token()}", out)
 
     def test_cmd_start_systemd_coordinator_prints_panel_and_token(self):
         import io

@@ -285,7 +285,7 @@ let configLoaded=false,rolesLoaded=false,remoteLoaded=false,currentRemoteServer=
 const drafts=new Map();
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
 const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
-let currentNetTab='radar',radarFwLoaded=false;
+let currentNetTab='radar',radarFwLoaded=false,userNavigated=false,initialRoleRouted=false;
 function setNetTab(tab) {
   if(!['radar','federation','index','bind'].includes(tab))tab='radar';
   currentNetTab=tab;
@@ -318,7 +318,7 @@ if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
 }
-document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el)page(el.dataset.page)});
+document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){userNavigated=true;page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){userNavigated=true;setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el){userNavigated=true;page(el.dataset.page)}});
 async function api(path,body,method) {
   const m=method||(body===undefined?'GET':'POST');
   const r=await fetch(path,{method:m,headers:{'X-Token':token},body:body===undefined?undefined:JSON.stringify(body)});
@@ -1093,7 +1093,42 @@ function render(s) {
   const list=Object.entries(s.nodes);
   $('status').textContent=s.result.status;
   $('connection-dot').classList.add('online');
-  $('connection-status').textContent='Coordinator reachable';
+  const activeRoleNames=[s.roles?.coordinator?'Coordinator':null,s.roles?.worker?'Worker':null,s.roles?.broker?'Broker':null].filter(Boolean);
+  $('connection-status').textContent=(activeRoleNames.length?activeRoleNames.join(' + '):'Instance')+' reachable';
+  const roleBanner=$('role-mode-banner');
+  if(roleBanner) {
+    const isCoord=Boolean(s.roles?.coordinator);
+    const wasHidden=roleBanner.hidden;
+    roleBanner.hidden=isCoord;
+    if(!isCoord) {
+      const modeLabel=activeRoleNames.length?activeRoleNames.join(' + ')+' mode':'Panel-only mode';
+      $('role-mode-title').textContent=modeLabel;
+      const netBtn=$('role-mode-net-btn');
+      if(s.roles?.worker&&!s.roles?.broker) {
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Connect to a remote coordinator in Instance roles or Network → Radar.';
+        if(netBtn){netBtn.dataset.netTabJump='radar';netBtn.textContent='Network & Radar';}
+      } else if(s.roles?.broker&&!s.roles?.worker) {
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage federation networks and broker settings under Network → Federation / Broker.';
+        if(netBtn){netBtn.dataset.netTabJump='federation';netBtn.textContent='Federation / Broker';}
+      } else if(s.roles?.worker&&s.roles?.broker) {
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Configure remote coordinator pairing or broker federation below.';
+        if(netBtn){netBtn.dataset.netTabJump='federation';netBtn.textContent='Federation / Broker';}
+      } else {
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Enable a role under Instance roles.';
+        if(netBtn){netBtn.dataset.netTabJump='radar';netBtn.textContent='Network & Radar';}
+      }
+      if(!initialRoleRouted&&!userNavigated) {
+        initialRoleRouted=true;
+        if(s.roles?.broker&&!s.roles?.worker){page('network');setNetTab('federation');}
+        else{page('instance');}
+      }
+    } else if(!wasHidden) {
+      requestAnimationFrame(refreshVisibleTileGrids);
+    }
+    if(wasHidden!==roleBanner.hidden) requestAnimationFrame(refreshVisibleTileGrids);
+  }
+  if($('upload-corpus'))$('upload-corpus').disabled=!s.roles?.coordinator;
+  if($('load-sample'))$('load-sample').disabled=!s.roles?.coordinator;
   $('metric-online').textContent=list.filter(([,v])=>v.online).length;
   $('metric-total').textContent=list.length+' registered';
   $('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;
