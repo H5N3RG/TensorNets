@@ -742,6 +742,8 @@ def _validate_network_upload_limit(cfg):
     if not isinstance(net, dict):
         raise ValueError('network must be a JSON object.')
     validate_checkpoint_upload_limit(net.get('checkpoint_upload_limit_bytes', DEFAULT_CHECKPOINT_UPLOAD_LIMIT))
+    if type(net.get('private_swarm', False)) is not bool:
+        raise ValueError('network.private_swarm must be boolean.')
 
 
 def defaults():
@@ -761,6 +763,7 @@ def defaults():
             'advertise_host': local,
             'wan_ip': '',
             'checkpoint_upload_limit_bytes': DEFAULT_CHECKPOINT_UPLOAD_LIMIT,
+            'private_swarm': False,
         },
         'remote_address': '',
         'broker': {
@@ -1231,6 +1234,7 @@ def apply_network(cfg, raw):
         'advertise_host': v['advertise_host'],
         'wan_ip': v['wan_ip'],
         'checkpoint_upload_limit_bytes': validate_checkpoint_upload_limit(upload_limit),
+        'private_swarm': net_in.get('private_swarm', previous.get('private_swarm', False)),
     }
     cfg.setdefault('broker', defaults()['broker'])
     has_urls = 'masterservers' in raw or (isinstance(raw.get('broker'), dict) and 'urls' in raw['broker'])
@@ -1256,6 +1260,7 @@ def network_compat_view(cfg):
         'advertise_host': net['advertise_host'],
         'wan_ip': net['wan_ip'],
         'checkpoint_upload_limit_bytes': net.get('checkpoint_upload_limit_bytes', DEFAULT_CHECKPOINT_UPLOAD_LIMIT),
+        'private_swarm': net.get('private_swarm', False),
         'masterservers': list(brk['urls']),
         'masterserver_index': brk['active_index'],
         'roles': roles_compat_view(cfg),
@@ -1364,6 +1369,7 @@ def schema_fields():
         _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
         _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
         _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
+        _field('network.private_swarm', 'boolean', 'Private training swarm', 'Opt in to trusted LAN/Tailnet BitTorrent cache sharing; HTTP remains available.', 'advanced', False, 'network'),
         _field('network.checkpoint_upload_limit_bytes', 'integer', 'Checkpoint upload limit (bytes)', 'Maximum size in bytes of a checkpoint upload, including optimizer state. Other API requests remain limited to 50 MB. Takes effect without restart.', 'advanced', DEFAULT_CHECKPOINT_UPLOAD_LIMIT, 'network', min=MIN_CHECKPOINT_UPLOAD_LIMIT, max=MAX_CHECKPOINT_UPLOAD_LIMIT),
         _field('setup_completed', 'boolean', 'Setup completed', 'Whether the first-run setup wizard has been completed.', 'advanced', False, 'instance'),
         _field('instance.name', 'string', 'Instance name', 'Human-readable name of this TensorNets instance.', 'beginner', '', 'instance', max_length=64),
@@ -1653,6 +1659,10 @@ def set_value(cfg, key, text):
         new['setup_completed'] = bool(value)
     elif section == 'broker':
         new['broker'] = validate_broker(new['broker'])
+    elif key == 'network.private_swarm':
+        if type(value) is not bool:
+            raise ValueError('network.private_swarm must be boolean.')
+        new['network']['private_swarm'] = value
     elif key == 'network.checkpoint_upload_limit_bytes':
         new['network']['checkpoint_upload_limit_bytes'] = validate_checkpoint_upload_limit(value)
     return new

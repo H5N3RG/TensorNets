@@ -1222,7 +1222,13 @@ def _install_requirements(args, changed: bool) -> str:
         return "requirements.txt missing"
     print("requirements.txt changed; installing dependencies ...")
     r = subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(req)], check=False)
-    return "installed" if r.returncode == 0 else f"pip install failed (exit {r.returncode})"
+    if r.returncode != 0:
+        return f"pip install failed (exit {r.returncode})"
+    if (config.ROOT / "swarm.py").is_file() and subprocess.run([sys.executable, "-c", "import libtorrent"], capture_output=True, check=False).returncode != 0:
+        optional = subprocess.run([sys.executable, "-m", "pip", "install", "libtorrent>=2.0.11,<3"], check=False)
+        if optional.returncode != 0:
+            return "installed; optional BitTorrent transport unavailable (HTTP remains enabled)"
+    return "installed"
 
 
 def _resolve_update_source(args, meta: dict):

@@ -524,6 +524,7 @@ def sample_hf_manifest_text(
     backend="auto",
     http_get=None,
     load_dataset_fn=None,
+    bulk_fetch=None,
 ):
     """Deterministically sample plain text from a Hugging Face dataset manifest.
 
@@ -553,6 +554,7 @@ def sample_hf_manifest_text(
         backend=backend,
         http_get=http_get,
         load_dataset_fn=load_dataset_fn,
+        bulk_fetch=bulk_fetch,
     )
     max_bytes = max(1, int(max_bytes))
     max_rows = max(1, int(max_rows))
@@ -619,6 +621,7 @@ class HFManifestStreamer:
         load_dataset_fn=None,
         bulk_cache_dir=None,
         bulk_opener=None,
+        bulk_fetch=None,
         provenance_dir=None,
     ):
         if not isinstance(manifest, dict) or manifest.get("provider") not in ("huggingface", "registry"):
@@ -640,6 +643,7 @@ class HFManifestStreamer:
         self.v2 = manifest.get("provider") == "registry"
         self.bulk_cache_dir = Path(bulk_cache_dir) if bulk_cache_dir is not None else Path(__file__).resolve().parent / ".tensornets" / "dataset_cache"
         self.bulk_opener = bulk_opener
+        self.bulk_fetch = bulk_fetch
         self.provenance_dir = Path(provenance_dir) if provenance_dir is not None else None
         self.last_sample = {}
         self._last_meta = {}
@@ -737,7 +741,8 @@ class HFManifestStreamer:
         for tile_idx, tile in enumerate(source["tiles"]):
             if tile_idx % self.shard_count != self.shard_index:
                 continue
-            file = registry.fetch_tile(tile, self.bulk_cache_dir, opener=self.bulk_opener)
+            fetch = lambda t, c: registry.fetch_tile(t, c, opener=self.bulk_opener)
+            file = self.bulk_fetch(tile, self.bulk_cache_dir, fetch) if self.bulk_fetch else fetch(tile, self.bulk_cache_dir)
             for record_idx, (row, text) in enumerate(registry.iter_tile_records(file, tile, source["text_field"])):
                 metadata = {**tile, **self._metadata(row)}
                 if not registry.matches_filters(metadata, source.get("filters", {})):

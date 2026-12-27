@@ -211,6 +211,7 @@ if ((!installer_mode)) && ((init_only || worker || systemd || no_install)); then
       echo "PyTorch already installed in the environment; keeping it ($("$py" -c 'import torch; print(torch.__version__)' 2>/dev/null || echo unknown))."
     fi
     "$py" -m pip install -r "$SOURCE_DIR/requirements.txt"
+    "$py" -c "import libtorrent" >/dev/null 2>&1 || "$py" -m pip install "libtorrent>=2.0.11,<3" || echo "Optional BitTorrent transport unavailable; HTTP remains enabled."
   else
     if [[ -x "$venv/bin/python" && "$PYTHON" == python3 ]]; then py="$venv/bin/python"; else py=$(command -v "$PYTHON"); fi
   fi
@@ -332,6 +333,7 @@ if ((!no_install)); then
     echo "PyTorch already installed in $venv; keeping existing installation."
   fi
   "$py" -m pip install -r "$app_dir/requirements.txt"
+  "$py" -c "import libtorrent" >/dev/null 2>&1 || "$py" -m pip install "libtorrent>=2.0.11,<3" || echo "Optional BitTorrent transport unavailable; HTTP remains enabled."
 else
   if [[ -x "$app_dir/.venv/bin/python" ]]; then
     py="$app_dir/.venv/bin/python"

@@ -1,6 +1,7 @@
 """HTTP route handlers and catch-all API dispatcher for TensorNets server."""
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -56,6 +57,22 @@ class H:
                 return s.send(server_state.federation.decline_lease(lid, reason=d.get("reason", "")))
             except Exception as ex:
                 return s.send({"error": str(ex)}, code=400)
+
+        swarm_match = re.fullmatch(r"/api/runs/([^/]+)/swarm", u.path)
+        if swarm_match:
+            if request.method != "POST":
+                return s.send({"error": "Method not allowed"}, code=405)
+            if not server_state.settings["roles"]["coordinator"]:
+                return s.send({"error": "Coordinator disabled"}, code=409)
+            try:
+                import server_swarm
+                body, code = server_swarm.exchange(swarm_match.group(1), request.get_json(force=True),
+                                                   request.remote_addr, request.headers.get("X-Peer-Id", ""))
+                return s.send(body, code=code)
+            except (ValueError, KeyError, TypeError) as ex:
+                return s.send({"error": str(ex)}, code=400)
+            except Exception:
+                return s.send({"error": "Private swarm unavailable; use existing HTTP/source transport"}, code=503)
 
         # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|checkpoint|upload)
         run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|tokenizer|checkpoint|upload)$", u.path)
@@ -576,9 +593,14 @@ class H:
                         has_limit = limit_key in payload
                         if has_limit:
                             upload_limit = config.validate_checkpoint_upload_limit(payload[limit_key])
-                        network_keys = set(payload) - {"hardware", "precision", "merge_device", "broker", limit_key}
-                        if network_keys or not (hw_in is not None or flat_hw or brk_in is not None or has_limit):
+                        has_swarm = "private_swarm" in payload
+                        if has_swarm and type(payload["private_swarm"]) is not bool:
+                            raise ValueError("private_swarm must be boolean")
+                        network_keys = set(payload) - {"hardware", "precision", "merge_device", "broker", limit_key, "private_swarm"}
+                        if network_keys or not (hw_in is not None or flat_hw or brk_in is not None or has_limit or has_swarm):
                             config.apply_network(updated, payload)
+                        if has_swarm:
+                            updated["network"] = {**updated["network"], "private_swarm": payload["private_swarm"]}
                         if has_limit:
                             updated["network"] = {**updated["network"], limit_key: upload_limit}
                         if brk_in is not None:
@@ -596,6 +618,9 @@ class H:
                             updated["hardware"] = config.validate_hardware({**(hw_in or {}), **flat_hw}, base=server_state.settings["hardware"])
                         config.save(updated)
                         server_state.settings["network"] = updated["network"]
+                        if has_swarm and not payload["private_swarm"]:
+                            import server_swarm
+                            server_swarm.reset()
                         server_state.settings["broker"] = updated["broker"]
                         if updated["hardware"] != server_state.settings["hardware"]:
                             server_state.event("Instance", f"Hardware: device={updated['hardware']['device']}, precision={updated['hardware']['precision']}, merge_device={updated['hardware']['merge_device']}")
@@ -605,6 +630,7 @@ class H:
                     return s.send({
                         "schema_version": config.SCHEMA_VERSION,
                         "network": config.network_compat_view(server_state.settings),
+                        "swarm_package_available": importlib.util.find_spec("libtorrent") is not None,
                         "broker": server_state.settings["broker"],
                         "hardware": server_state.settings["hardware"],
                         "active": server_state.active_address,

@@ -4,6 +4,7 @@ import http.client
 import json
 import math
 import os
+import re
 import socket
 import threading
 import time
@@ -18,8 +19,35 @@ import data_providers
 import dataset
 import pairing
 import tokenizer
+import swarm
 
 PROTOCOL = 3
+_swarm_cache = None
+_swarm_key = None
+
+def worker_swarm(job):
+    global _swarm_cache, _swarm_key
+    try:
+        enabled = config.load()['network'].get('private_swarm', False)
+        rid = job.get('run_id') if enabled else None
+        key = (a.server, a.name, rid) if rid else None
+        if key != _swarm_key:
+            if _swarm_cache is not None:
+                _swarm_cache.close()
+            _swarm_cache = None
+            _swarm_key = None
+            if key:
+                if not isinstance(rid, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', rid) or rid in ('.', '..'):
+                    raise ValueError('Invalid swarm run ID')
+                cache_dir = config.ROOT / 'run' / rid
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                _swarm_cache = swarm.WorkerCache(a.server, a.name, rid, cache_dir, call)
+                _swarm_key = key
+        return _swarm_cache
+    except Exception as ex:
+        print(f'Swarm unavailable; using existing HTTP/source transport ({type(ex).__name__})', flush=True)
+        return None
+
 
 
 def _device_pref(value):
@@ -207,6 +235,10 @@ def run(job):
     resume_path = artifacts.get("resume")
     upload_path = artifacts.get("upload") or f"/api/upload?name={label}"
 
+    cache = worker_swarm(job if job.get('private_swarm') else {})
+    def fetch_artifact(name, path):
+        return cache.artifact(name, path) if cache else call(path)
+
     mcfg = training["model"]
     ctx_len = mcfg["ctx_len"]
     n_experts = len(training["experts"])
@@ -228,7 +260,7 @@ def run(job):
     if isinstance(dataset_manifest, dict) and dataset_manifest.get("provider") in ("huggingface", "registry"):
         if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
             if tokenizer_path:
-                tok = tokenizer.BPETokenizer.from_json(call(tokenizer_path))
+                tok = tokenizer.BPETokenizer.from_json(fetch_artifact('tokenizer', tokenizer_path))
             else:
                 tok = tokenizer.load_tokenizer(training)
         else:
@@ -249,6 +281,7 @@ def run(job):
                 manifest, tok, cache_dir=cache_dir,
                 provenance_dir=(config.ROOT / "run" / run_id / "dataset_provenance") if run_id else None,
                 hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
+                bulk_fetch=cache.bulk if cache else None,
             )
             return streamer.materialize_tokens(ctx_len=ctx_len)
         if t in ("trunk", "baseline"):
@@ -267,10 +300,10 @@ def run(job):
         if sdir_path is not None and (sdir_path / dataset.MANIFEST_NAME).is_file():
             corpus_data = dataset.ShardDataset(sdir_path)
         else:
-            raw_corpus = call(corpus_path)
+            raw_corpus = fetch_artifact('corpus', corpus_path)
             if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
                 if tokenizer_path:
-                    tok = tokenizer.BPETokenizer.from_json(call(tokenizer_path))
+                    tok = tokenizer.BPETokenizer.from_json(fetch_artifact('tokenizer', tokenizer_path))
                 else:
                     tok = tokenizer.load_tokenizer(training)
                 corpus_data = np.asarray(tok.encode(raw_corpus), dtype=np.int64)
@@ -291,7 +324,7 @@ def run(job):
         core.seed_all(seed)
         m = core.Trunk(training).to(dev)
         if job.get("resume") and resume_path:
-            raw_ckpt = call(resume_path)
+            raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
@@ -303,13 +336,13 @@ def run(job):
             resume_meta=resume_meta, state_out=train_state,
         )
     elif t == "expert":
-        trunk_raw = call(trunk_path)
+        trunk_raw = fetch_artifact('trunk', trunk_path)
         trunk = core.unpack(core.Trunk(training), trunk_raw, expected_training=training, label="trunk.pt").to(dev).eval().requires_grad_(False)
         shard_index = shard["index"] if isinstance(shard, dict) and shard.get("index") is not None else slot
         core.seed_all(seed + slot + 1)
         m = core.expert(slot, training).to(dev)
         if job.get("resume") and resume_path:
-            raw_ckpt = call(resume_path)
+            raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
@@ -324,7 +357,7 @@ def run(job):
         core.seed_all(seed)
         m = core.baseline_model(training).to(dev)
         if job.get("resume") and resume_path:
-            raw_ckpt = call(resume_path)
+            raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
@@ -363,6 +396,8 @@ def main():
     pending_done = None
     while True:
         try:
+            if _swarm_cache is not None and not config.load()['network'].get('private_swarm', False):
+                worker_swarm({})
             if pending_done is not None:
                 call("/api/job-done", pending_done)
                 pending_done = None

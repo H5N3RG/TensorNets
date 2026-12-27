@@ -117,6 +117,13 @@ def _record_run_tokenizer(rdir, tok, source):
         server_state.event("Coordinator", f"Could not record tokenizer in run.json: {ex}", "WARN")
 
 
+def _swarm_bulk_fetch(run_dir):
+    if run_dir is None or not server_state.settings["network"].get("private_swarm", False):
+        return None
+    import server_swarm
+    return lambda tile, cache, fetch: server_swarm.coordinator_bulk_fetch(run_dir, tile, cache, fetch)
+
+
 def prepare_run_tokenizer(training, run_dir):
     """Ensure run_dir/tokenizer.json exists for BPE runs, auto-training it from the HF stream if needed.
 
@@ -149,6 +156,7 @@ def prepare_run_tokenizer(training, run_dir):
         samples = data_providers.sample_hf_manifest_text(
             manifest,
             hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
+            **({"bulk_fetch": _swarm_bulk_fetch(rdir)} if server_state.settings["network"].get("private_swarm", False) else {}),
         )
         if not samples:
             raise ValueError("Hugging Face stream sample for BPE tokenizer training was empty.")
@@ -389,6 +397,7 @@ def shards(training=None, *, run_dir=None):
                 cache_dir=cache_dir,
                 provenance_dir=(rdir / "dataset_provenance") if rdir is not None else None,
                 hf_token_env=(t.get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN"),
+                bulk_fetch=_swarm_bulk_fetch(rdir),
             )
             out.append(streamer.materialize_tokens(ctx_len=t["model"]["ctx_len"]))
         return out
@@ -864,6 +873,7 @@ def enqueue_training_job(d):
         "precision": precision_val,
         "shard": {"index": slot, "count": len(run_training_copy["experts"])} if typ == "expert" else None,
         "artifacts": job_artifacts,
+        "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
     }
     if dataset_manifest is not None:
         job_payload["dataset_manifest"] = dataset_manifest

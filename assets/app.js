@@ -287,7 +287,7 @@ const dirtyForms=new Set();
 function trackDirtyForm(formId){const f=$(formId);if(!f)return;const mark=()=>dirtyForms.add(formId);f.addEventListener('input',mark);f.addEventListener('change',mark);}
 function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(formId);return Boolean(f&&document.activeElement&&f.contains(document.activeElement));}
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
-['roles-form','network-form','checkpoint-upload-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
+['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
 const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
 let userNavigated=false,initialRoleRouted=false;
@@ -448,6 +448,8 @@ async function loadConfig(force=false) {
   if($('checkpoint-upload-limit')&&(force||!isEditingForm('checkpoint-upload-form'))) {
     $('checkpoint-upload-limit').value=Number(n.checkpoint_upload_limit_bytes??8000000000)/1000000;
   }
+  if($('private-swarm')&&(force||!isEditingForm('private-swarm-form'))) $('private-swarm').checked=!!n.private_swarm;
+  if($('private-swarm-package')) $('private-swarm-package').textContent=c.swarm_package_available?'BitTorrent package installed':'BitTorrent package not installed; HTTP/source fallback only.';
   $('network-info').textContent=`LAN: ${c.local_ip} · Tailscale: ${c.tailnet_ip||'not detected'} · Active bind: ${c.active.bind_host}:${c.active.port}${c.restart_required?' · Restart required':''}`;
   $('server-pill').textContent=c.active.bind_host+':'+c.active.port;
   $('join').textContent=`TN_TOKEN=<Token> python node.py http://${n.advertise_host}:${n.port}`;
@@ -480,6 +482,15 @@ $('checkpoint-upload-form').onsubmit=async e=> {
   catch(e) {
     $('checkpoint-upload-status').textContent=e.message;
   }
+};
+$('private-swarm-form').onsubmit=async e=> {
+  e.preventDefault();
+  try {
+    await api('/api/config',{private_swarm:$('private-swarm').checked});
+    clearDirtyForm('private-swarm-form');
+    $('private-swarm-status').textContent='Saved';
+    await loadConfig(true);
+  } catch(e) { $('private-swarm-status').textContent=e.message; }
 };
 $('upload-corpus').onclick=async()=> {
   const f=$('corpus-file').files[0];

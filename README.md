@@ -240,3 +240,39 @@ python cli.py radar revoke <instance_id>
 ## Security note
 
 **Use only on a private LAN or Tailnet.** HTTP without TLS is not suitable for exposure on the public internet. For Tailscale, use `./setup.sh --host <Tailscale-IP>`. Tokens (`.tensornets/token`, `.tensornets/broker_token`, `.tensornets/agent_auth.json`), corpus files, and weights are stored locally with owner-only permissions and excluded from Git.
+
+### Experimental private training swarm
+
+In **Network → Private training swarm**, enable sharing on the coordinator and
+each participating worker before starting a run. It is disabled by default.
+Setup/update installs the bindings on supported Python 3.10–3.13 Linux x86-64 wheel targets and otherwise attempts to install the optional `libtorrent` Python bindings;
+if unavailable, training uses the normal transport. For a manually managed virtualenv:
+`python -m pip install 'libtorrent>=2.0.11,<3'`.
+
+* Pinned Registry v2 **bulk tiles** use local SHA-256 CAS → known run peers →
+  original HTTPS source. A worker that obtains a verified tile announces a
+  private single-file torrent to the authenticated coordinator and keeps seeding
+  it for subsequent jobs in that run. Other workers need not query the source again.
+* Coordinator-owned local corpora, tokenizers, trunk and resume checkpoints use
+  immutable torrent snapshots with coordinator HTTP fallback. Artifacts remain
+  tied to the existing run/architecture/checkpoint validation. Completed worker
+  checkpoints still upload to the coordinator over its existing HTTP API.
+* The coordinator is a rendezvous, not a public tracker. Only enabled workers
+  with an active job can look up/announce run artifacts. No DHT, local discovery,
+  PEX, UPnP or NAT-PMP. Direct TCP peers are restricted to private IPv4 addresses,
+  including Tailnet CGNAT space. A random listening port is used on the private
+  interface. A host firewall may prevent connections; use trusted LAN/Tailnet
+  only. BitTorrent's private flag does **not** authenticate/encrypt data peers;
+  there is no public-WAN or adversarial-peer security guarantee.
+* Every received artifact is checked against SHA-256 and length before use;
+  invalid/timed-out transfers fall back to the existing source. Bulk metadata
+  must match the pinned manifest. Raw bulk tiles are already content-addressed;
+  Hugging Face native row streaming remains unchanged until it has immutable
+  materialized tiles. Unknown/mixed/restricted raw tile licenses are not shared. Only recognized
+  open-license labels are eligible; the operator must verify actual redistribution rights.
+  The coordinator also participates when sampling a BPE tokenizer or merging experts. No private credentials are passed into torrent metadata.
+* Peer state is ephemeral, per run. Worker seeds live until the process exits,
+  a new run starts, or sharing is disabled between jobs. Seed snapshots occupy
+  temporary disk space. The PoC does not yet include persistent resumable torrent
+  queues, NAT traversal, public federation, or peer authentication beyond the
+  trusted-network boundary. HTTP and origin fetches remain the fallback.

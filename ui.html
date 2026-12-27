@@ -254,6 +254,13 @@
       <p class="small muted">Applies to trunk, expert, and baseline checkpoints, including optimizer state, and to federated checkpoint transfers. Default: 8000 MB (8 GB). Other API requests remain limited to 50 MB. Changes take effect immediately without a restart.</p>
       <div class="controls"><button class="primary" type="submit">Save upload limit</button><span id="checkpoint-upload-status" class="status-text" role="status"></span></div>
     </form>
+    <form id="private-swarm-form" style="margin-top:18px">
+      <h3>Private training swarm (experimental)</h3>
+      <p id="private-swarm-package" class="small muted"></p>
+      <label class="field"><input id="private-swarm" type="checkbox"> Enable BitTorrent cache sharing on this instance</label>
+      <p class="small muted">Opt in on the coordinator and every participating worker. Only use on trusted private networks (LAN/Tailnet); no public tracker, DHT or NAT forwarding. Authorized jobs share pinned dataset tiles and run artifacts. HTTP/original sources remain available. Worker changes apply at the next job.</p>
+      <div class="controls"><button class="primary" type="submit">Save swarm settings</button><span id="private-swarm-status" class="status-text" role="status"></span></div>
+    </form>
     <h3 style="margin-top:18px">Manual CLI worker command</h3>
     <pre class="join" id="join"></pre>
     <p id="own-address" class="small muted"></p>
