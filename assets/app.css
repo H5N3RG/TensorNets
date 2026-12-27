@@ -308,9 +308,6 @@ p {
   display:none
 }
 
-#net-panel-connections,
-#net-panel-broker,
-#net-panel-security,
 #data-panel-local,
 #data-panel-hf {
   flex:1 1 auto;
@@ -319,12 +316,130 @@ p {
   flex-direction:column
 }
 
-#net-panel-connections[hidden],
-#net-panel-broker[hidden],
-#net-panel-security[hidden],
 #data-panel-local[hidden],
 #data-panel-hf[hidden] {
   display:none
+}
+
+.net-split {
+  display:grid;
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);
+  gap:18px;
+  flex:1 1 auto;
+  min-height:0;
+  align-items:start
+}
+@media (max-width:980px) {
+  .net-split {
+    grid-template-columns:1fr
+  }
+}
+.net-col {
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-width:0
+}
+.net-col-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:2px 2px 4px;
+  border-bottom:1px solid var(--border,#2a2f3a)
+}
+.net-col-head h2 {
+  margin:0;
+  font-size:16px
+}
+.net-col-head-meta {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap
+}
+.net-col-grid {
+  display:flex;
+  flex-direction:column;
+  gap:14px
+}
+.net-ctrl-btn {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:5px 11px;
+  font-size:13px
+}
+.net-connect-inline {
+  display:flex;
+  align-items:flex-end;
+  gap:8px;
+  flex-wrap:wrap
+}
+.net-subsection {
+  margin-top:16px;
+  padding-top:14px;
+  border-top:1px solid var(--border,#2a2f3a)
+}
+.net-subhead {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:8px
+}
+.net-subhead h3 {
+  margin:0;
+  font-size:14px
+}
+.net-details {
+  margin-top:12px;
+  border:1px solid var(--border,#2a2f3a);
+  border-radius:8px;
+  padding:8px 12px;
+  background:rgba(255,255,255,0.02)
+}
+.net-details > summary {
+  cursor:pointer;
+  font-weight:600;
+  font-size:13px;
+  list-style:revert
+}
+.net-details-body {
+  margin-top:10px
+}
+dialog.net-dialog {
+  max-width:680px;
+  width:min(94vw,680px);
+  max-height:86vh;
+  padding:0;
+  border:1px solid var(--border,#2a2f3a);
+  border-radius:12px;
+  background:var(--panel,#161a22);
+  color:var(--text,#e6eaf2);
+  box-shadow:0 20px 60px rgba(0,0,0,0.55)
+}
+dialog.net-dialog::backdrop {
+  background:rgba(0,0,0,0.6);
+  backdrop-filter:blur(2px)
+}
+.net-dialog-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:14px 18px;
+  border-bottom:1px solid var(--border,#2a2f3a)
+}
+.net-dialog-head h2 {
+  margin:0;
+  font-size:16px
+}
+.net-dialog-body {
+  padding:16px 18px 20px;
+  overflow-y:auto;
+  max-height:calc(86vh - 60px)
 }
 
 .metrics {

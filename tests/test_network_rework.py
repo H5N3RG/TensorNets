@@ -317,21 +317,36 @@ def test_switch_connection_role_and_apply_network_preserves_broker_urls(isolated
     assert disc.get_json()["connections"] == []
 
 
-def test_network_ui_three_tab_structure_and_clean_forms(isolated_net_server, monkeypatch):
+def test_network_ui_single_page_two_column_structure(isolated_net_server, monkeypatch):
     monkeypatch.setattr(server_state, "ROOT", ROOT)
     http = server.app.test_client()
     html = http.get("/").get_data(as_text=True)
     js = http.get("/assets/app.js").get_data(as_text=True)
     css = http.get("/assets/app.css").get_data(as_text=True)
 
-    # Exactly three Network sub-tabs: Connections, Broker, Security & Access
-    for tab in ("connections", "broker", "security"):
-        assert f'data-net-tab="{tab}"' in html
-        assert f'id="net-panel-{tab}"' in html
-        assert f'#net-panel-{tab}' in css
-    for old_tab in ("radar", "federation", "index", "bind"):
-        assert f'data-net-tab="{old_tab}"' not in html
-        assert f'id="net-panel-{old_tab}"' not in html
+    # Single-page Network without sub-tabs
+    net_html = html[html.index('id="page-network"'):html.index('id="page-data"')]
+    assert 'role="tablist"' not in net_html
+    assert 'data-net-tab=' not in net_html
+    assert 'class="net-split"' in net_html and '.net-split' in css
+
+    # Left column: Outgoing connections (Broker (Masterserver) + Coordinator + Discovered LAN peers)
+    assert '<h2>Outgoing connections</h2>' in net_html
+    assert '<h2>Broker (Masterserver)</h2>' in net_html
+    assert 'id="broker-connect-form"' in net_html
+    assert 'id="broker-connections-list"' in net_html
+    assert 'id="bidx-section"' in net_html
+    assert '<h2>Coordinator</h2>' in net_html
+    assert 'id="coord-connect-form"' in net_html
+    assert 'id="coord-connections-list"' in net_html
+    assert '<h2>Discovered LAN peers</h2>' in net_html
+
+    # Right column: Incoming connections + compact Firewall and Address & ports controls
+    assert '<h2>Incoming connections</h2>' in net_html
+    assert 'id="open-firewall-btn"' in net_html
+    assert 'id="open-address-btn"' in net_html
+    assert '<dialog id="dialog-firewall"' in net_html
+    assert '<dialog id="dialog-address"' in net_html
 
     # Removed duplicate / stale controls
     assert 'id="fed-enabled"' not in html
@@ -340,11 +355,10 @@ def test_network_ui_three_tab_structure_and_clean_forms(isolated_net_server, mon
     assert 'id="remote-coordinator-card"' not in html
     assert 'id="remote-coordinator-link-card"' in html
 
-    # Tokens live inside a collapsed <details> under Security & Access
-    sec_html = html[html.index('id="net-panel-security"'):html.index('id="page-data"')]
-    assert '<details id="security-advanced-tokens"' in sec_html
-    assert '<details id="security-advanced-tokens" open' not in sec_html
-    adv_html = sec_html[sec_html.index('id="security-advanced-tokens"'):]
+    # Tokens live inside a collapsed <details> under Address & ports
+    assert '<details id="security-advanced-tokens"' in net_html
+    assert '<details id="security-advanced-tokens" open' not in net_html
+    adv_html = net_html[net_html.index('id="security-advanced-tokens"'):]
     assert 'id="fed-broker-token"' in adv_html
     assert 'id="adv-broker-token-form"' in adv_html
     assert 'id="remote-form"' in adv_html

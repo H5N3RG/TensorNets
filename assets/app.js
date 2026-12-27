@@ -290,34 +290,33 @@ function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
 const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
-let currentNetTab='connections',userNavigated=false,initialRoleRouted=false;
-function normalizeNetTab(tab){
-  if(tab==='radar')return 'connections';
-  if(tab==='federation'||tab==='index')return 'broker';
-  if(tab==='bind')return 'security';
-  return ['connections','broker','security'].includes(tab)?tab:'connections';
-}
-function setNetTab(tab) {
-  tab=normalizeNetTab(tab);
-  currentNetTab=tab;
-  ['connections','broker','security'].forEach(t=>{const btn=$('net-tab-btn-'+t),pnl=$('net-panel-'+t);if(btn)btn.setAttribute('aria-selected',String(t===tab));if(pnl)pnl.hidden=(t!==tab)});
-  if(tab==='connections')loadRadar(true).catch(()=>{});
-  if(tab==='broker'){
-    loadFederation(true).catch(e=>{if($('fed-config-msg'))$('fed-config-msg').textContent=e.message});
-    loadBrokerIndex().catch(()=>{});
+let userNavigated=false,initialRoleRouted=false;
+function openNetDialog(kind,expandTokens=false){
+  const id=kind==='firewall'?'dialog-firewall':'dialog-address';
+  const dlg=$(id);
+  if(!dlg)return;
+  if(kind==='address'){
+    loadConfig(false).catch(()=>{});
+    loadFederation(false).catch(()=>{});
+    if(expandTokens&&$('security-advanced-tokens'))$('security-advanced-tokens').open=true;
+  } else if(kind==='firewall'){
     loadRadar(false).catch(()=>{});
   }
-  if(tab==='security'){
-    loadRadar(true).catch(()=>{});
-    loadConfig().catch(e=>{if($('network-info'))$('network-info').textContent=e.message});
-    loadFederation(false).catch(()=>{});
-  }
-  requestAnimationFrame(refreshVisibleTileGrids)
+  if(typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}else{dlg.setAttribute('open','');}
+}
+function closeNetDialog(id){
+  const dlg=$(id);
+  if(!dlg)return;
+  if(typeof dlg.close==='function'){if(dlg.open)dlg.close();}else{dlg.removeAttribute('open');}
+}
+function setNetTab(target){
+  page('network');
+  if(target==='firewall')openNetDialog('firewall');
+  else if(target==='address'||target==='security'||target==='bind')openNetDialog('address');
 }
 function page(p) {
   if(p==='federation') {
     page('network');
-    setNetTab('broker');
     return
   }
   if(!titles[p])return;
@@ -327,21 +326,26 @@ function page(p) {
   if(p==='overview'&&lastState)draw(lastState.curves);
   if(p==='network') {
     loadRadar(true).catch(()=>{});
-    loadConfig().catch(e=>{if($('network-info'))$('network-info').textContent=e.message});
-    if(currentNetTab==='broker'){
-      loadFederation(true).catch(e=>{if($('fed-config-msg'))$('fed-config-msg').textContent=e.message});
-      loadBrokerIndex().catch(()=>{});
-    }
-    if(currentNetTab==='security'){
-      loadFederation(false).catch(()=>{});
-    }
+    loadConfig(false).catch(e=>{if($('network-info'))$('network-info').textContent=e.message});
+    loadFederation(false).catch(e=>{if($('fed-config-msg'))$('fed-config-msg').textContent=e.message});
+    loadBrokerIndex().catch(()=>{});
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
 if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
 }
-document.addEventListener('click',e=>{const jump=e.target.closest('[data-net-tab-jump]');if(jump){userNavigated=true;page('network');setNetTab(jump.dataset.netTabJump);return}const nt=e.target.closest('[data-net-tab]');if(nt){userNavigated=true;setNetTab(nt.dataset.netTab);return}const el=e.target.closest('[data-page]');if(el){userNavigated=true;page(el.dataset.page)}});
+document.addEventListener('click',e=>{
+  const closeBtn=e.target.closest('[data-close-dialog]');
+  if(closeBtn){closeNetDialog(closeBtn.dataset.closeDialog);return}
+  const dlgBtn=e.target.closest('[data-net-dialog]');
+  if(dlgBtn){userNavigated=true;if($('page-network').hidden)page('network');openNetDialog(dlgBtn.dataset.netDialog,dlgBtn.dataset.expandTokens==='1');return}
+  const jump=e.target.closest('[data-net-tab-jump]');
+  if(jump){userNavigated=true;setNetTab(jump.dataset.netTabJump);return}
+  const el=e.target.closest('[data-page]');
+  if(el){userNavigated=true;page(el.dataset.page)}
+});
+['dialog-firewall','dialog-address'].forEach(id=>{const d=$(id);if(d)d.addEventListener('click',e=>{if(e.target===d)closeNetDialog(id);});});
 async function api(path,body,method) {
   const m=method||(body===undefined?'GET':'POST');
   const r=await fetch(path,{method:m,headers:{'X-Token':token},body:body===undefined?undefined:JSON.stringify(body)});
@@ -1117,21 +1121,21 @@ function render(s) {
       $('role-mode-title').textContent=modeLabel;
       const netBtn=$('role-mode-net-btn');
       if(s.roles?.worker&&!s.roles?.broker) {
-        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Connect to a remote coordinator under Network → Connections.';
-        if(netBtn){netBtn.dataset.netTabJump='connections';netBtn.textContent='Network → Connections';}
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Connect to a remote coordinator under Network → Outgoing connections.';
+        if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       } else if(s.roles?.broker&&!s.roles?.worker) {
-        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage federation networks and broker settings under Network → Broker.';
-        if(netBtn){netBtn.dataset.netTabJump='broker';netBtn.textContent='Network → Broker';}
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage federation networks and broker settings under Network.';
+        if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       } else if(s.roles?.worker&&s.roles?.broker) {
-        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage connections and broker federation under Network.';
-        if(netBtn){netBtn.dataset.netTabJump='connections';netBtn.textContent='Network → Connections';}
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage outgoing connections and broker federation under Network.';
+        if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       } else {
         $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Enable a role under Instance roles.';
-        if(netBtn){netBtn.dataset.netTabJump='connections';netBtn.textContent='Network → Connections';}
+        if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       }
       if(!initialRoleRouted&&!userNavigated) {
         initialRoleRouted=true;
-        if(s.roles?.broker&&!s.roles?.worker){page('network');setNetTab('broker');}
+        if(s.roles?.broker&&!s.roles?.worker){page('network');}
         else{page('instance');}
       }
     } else if(!wasHidden) {
@@ -1348,7 +1352,7 @@ catch(e) {
 
 
 let bidxData=null,bidxLoading=false;
-function brokerIndexVisible(){const pg=$('page-network'),pnl=$('net-panel-broker'),card=$('bidx-card');return !!pg&&!pg.hidden&&currentNetTab==='broker'&&!!pnl&&!pnl.hidden&&(!card||card.classList.contains('is-expanded'))&&!document.hidden}
+function brokerIndexVisible(){const pg=$('page-network'),card=$('bidx-card');return !!pg&&!pg.hidden&&(!card||card.classList.contains('is-expanded'))&&!document.hidden}
 function bidxTime(ts){const n=Number(ts);if(!n)return '–';const d=new Date(n*1000),age=Math.max(0,Math.round(Date.now()/1000-n));const rel=age<60?age+' s ago':(age<3600?Math.round(age/60)+' min ago':Math.round(age/3600)+' h ago');return d.toLocaleString()+' ('+rel+')'}
 function bidxHardware(n){const h=n.hardware||{},parts=[];const b=(h.backends||[]).map(x=>String(x).toUpperCase());if(b.length)parts.push(b.join('/'));if(h.total_vram_gb)parts.push(h.total_vram_gb+' GB VRAM');if(h.total_ram_gb)parts.push(h.total_ram_gb+' GB RAM');if((h.precisions||[]).length)parts.push((h.precisions||[]).join(', '));return parts.join(' · ')||'–'}
 function bidxRunsText(n){return (n.runs||[]).map(r=>[r.label,r.run_id,r.status,r.model_size,r.slots_occupied+'/'+r.slots_total].join(' ')).join(' ')}
@@ -1377,18 +1381,15 @@ function renderBrokerIndex(){
       btns.push('<button type="button" class="subtle" data-page="instance">Open Instance roles</button>');
     } else if(reason==='disconnected'&&d.can_activate_broker){
       btns.push('<button type="button" class="primary" data-bidx-fix="activate-broker">Activate Broker</button>');
-      btns.push('<button type="button" class="subtle" data-net-tab-jump="connections">Open Connections</button>');
     } else if(reason==='approval_pending'){
       btns.push('<button type="button" class="primary" data-bidx-fix="poll-pending">Check approval now</button>');
-      btns.push('<button type="button" class="subtle" data-net-tab-jump="connections">Open Connections</button>');
     } else if(reason==='no_credentials'){
-      btns.push('<button type="button" class="primary" data-net-tab-jump="connections">Open Connections</button>');
-      btns.push('<button type="button" class="subtle" data-net-tab-jump="security">Token setup (Security &amp; Access)</button>');
+      btns.push('<button type="button" class="primary" data-bidx-fix="focus-broker-connect">Connect Broker</button>');
+      btns.push('<button type="button" class="subtle" data-net-dialog="address" data-expand-tokens="1">Token setup</button>');
     } else if(st==='unreachable'){
       btns.push('<button type="button" class="primary" data-bidx-fix="retry">Retry</button>');
-      btns.push('<button type="button" class="subtle" data-net-tab-jump="connections">Manage Connections</button>');
     } else {
-      btns.push('<button type="button" class="primary" data-net-tab-jump="connections">Connect to a Broker</button>');
+      btns.push('<button type="button" class="primary" data-bidx-fix="focus-broker-connect">Connect a Broker</button>');
     }
     msg.textContent=d.message||title;
     setHtmlIfChanged(box,'<div class="bidx-empty"><b>'+esc(title)+'</b><div class="small muted" style="margin-top:4px">'+esc(d.message||'')+'</div><div class="bidx-fix-actions">'+btns.join('')+'</div></div>');
@@ -1420,6 +1421,7 @@ $('bidx-table').addEventListener('click',async e=>{
   const act=fixBtn.dataset.bidxFix;
   try{
     if(act==='retry'){await loadBrokerIndex();return;}
+    if(act==='focus-broker-connect'){if($('broker-connect-target'))$('broker-connect-target').focus();return;}
     if(act==='enable-coordinator'){
       const cur=lastRolesData||(await api('/api/roles'));
       const r=cur.roles||{},hw=cur.hardware||{};
@@ -1438,8 +1440,8 @@ $('bidx-table').addEventListener('click',async e=>{
         if(res.state)renderRadar(res.state);
         await loadFederation(true).catch(()=>{});
         await loadBrokerIndex();
-      } else {
-        setNetTab('connections');
+      } else if($('broker-connect-target')) {
+        $('broker-connect-target').focus();
       }
       return;
     }
@@ -1539,10 +1541,10 @@ async function tick() {
     const s=await api('/api/state');
     lastState=s;
     render(s);
-    if(!configLoaded||(!$('page-network').hidden&&currentNetTab==='security'))await loadConfig(false);
+    if(!configLoaded||!$('page-network').hidden)await loadConfig(false);
     await loadRoles(false);
     await loadRadar(false).catch(()=>{});
-    if(!$('page-network').hidden&&(currentNetTab==='broker'||currentNetTab==='security'))await loadFederation(false);
+    if(!$('page-network').hidden)await loadFederation(false);
     if(brokerIndexVisible())await loadBrokerIndex();
   }
   catch(e) {
@@ -2216,7 +2218,7 @@ function renderRadar(d,forceForm=false){
   lastRadarData=d;
   const inst=d.instance||{},fw=d.firewall||{},cnt=d.counts||{};
   const pCount=cnt.pending||0;
-  ['radar-pending-badge','radar-subtab-badge'].forEach(id=>{const b=$(id);if(b){b.textContent=String(pCount);b.hidden=(pCount===0)}});
+  const pb=$('radar-pending-badge');if(pb){pb.textContent=String(pCount);pb.hidden=(pCount===0);}
   if($('radar-identity-pill'))$('radar-identity-pill').textContent=(inst.name||'instance')+' · '+(inst.id||'');
   if($('radar-fw-mode-pill'))$('radar-fw-mode-pill').textContent=fw.mode||'manual';
   if($('radar-pending-count'))$('radar-pending-count').textContent=pCount+' pending';
@@ -2255,7 +2257,7 @@ function renderRadar(d,forceForm=false){
 
   const conns=d.connections||[];
   if($('connections-count'))$('connections-count').textContent=conns.length+' connection'+(conns.length===1?'':'s');
-  setHtmlIfChanged($('connections-list'),conns.length?conns.map(c=>{
+  const renderConnRow=c=>{
     const nextRole=c.role==='broker'?'coordinator':'broker';
     const switchLabel=nextRole==='broker'?'Use as Broker':'Use as Coordinator';
     const acts=[];
@@ -2264,8 +2266,13 @@ function renderRadar(d,forceForm=false){
     if(c.can_switch_role)acts.push('<button type="button" class="subtle" data-conn-switch="'+esc(c.url)+'" data-conn-next-role="'+esc(nextRole)+'">'+esc(switchLabel)+'</button>');
     if(c.can_disconnect)acts.push('<button type="button" class="subtle" data-conn-disconnect="'+esc(c.url)+'">Disconnect</button>');
     if(c.can_remove)acts.push('<button type="button" class="subtle" data-conn-remove="'+esc(c.url)+'">Remove</button>');
-    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(c.name||c.url)+'</b> <span class="small muted">'+esc(c.url)+'</span> '+_connRolePill(c.role)+' '+_connStatePill(c.state)+'</div><div class="small muted">'+esc(c.state_detail||c.source||'')+'</div></div><div class="radar-actions">'+acts.join('')+'</div></div>';
-  }).join(''):'No outbound connections yet.');
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(c.name||c.url)+'</b> <span class="small muted">'+esc(c.url)+'</span> '+_connStatePill(c.state)+'</div><div class="small muted">'+esc(c.state_detail||c.source||'')+'</div></div><div class="radar-actions">'+acts.join('')+'</div></div>';
+  };
+  const brkConns=conns.filter(c=>c.role!=='coordinator');
+  const coordConns=conns.filter(c=>c.role==='coordinator');
+  if($('broker-connections-list'))setHtmlIfChanged($('broker-connections-list'),brkConns.length?brkConns.map(renderConnRow).join(''):'No Broker connections yet.');
+  if($('coord-connections-count'))$('coord-connections-count').textContent=coordConns.length+' coordinator'+(coordConns.length===1?'':'s');
+  if($('coord-connections-list'))setHtmlIfChanged($('coord-connections-list'),coordConns.length?coordConns.map(renderConnRow).join(''):'No remote Coordinator connections yet.');
 
   const lr=d.lan_radar||{};
   if($('radar-lan-status')){
@@ -2277,7 +2284,7 @@ function renderRadar(d,forceForm=false){
   const disc=d.discovered||[];
   setHtmlIfChanged($('radar-discovered-list'),disc.length?disc.map(p=>{
     const caps=_fmtCaps(p.capabilities);
-    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">'+esc(p.address)+'</span></div><div class="small muted">'+esc(_fmtRoles(p.roles))+(caps?' · '+esc(caps):'')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-quick-connect="'+esc(p.address)+'">Connect</button></div></div>';
+    return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">'+esc(p.address)+'</span></div><div class="small muted">'+esc(_fmtRoles(p.roles))+(caps?' · '+esc(caps):'')+' · Seen '+esc(_fmtAgo(p.last_seen))+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-quick-connect="'+esc(p.address)+'" data-quick-role="broker">As Broker</button><button type="button" class="subtle" data-radar-quick-connect="'+esc(p.address)+'" data-quick-role="coordinator">As Coordinator</button></div></div>';
   }).join(''):'No LAN peers discovered yet.');
 }
 
@@ -2296,15 +2303,25 @@ $('radar-refresh-btn').onclick=async()=>{
   }catch(err){$('radar-connect-msg').textContent=err.message}
 };
 
-$('radar-connect-form').onsubmit=async e=>{
-  e.preventDefault();
-  $('radar-connect-msg').textContent='Connecting …';
+async function connectPeerWithRole(address,role,msgEl){
+  if(msgEl)msgEl.textContent='Connecting …';
   try{
-    const res=await api('/api/radar/connect',{address:$('radar-target').value.trim(),role:$('radar-target-role').value});
+    const res=await api('/api/radar/connect',{address:String(address||'').trim(),role});
     const st=res.link?res.link.status:'done';
-    $('radar-connect-msg').textContent=st==='approved'?'Connected & approved!':(st==='pending'?'Knock sent — awaiting approval on remote instance':'Status: '+st);
+    if(msgEl)msgEl.textContent=st==='approved'?'Connected & approved!':(st==='pending'?'Knock sent — awaiting approval on remote instance':'Status: '+st);
     if(res.state)renderRadar(res.state);
-  }catch(err){$('radar-connect-msg').textContent=err.message}
+    await loadRoles(false).catch(()=>{});
+    await loadFederation(false).catch(()=>{});
+    if(brokerIndexVisible())await loadBrokerIndex().catch(()=>{});
+  }catch(err){if(msgEl)msgEl.textContent=err.message;}
+}
+$('broker-connect-form').onsubmit=async e=>{
+  e.preventDefault();
+  await connectPeerWithRole($('broker-connect-target').value,'broker',$('broker-connect-msg'));
+};
+$('coord-connect-form').onsubmit=async e=>{
+  e.preventDefault();
+  await connectPeerWithRole($('coord-connect-target').value,'coordinator',$('coord-connect-msg'));
 };
 
 $('radar-fw-form').onsubmit=async e=>{
@@ -2354,7 +2371,8 @@ $('page-network').addEventListener('click',async e=>{
       const res=await api('/api/connections/activate',{url:connAct.dataset.connActivate,role:connAct.dataset.connRole});
       if(res.state)renderRadar(res.state);
       await loadRoles(false).catch(()=>{});
-      if(currentNetTab==='broker'){await loadFederation(false).catch(()=>{});await loadBrokerIndex().catch(()=>{});}
+      await loadFederation(false).catch(()=>{});
+      if(brokerIndexVisible())await loadBrokerIndex().catch(()=>{});
     }catch(err){alert(err.message)}
     return;
   }
@@ -2364,7 +2382,8 @@ $('page-network').addEventListener('click',async e=>{
       const res=await api('/api/connections/switch-role',{url:connSw.dataset.connSwitch,role:connSw.dataset.connNextRole});
       if(res.state)renderRadar(res.state);
       await loadRoles(false).catch(()=>{});
-      if(currentNetTab==='broker'){await loadFederation(false).catch(()=>{});await loadBrokerIndex().catch(()=>{});}
+      await loadFederation(false).catch(()=>{});
+      if(brokerIndexVisible())await loadBrokerIndex().catch(()=>{});
     }catch(err){alert(err.message)}
     return;
   }
@@ -2374,7 +2393,8 @@ $('page-network').addEventListener('click',async e=>{
       const res=await api('/api/connections/disconnect',{url:connDisc.dataset.connDisconnect,remove:false});
       if(res.state)renderRadar(res.state);
       await loadRoles(false).catch(()=>{});
-      if(currentNetTab==='broker'){await loadFederation(false).catch(()=>{});await loadBrokerIndex().catch(()=>{});}
+      await loadFederation(false).catch(()=>{});
+      if(brokerIndexVisible())await loadBrokerIndex().catch(()=>{});
     }catch(err){alert(err.message)}
     return;
   }
@@ -2384,14 +2404,15 @@ $('page-network').addEventListener('click',async e=>{
       const res=await api('/api/connections/disconnect',{url:connRem.dataset.connRemove,remove:true});
       if(res.state)renderRadar(res.state);
       await loadRoles(false).catch(()=>{});
-      if(currentNetTab==='broker'){await loadFederation(false).catch(()=>{});await loadBrokerIndex().catch(()=>{});}
+      await loadFederation(false).catch(()=>{});
+      if(brokerIndexVisible())await loadBrokerIndex().catch(()=>{});
     }catch(err){alert(err.message)}
     return;
   }
   const qcBtn=e.target.closest('[data-radar-quick-connect]');
   if(qcBtn){
-    $('radar-target').value=qcBtn.dataset.radarQuickConnect;
-    $('radar-connect-form').requestSubmit();
+    const role=qcBtn.dataset.quickRole||'auto';
+    connectPeerWithRole(qcBtn.dataset.radarQuickConnect,role,$('radar-connect-msg'));
   }
 });
 
