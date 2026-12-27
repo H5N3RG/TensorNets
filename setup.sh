@@ -4,6 +4,9 @@ SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$SOURCE_DIR"
 
 PYTHON="${PYTHON:-python3}"
+runtime_python=auto
+repair_venv=0
+rollback_venv=0
 
 # Rootless installer defaults (XDG user-space, no sudo required)
 DEFAULT_PREFIX="${TENSORNETS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/tensornets}"
@@ -51,6 +54,9 @@ Rootless Installer Options:
   --config-dir DIR      Config/state directory (default: $XDG_CONFIG_HOME/tensornets or ~/.config/tensornets)
   --backend BACKEND     PyTorch backend: auto (default), cuda, rocm, vulkan, cpu, xpu, or mps
   --torch-backend B     Alias for --backend
+  --python VERSION      Managed runtime: auto (3.13, then 3.12), 3.13, or 3.12
+  --repair-venv         Rebuild and verify a new venv; retain old venv for rollback
+  --rollback-venv       Restore the most recent venv backup (while stopped)
   --dev, --link-repo    Link directly to this git checkout instead of copying files into --prefix
   -y, --yes             Accept recommended defaults without interactive prompts
   --non-interactive     Run without interactive prompts (implies --skip-wizard)
@@ -84,6 +90,10 @@ while (($#)); do
     --config-dir=*) config_dir=${1#*=}; installer_mode=1; shift;;
     --backend|--torch-backend) (($# >= 2)) || { usage >&2; exit 2; }; backend=$2; shift 2;;
     --backend=*|--torch-backend=*) backend=${1#*=}; shift;;
+    --python) (($# >= 2)) || { usage >&2; exit 2; }; runtime_python=$2; shift 2;;
+    --python=*) runtime_python=${1#*=}; shift;;
+    --repair-venv) repair_venv=1; shift;;
+    --rollback-venv) rollback_venv=1; shift;;
     --dev|--link-repo) dev_mode=1; installer_mode=1; shift;;
     -y|--yes) non_interactive=1; shift;;
     --non-interactive) non_interactive=1; skip_wizard=1; shift;;
@@ -124,6 +134,14 @@ case "$backend" in
   *) echo "Unknown --backend / --torch-backend: $backend (use auto, cpu, cuda, rocm, vulkan, xpu or mps)" >&2; exit 2;;
 esac
 
+case "$runtime_python" in
+  auto|3.12|3.13) ;;
+  *) echo "Unsupported --python: $runtime_python (use auto, 3.13 or 3.12)" >&2; exit 2;;
+esac
+if ((no_install && (repair_venv || rollback_venv))) || ((repair_venv && rollback_venv)); then
+  echo "Conflicting runtime options." >&2; exit 2
+fi
+
 PREFIX="${prefix:-$DEFAULT_PREFIX}"
 BIN_DIR="${bin_dir:-$DEFAULT_BIN_DIR}"
 CONFIG_DIR="${config_dir:-$DEFAULT_CONFIG_DIR}"
@@ -141,39 +159,23 @@ if ((detect_only)); then
   exit 0
 fi
 
-install_torch() {
-  local py_bin=$1
-  local want=$2
-  if [[ $want == auto ]]; then
-    want=$(detect_torch_backend)
-    if [[ $want == cpu ]]; then
-      echo "No training GPU recommended; installing lightweight CPU PyTorch."
-    else
-      echo "Recommended backend: $want; installing matching PyTorch."
-    fi
-  elif [[ $want == vulkan ]]; then
-    echo "Vulkan requested: installing lightweight CPU PyTorch (Vulkan noted for lightweight inference backends)."
-    want=cpu
-  else
-    echo "Installing PyTorch for backend: $want."
-  fi
-  case "$want" in
-    cpu)  "$py_bin" -m pip install --index-url https://download.pytorch.org/whl/cpu torch;;
-    cuda)
-      local cuda_index
-      cuda_index=$("$py_bin" "$SOURCE_DIR/hardware.py" --resolve-cuda-wheel) || return 1
-      echo "Selected CUDA wheel index: $cuda_index"
-      "$py_bin" -m pip --isolated install --only-binary=:all: --index-url "$cuda_index" torch
-      "$py_bin" -c 'import torch; assert torch.cuda.is_available(), "CUDA wheel installed, but NVIDIA runtime is unavailable"; x=torch.ones(1, device="cuda"); assert (x+1).item()==2; print("CUDA verified:", torch.__version__, torch.cuda.get_device_name(0))' || {
-        echo "CUDA runtime smoke test failed. Check NVIDIA driver and CUDA wheel compatibility; CPU was not installed automatically." >&2
-        return 1
-      }
-      ;;
-    rocm) "$py_bin" -m pip install --index-url "${TN_TORCH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm6.3}" torch;;
-    xpu)  "$py_bin" -m pip install --index-url "${TN_TORCH_XPU_INDEX:-https://download.pytorch.org/whl/xpu}" torch;;
-    mps)  "$py_bin" -m pip install torch;;
-  esac
+prepare_runtime() {
+  local target=$1 want=$2
+  local args=(prepare --app-dir "$target" --python "$runtime_python" --backend "$want")
+  ((repair_venv)) && args+=(--repair-venv)
+  [[ $backend != auto ]] || args+=(--preserve-backend)
+  "$PYTHON" "$SOURCE_DIR/runtime_env.py" "${args[@]}"
 }
+
+if ((rollback_venv && !dry_run)); then
+  if ((dev_mode || (!installer_mode && (systemd || init_only || worker)))); then
+    target="$SOURCE_DIR"
+  else
+    target="$PREFIX"
+  fi
+  "$PYTHON" "$SOURCE_DIR/runtime_env.py" rollback --app-dir "$target"
+  exit $?
+fi
 
 # ── Uninstall mode ──────────────────────────────────────────────────────────
 if ((uninstall_mode)); then
@@ -212,15 +214,10 @@ if ((!installer_mode)) && ((init_only || worker || systemd || no_install)); then
   "$PYTHON" -c 'import sys; assert sys.version_info >= (3,10), "Python 3.10+ is required"'
   venv="$SOURCE_DIR/.venv"
   if ((!no_install)); then
-    if [[ ! -x "$venv/bin/python" ]]; then "$PYTHON" -m venv "$venv"; fi
+    selected_backend="$backend"
+    [[ "$selected_backend" != auto ]] || selected_backend=$(detect_torch_backend)
+    prepare_runtime "$SOURCE_DIR" "$selected_backend"
     py="$venv/bin/python"
-    if ! "$py" -c 'import torch' >/dev/null 2>&1; then
-      install_torch "$py" "$backend"
-    else
-      echo "PyTorch already installed in the environment; keeping it ($("$py" -c 'import torch; print(torch.__version__)' 2>/dev/null || echo unknown))."
-    fi
-    "$py" -m pip install -r "$SOURCE_DIR/requirements.txt"
-    "$py" -c "import libtorrent" >/dev/null 2>&1 || "$py" -m pip install "libtorrent>=2.0.11,<3" || echo "Optional BitTorrent transport unavailable; HTTP remains enabled."
   else
     if [[ -x "$venv/bin/python" && "$PYTHON" == python3 ]]; then py="$venv/bin/python"; else py=$(command -v "$PYTHON"); fi
   fi
@@ -291,7 +288,7 @@ if ((dry_run)); then
   echo "  Install prefix   : $PREFIX"
   echo "  Config directory : $CONFIG_DIR"
   echo "  CLI shim         : $BIN_DIR/tns"
-  echo "  Python venv      : $app_dir/.venv (no_install=$no_install)"
+  echo "  Python venv      : $app_dir/.venv (runtime=$runtime_python, repair=$repair_venv, rollback=$rollback_venv, no_install=$no_install)"
   echo "  Selected backend : $selected_backend (requested: $backend, recommended: $recommended_backend)"
   echo "  Systemd user unit: $systemd_plan"
   if ((skip_wizard || non_interactive)); then wiz_plan="skipped"; else wiz_plan="run tns init after install"; fi
@@ -304,16 +301,22 @@ if ((!non_interactive)) && [[ -t 0 ]]; then
   read -r -p "Install PyTorch backend [$selected_backend] (press Enter to accept, or type cpu/cuda/rocm/vulkan/xpu/mps): " user_choice || true
   if [[ -n "${user_choice:-}" ]]; then
     case "$user_choice" in
-      cpu|cuda|rocm|vulkan|xpu|mps) selected_backend="$user_choice";;
+      cpu|cuda|rocm|vulkan|xpu|mps) selected_backend="$user_choice"; backend="$user_choice";;
       *) echo "Invalid backend choice: $user_choice" >&2; exit 2;;
     esac
+  fi
+fi
+
+if ((repair_venv)) || [[ "$runtime_python" != auto ]]; then
+  if [[ -d "$app_dir" ]]; then
+    "$PYTHON" -c 'import sys; from pathlib import Path; from runtime_env import require_stopped; require_stopped(Path(sys.argv[1]).resolve())' "$app_dir"
   fi
 fi
 
 mkdir -p "$BIN_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR" 2>/dev/null || true
 
-if ((!dev_mode)); then
+if ((!dev_mode)) && [[ "$SOURCE_DIR" != "$PREFIX" ]]; then
   mkdir -p "$PREFIX"
   echo "Syncing TensorNets files into $PREFIX ..."
   for f in "$SOURCE_DIR"/*.py "$SOURCE_DIR"/ui.html "$SOURCE_DIR"/requirements.txt "$SOURCE_DIR"/tns "$SOURCE_DIR"/setup.sh; do
@@ -330,19 +333,8 @@ fi
 
 if ((!no_install)); then
   venv="$app_dir/.venv"
-  if [[ ! -x "$venv/bin/python" ]]; then
-    echo "Creating isolated Python virtual environment at $venv ..."
-    "$PYTHON" -m venv "$venv"
-  fi
+  prepare_runtime "$app_dir" "$selected_backend"
   py="$venv/bin/python"
-  "$py" -m pip install --upgrade pip >/dev/null 2>&1 || true
-  if ! "$py" -c 'import torch' >/dev/null 2>&1; then
-    install_torch "$py" "$selected_backend"
-  else
-    echo "PyTorch already installed in $venv; keeping existing installation."
-  fi
-  "$py" -m pip install -r "$app_dir/requirements.txt"
-  "$py" -c "import libtorrent" >/dev/null 2>&1 || "$py" -m pip install "libtorrent>=2.0.11,<3" || echo "Optional BitTorrent transport unavailable; HTTP remains enabled."
 else
   if [[ -x "$app_dir/.venv/bin/python" ]]; then
     py="$app_dir/.venv/bin/python"
@@ -419,7 +411,8 @@ export TENSORNETS_HOME="\${TENSORNETS_HOME:-$app_dir}"
 export TENSORNETS_CONFIG_DIR="\${TENSORNETS_CONFIG_DIR:-$CONFIG_DIR}"
 PY_BIN="\${TENSORNETS_PYTHON:-$py}"
 if [[ ! -x "\$PY_BIN" ]]; then
-  PY_BIN="\$(command -v python3)"
+  echo "TensorNets Python runtime is missing; rerun setup.sh --repair-venv." >&2
+  exit 1
 fi
 exec "\$PY_BIN" "\$TENSORNETS_HOME/cli.py" "\$@"
 EOF

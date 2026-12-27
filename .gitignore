@@ -6,3 +6,7 @@ corpus.txt
 __pycache__/
 *.pyc
 .tensornets-install.json
+.runtime/
+.venv-backup-*
+.venv-new-*
+.runtime.lock

@@ -593,6 +593,13 @@ def cmd_doctor(args):
     else:
         add_check("dependencies", "warn", f"Missing packages: {', '.join(missing_deps)}")
 
+    try:
+        import libtorrent
+        add_check("bittorrent", "ok", f"libtorrent {libtorrent.version}")
+    except (ImportError, OSError, AttributeError):
+        add_check("bittorrent", "warn", "Optional transport unavailable; HTTP remains enabled. "
+                  "Use setup.sh --python 3.13 --repair-venv while stopped if you need P2P.")
+
     # 5. Disk space
     free_gib = float(hw.get("disk", {}).get("free_gib") or 0.0)
     add_check("disk", "ok" if free_gib >= 2.0 else "warn", f"{free_gib:.1f} GB free at {hw['disk'].get('checked_path')}")
@@ -1256,9 +1263,11 @@ def _install_requirements(args, changed: bool) -> str:
     r = subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(req)], check=False)
     if r.returncode != 0:
         return f"pip install failed (exit {r.returncode})"
-    if (config.ROOT / "swarm.py").is_file() and subprocess.run([sys.executable, "-c", "import libtorrent"], capture_output=True, check=False).returncode != 0:
-        optional = subprocess.run([sys.executable, "-m", "pip", "install", "libtorrent>=2.0.11,<3"], check=False)
-        if optional.returncode != 0:
+    if (config.ROOT / "runtime_env.py").is_file():
+        # Keep the active Python/torch environment during ordinary updates.
+        # The optional transport is probed before pip install, not a hard dependency.
+        from runtime_env import install_optional
+        if not install_optional(sys.executable):
             return "installed; optional BitTorrent transport unavailable (HTTP remains enabled)"
     return "installed"
 
@@ -1350,7 +1359,7 @@ def _fetch_update_source(source: str, branch: str, tmp: Path):
         shutil.copytree(
             root,
             dest,
-            ignore=shutil.ignore_patterns(".git", ".tensornets", "run", "venv", ".venv", "__pycache__", "corpus", "corpus.txt"),
+            ignore=shutil.ignore_patterns(".git", ".tensornets", "run", "venv", ".venv", ".runtime", ".venv-backup-*", "__pycache__", "corpus", "corpus.txt"),
             symlinks=False,
         )
         return dest, ""

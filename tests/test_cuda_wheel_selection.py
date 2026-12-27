@@ -71,10 +71,19 @@ class CudaWheelSelection(unittest.TestCase):
         self.assertIn("Radeon RX 7900", result["gpus"][0]["name"])
 
     def test_installer_uses_resolver_and_cuda_kernel_validation(self):
+        import runtime_env
+        from types import SimpleNamespace
         script = (ROOT / "setup.sh").read_text()
-        self.assertIn('--resolve-cuda-wheel', script)
-        self.assertNotIn('TN_TORCH_CUDA_INDEX:-https://download.pytorch.org/whl/cu124', script)
-        self.assertIn('torch.ones(1, device="cuda")', script)
+        self.assertIn("runtime_env.py", script)
+        with patch.object(runtime_env, "execute", return_value=SimpleNamespace(stdout="https://download.pytorch.org/whl/cu132\n")) as run:
+            self.assertEqual(runtime_env.torch_index("/candidate/bin/python", "cuda"),
+                             "https://download.pytorch.org/whl/cu132")
+            self.assertEqual(run.call_args.args[0][0], "/candidate/bin/python")
+            self.assertIn("--resolve-cuda-wheel", run.call_args.args[0])
+        with patch.object(runtime_env, "execute") as run, patch.object(runtime_env, "pip"):
+            runtime_env.smoke("/candidate/bin/python", "cuda")
+            self.assertIn("torch.ones(1, device='cuda')", run.call_args.args[0][2])
+            self.assertIn("assert (x+1).item()==2", run.call_args.args[0][2])
 
 
 if __name__ == "__main__":

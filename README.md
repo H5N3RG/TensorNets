@@ -52,6 +52,9 @@ Key installer flags:
 - `--prefix DIR` — app & venv location (default: `${XDG_DATA_HOME:-~/.local/share}/tensornets`)
 - `--bin-dir DIR` — CLI shim directory (default: `${XDG_BIN_HOME:-~/.local/bin}`)
 - `--backend auto|cuda|rocm|vulkan|cpu|xpu|mps` (alias: `--torch-backend`)
+- `--python auto|3.13|3.12` — choose an isolated Python runtime; auto prefers 3.13 and falls back to 3.12.
+- `--repair-venv` — build and verify a new environment without deleting the old one.
+- `--rollback-venv` — restore the most recent saved environment while TensorNets is stopped.
 - `--dev`, `--yes`, `--non-interactive`, `--dry-run`, `--no-systemd`, `--skip-wizard`, `--uninstall`
 
 Legacy local-checkout flags (`--init-only`, `--no-install`, `--systemd`, `--worker`, `--preset`, `--sample-corpus`, `--detect-torch-backend`) remain supported.
@@ -87,9 +90,39 @@ driver's supported CUDA version and detected compute capability, then probes
 wheel availability for the actual virtualenv Python before installing.
 Older GPUs stay on compatible CUDA 12 channels. The installer verifies a real
 CUDA tensor operation before continuing rather than silently switching to CPU.
-If no matching wheel exists, select a supported Python with
-`PYTHON=python3.12`, deliberately choose `--backend cpu`, or supply
-`TN_TORCH_CUDA_INDEX` to override the CUDA channel.
+Fresh installations no longer inherit the OS Python minor version: the installer
+checks Python 3.13 first and 3.12 second, preferring a working BitTorrent wheel.
+It reuses an installed interpreter of the selected version if possible, otherwise
+uses [uv](https://docs.astral.sh/uv/guides/install-python/) to obtain the runtime in
+the installation's private `.runtime/` directory. This uses no sudo, does not
+replace the system Python, and can seed pip even if the OS lacks its venv package.
+The existing system Python 3.10+ remains only the bootstrap for hardware detection
+and installer logic. `PYTHON` overrides that bootstrap; use `--python` to select
+the training runtime.
+
+Before activating a candidate, the installer probes the actual wheel tags,
+resolves required dependency wheels, installs the selected Torch backend and
+checks imports, dependency consistency and a real tensor operation. It never
+silently replaces a GPU backend with CPU. Supply `TN_TORCH_CUDA_INDEX` to override
+the CUDA channel if necessary. If no compatible runtime can be installed the
+original venv stays in place. Ordinary `tns update` keeps your Python and Torch;
+it does not rebuild the environment. Finish jobs before updating: updates may restart the service.
+
+To migrate existing installations, **finish active jobs and stop TensorNets first**:
+```sh
+tns stop
+curl -fsSL https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh | bash -s -- --python 3.13 --repair-venv --non-interactive
+tns doctor
+tns start
+```
+In auto backend mode the previous installed Torch backend is preserved where
+detectable. Explicit `--backend cuda` or `--backend cpu` selects a backend for
+the rebuilt venv. The new environment is built at its final path, then linked
+as `.venv`. The previous environment is retained as `.venv-backup-*`; models,
+corpora and configuration are untouched. For rollback, stop TensorNets and run
+`bash ~/.local/share/tensornets/setup.sh --rollback-venv` (or specify your
+custom `--prefix`; use `--dev` for a development checkout), then start again.
+Backups consume disk space; only remove a backup after checking the new runtime.
 
 
 On first visit to the Web UI (when `setup_completed` is false), the **First-Run Setup Wizard** opens automatically to walk through Hardware Audit, Instance Name & Role, Training Preset, Network & Firewall, and optional Agent setup. It can be skipped or re-opened anytime from the sidebar or **Instance identity & roles**.
@@ -255,8 +288,9 @@ python cli.py radar revoke <instance_id>
 
 In **Network → Private training swarm**, enable sharing on the coordinator and
 each participating worker before starting a run. It is disabled by default.
-Setup/update installs the bindings on supported Python 3.10–3.13 Linux x86-64 wheel targets and otherwise attempts to install the optional `libtorrent` Python bindings;
-if unavailable, training uses the normal transport. For a manually managed virtualenv:
+Setup/update probes compatible binary wheels before installing the optional
+`libtorrent` bindings. Missing wheels (e.g. on Python 3.14) do not fail setup;
+training uses the normal HTTP transport. Check `tns doctor` for availability. For a manually managed virtualenv:
 `python -m pip install 'libtorrent>=2.0.11,<3'`.
 
 * Pinned Registry v2 **bulk tiles** use local SHA-256 CAS → known run peers →
