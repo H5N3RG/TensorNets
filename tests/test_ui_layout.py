@@ -91,3 +91,53 @@ def test_tile_engine_versioned_storage_expanded_default_and_dynamic_scaling():
     assert data["8"]["defaultCols"] < data["2"]["defaultCols"]
     for k, v in data.items():
         assert all(s == 12 for s in v["sums"]), f"count {k} rows did not sum to 12: {v}"
+
+
+def test_independent_drawers_have_accessible_resize_separators():
+    html = UI_HTML.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+    css = APP_CSS.read_text(encoding="utf-8")
+    for kind in ("agent", "log"):
+        assert f'id="{kind}-resize" class="drawer-resize" role="separator"' in html
+        assert f'aria-controls="{kind}-drawer" tabindex="0"' in html
+    assert "if(open&&logOpen)setLog(false)" not in js
+    assert "if(open&&typeof setAgentDrawer" not in js
+    assert "right:var(--log-pane-offset,0px)" in css
+    assert ".console-open .layout" not in css
+    assert ".agent-open .layout" not in css
+    assert "setPointerCapture" in js
+    assert "persistDrawerSizes" in js
+
+
+def test_drawer_size_math_bounds_and_independent_preferences():
+    src = APP_JS.read_text(encoding="utf-8")
+    fn = re.search(r"function drawerSizes\([^)]*\)\s*\{.*?\n\}", src, re.S)
+    assert fn
+    script = fn.group(0) + """
+    const assert=require('node:assert/strict');
+    for (const width of [0, 320, 620, 744, 960, 1640, 2600]) {
+      for (const flags of [[false,false],[true,false],[false,true],[true,true]]) {
+        for (const priority of ['agent','log']) {
+          for (const desired of [[460,640],[9999,9999],[1,1],[9999,300],[300,9999]]) {
+            const [a,l]=flags;
+            const s=drawerSizes(width,a,l,...desired,priority);
+            assert(s.agent+s.log<=width);
+            assert(s.agent>=0 && s.log>=0);
+            if(!a)assert.equal(s.agent,0);
+            if(!l)assert.equal(s.log,0);
+            if(a)assert(s.agent>=s.min);
+            if(l)assert(s.log>=s.min);
+          }
+        }
+      }
+      assert.equal(drawerSizes(width,true,false,9999,640,'agent').agent,width);
+      assert.equal(drawerSizes(width,false,true,460,9999,'log').log,width);
+    }
+    const a=drawerSizes(1000,true,true,9999,640,'agent');
+    assert.equal(a.agent,720); assert.equal(a.log,280);
+    const l=drawerSizes(1000,true,true,460,9999,'log');
+    assert.equal(l.agent,280); assert.equal(l.log,720);
+    const normal=drawerSizes(1800,true,true,460,640,'agent');
+    assert.equal(normal.agent,460); assert.equal(normal.log,640);
+    """
+    subprocess.run(["node", "-e", script], check=True, timeout=15)

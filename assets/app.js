@@ -1091,11 +1091,11 @@ async function readLog() {
   }
 }
 function setLog(open) {
-  if(open&&typeof setAgentDrawer==='function'&&agentOpen)setAgentDrawer(false);
   logOpen=open;
   document.body.classList.toggle('console-open',open);
   $('log-toggle').setAttribute('aria-expanded',String(open));
   $('log-drawer').setAttribute('aria-hidden',String(!open));
+  syncWorkspaceDrawers(open?'log':null);
   if(open) {
     $('log-close').focus();
     readLog()
@@ -1107,8 +1107,6 @@ function setLog(open) {
 }
 $('log-toggle').onclick=()=>setLog(!logOpen);
 $('log-close').onclick=()=>setLog(false);
-$('log-overlay').onclick=()=>setLog(false);
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&logOpen)setLog(false)});
 $('log-filter').onchange=redrawLog;
 $('log-category').onchange=redrawLog;
 $('log-search').oninput=redrawLog;
@@ -1660,11 +1658,11 @@ function scheduleAgentPoll(delayMs){
   agentPollTimer=setTimeout(()=>pollAgentSession().catch(()=>{}),delayMs);
 }
 function setAgentDrawer(open){
-  if(open&&logOpen)setLog(false);
   agentOpen=open;
   document.body.classList.toggle('agent-open',open);
   $('agent-toggle').setAttribute('aria-expanded',String(open));
   $('agent-drawer').setAttribute('aria-hidden',String(!open));
+  syncWorkspaceDrawers(open?'agent':null);
   if(open){
     loadAgentConfig().then(()=>{
       if(!agentSessionId)return restoreAgentSession();
@@ -1680,9 +1678,8 @@ function setAgentDrawer(open){
 
 $('agent-toggle').onclick=()=>setAgentDrawer(!agentOpen);
 $('agent-close').onclick=()=>setAgentDrawer(false);
-$('agent-overlay').onclick=()=>setAgentDrawer(false);
 $('agent-open-drawer-from-cfg').onclick=()=>setAgentDrawer(true);
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&agentOpen)setAgentDrawer(false)});
+
 
 function updateModePill(){
   const p=$('agent-mode-pill');
@@ -3709,3 +3706,155 @@ document.addEventListener('keydown', e => {
 });
 
 initTileGrids();
+
+// Independent workbench panes; dimensions are measured from main, not viewport
+// percentages, so both panes can grow exactly to the sidebar/workspace edge.
+function drawerSizes(available, showAgent, showLog, preferredAgent, preferredLog, priority) {
+  const count=Number(showAgent)+Number(showLog);
+  const min=count?Math.min(280,Math.floor(available/count)):0;
+  const max=Math.max(min,available-min*(count-1));
+  const clamp=value=>Math.min(max,Math.max(min,Math.round(value)));
+  let agent=showAgent?clamp(preferredAgent):0;
+  let log=showLog?clamp(preferredLog):0;
+  if(agent+log>available){
+    if(priority==='agent')log=available-agent;
+    else agent=available-log;
+  }
+  return {agent,log,min,max};
+}
+
+function storedDrawerSize(key, fallback){
+  try{
+    const v=Number(localStorage.getItem('tn.drawer.'+key));
+    return Number.isFinite(v)&&v>0?v:fallback;
+  }catch{return fallback}
+}
+const drawerPrefs={
+  agent:storedDrawerSize('agent',460),
+  log:storedDrawerSize('log',640),
+  stack:Math.min(1,Math.max(0,storedDrawerSize('stack',.5)))
+};
+let drawerPriority='log', drawerGeometry=null, drawerRefreshFrame=0;
+
+function syncWorkspaceDrawers(priority=null){
+  if(priority)drawerPriority=priority;
+  const main=document.querySelector('.layout > main');
+  const dock=document.querySelector('.workspace-dock');
+  if(!main||!dock)return;
+  const width=Math.max(0,Math.floor(main.getBoundingClientRect().width));
+  const top=Math.max(0,Math.min(window.innerHeight,Math.round(dock.getBoundingClientRect().bottom)));
+  const height=Math.max(0,window.innerHeight-top);
+  const stacked=width<620;
+  const size=drawerSizes(width,agentOpen,logOpen,drawerPrefs.agent,drawerPrefs.log,drawerPriority);
+  const both=agentOpen&&logOpen;
+  // Both panels still remain visible on narrow/mobile displays. The splitter
+  // becomes a horizontal divider between the two panels.
+  const stackMin=Math.min(200,Math.floor(height/2));
+  const stackMax=Math.max(stackMin,height-stackMin);
+  const stackLog=logOpen?(both?Math.min(stackMax,Math.max(stackMin,Math.round(height*drawerPrefs.stack))):height):0;
+  const used=stacked?(agentOpen||logOpen?width:0):size.agent+size.log;
+  const body=document.body;
+  body.classList.toggle('drawers-stacked',stacked);
+  const covered=used>0&&width-used<=1;
+  body.classList.toggle('drawers-cover-workspace',covered);
+  const props={
+    '--drawer-top':top+'px',
+    '--drawer-space-width':width+'px',
+    '--agent-pane-width':size.agent+'px',
+    '--log-pane-width':size.log+'px',
+    '--log-pane-offset':size.log+'px',
+    '--drawer-used':used+'px',
+    '--stack-log-height':stackLog+'px',
+    '--stack-log-offset':stackLog+'px'
+  };
+  Object.entries(props).forEach(([key,value])=>body.style.setProperty(key,value));
+  const layoutChanged=!drawerGeometry||drawerGeometry.width!==width||drawerGeometry.used!==used;
+  drawerGeometry={...size,width,top,height,stacked,stackMin,stackMax,stackLog,used};
+  for(const kind of ['agent','log']){
+    const h=$(kind+'-resize');
+    const vertical=stacked&&kind==='log';
+    h.setAttribute('aria-orientation',vertical?'horizontal':'vertical');
+    h.setAttribute('aria-valuemin',String(vertical?stackMin:size.min));
+    h.setAttribute('aria-valuemax',String(vertical?stackMax:size.max));
+    h.setAttribute('aria-valuenow',String(vertical?stackLog:size[kind]));
+  }
+  // Existing tile engine uses the available central width; refresh it once per
+  // animation frame rather than running a layout for every pointer event.
+  if(layoutChanged&&!drawerRefreshFrame&&!covered){
+    drawerRefreshFrame=requestAnimationFrame(()=>{
+      drawerRefreshFrame=0;
+      refreshVisibleTileGrids();
+    });
+  }
+}
+function persistDrawerSizes(){
+  try{for(const key of ['agent','log','stack'])localStorage.setItem('tn.drawer.'+key,String(drawerPrefs[key]))}catch{}
+}
+function resizeWorkspaceDrawer(kind,value,persist=false){
+  const g=drawerGeometry;
+  if(!g)return;
+  if(g.stacked){
+    if(kind!=='log'||!agentOpen||!logOpen||!g.height)return;
+    const px=Math.max(g.stackMin,Math.min(g.stackMax,value));
+    drawerPrefs.stack=px/g.height;
+  }else{
+    drawerPrefs[kind]=Math.max(g.min,Math.min(g.max,value));
+  }
+  syncWorkspaceDrawers(kind);
+  if(persist)persistDrawerSizes();
+}
+function initWorkspaceDrawers(){
+  for(const kind of ['agent','log']){
+    const handle=$(kind+'-resize');
+    let drag=null;
+    handle.addEventListener('pointerdown',e=>{
+      if(e.button!==0||!drawerGeometry)return;
+      e.preventDefault();
+      const g=drawerGeometry;
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,size:g.stacked?g.stackLog:g[kind],stacked:g.stacked};
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('is-resizing');
+      document.body.classList.add('drawer-resizing');
+    });
+    handle.addEventListener('pointermove',e=>{
+      if(!drag||drag.id!==e.pointerId)return;
+      resizeWorkspaceDrawer(kind,drag.size+(drag.stacked?drag.y-e.clientY:drag.x-e.clientX));
+    });
+    const finish=e=>{
+      if(!drag||drag.id!==e.pointerId)return;
+      drag=null;
+      persistDrawerSizes();
+      handle.classList.remove('is-resizing');
+      document.body.classList.remove('drawer-resizing');
+    };
+    for(const evt of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(evt,finish);
+    handle.addEventListener('keydown',e=>{
+      const g=drawerGeometry;
+      if(!g)return;
+      const more=g.stacked?'ArrowUp':'ArrowLeft';
+      const less=g.stacked?'ArrowDown':'ArrowRight';
+      const current=g.stacked?g.stackLog:g[kind];
+      const min=g.stacked?g.stackMin:g.min,max=g.stacked?g.stackMax:g.max;
+      if(![more,less,'Home','End'].includes(e.key))return;
+      e.preventDefault();
+      resizeWorkspaceDrawer(kind,e.key==='Home'?min:e.key==='End'?max:current+(e.key===more?32:-32),true);
+    });
+  }
+  document.addEventListener('keydown',e=>{
+    if(e.key!=='Escape'||e.defaultPrevented)return;
+    if(e.target.closest('#agent-drawer')&&agentOpen)setAgentDrawer(false);
+    else if(e.target.closest('#log-drawer')&&logOpen)setLog(false);
+    else if(drawerPriority==='agent'&&agentOpen)setAgentDrawer(false);
+    else if(logOpen)setLog(false);
+    else if(agentOpen)setAgentDrawer(false);
+  });
+  const sync=()=>syncWorkspaceDrawers();
+  window.addEventListener('resize',sync);
+  window.addEventListener('scroll',sync,{passive:true});
+  if(typeof ResizeObserver==='function'){
+    const observer=new ResizeObserver(sync);
+    observer.observe(document.querySelector('.workspace-dock'));
+  }
+  sync();
+}
+initWorkspaceDrawers();
