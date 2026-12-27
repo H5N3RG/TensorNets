@@ -487,6 +487,36 @@ targets private networks and Tailnets, consistent with the current security note
 - `ui.html`: federation page (Broker connection, networks, run requests).
 - `pairing.py`: unchanged for Worker pairing; Broker registration is separate.
 
+### Deferred milestone — Optional Hivemind training engine
+
+**Status: planned, deliberately deferred.** Prioritize the native TensorNets
+engine until it has credible, reproducible training successes: completed
+checkpoint/merge runs, held-out evaluation on nontrivial corpora, and verified
+multi-worker execution. Do not replace the native engine to reach this milestone.
+
+After that gate, evaluate [Hivemind](https://github.com/learning-at-home/hivemind)
+as a separately selectable training engine, with the following goals:
+
+- Preserve the native independent-expert/shard-and-merge engine as a first-class
+  option. Treat Hivemind's collaborative optimization model as a different
+  training topology, not a drop-in replacement for heterogeneous expert merges.
+- Define a backend-neutral contract for job lifecycle, model/tokenizer identity,
+  dataset manifests, metrics, checkpoints, cancellation and capability reporting.
+  Keep data acquisition, private swarm transport, GUI, CLI and agent harness
+  independent of the selected training engine.
+- Prototype a small Hivemind run on consenting private-network workers; check
+  supported Python/PyTorch versions, dependency isolation, peer discovery and
+  checkpoint compatibility before offering it in the panel.
+- Compare native and Hivemind runs on matched architecture, tokenizer, corpus,
+  compute/token budget and held-out evaluation. Record communication overhead,
+  recovery behavior and resource use; do not claim interchangeability without
+  evidence.
+- Keep contribution provenance, semantic quality checks and rollback explicit
+  TensorNets responsibilities. Evaluate how continuous synchronization changes
+  what can be attributed or rolled back.
+
+No Hivemind dependency or runtime change is planned before the native-engine gate.
+
 ## 7. Confirmed design decisions
 
 1. **Default preset:** Keep `default` identical to today's constants (`d_model=256`, `n_layers=4`,
