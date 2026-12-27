@@ -125,6 +125,8 @@ def _agent_tool_get_logs(args):
     limit = max(1, min(200, int(a.get("limit") or 40)))
     level_f = str(a.get("level") or "").strip().upper()
     source_f = str(a.get("source") or "").strip().lower()
+    category_f = str(a.get("category") or "").strip().lower()
+    search_f = str(a.get("search") or "").strip().casefold()
     run_q = str(a.get("run_id") or "").strip()
     source_kind = "memory"
     if run_q:
@@ -134,7 +136,7 @@ def _agent_tool_get_logs(args):
         source_kind = "run"
     else:
         # EventLog.read returns the list under "events" (not "entries").
-        entries = list(server_state.logs.read(0, limit=1000).get("events") or [])
+        entries = list(server_state.logs.tail(5000).get("events") or [])
         if not entries:
             rid = server_state._log_target_run_id()
             if rid:
@@ -145,6 +147,10 @@ def _agent_tool_get_logs(args):
         entries = [e for e in entries if str(e.get("level", "")).upper() == level_f]
     if source_f:
         entries = [e for e in entries if source_f in str(e.get("source", "")).lower()]
+    if category_f:
+        entries = [e for e in entries if str(e.get("category", "system")).lower() == category_f]
+    if search_f:
+        entries = [e for e in entries if search_f in json.dumps(e, ensure_ascii=False).casefold()]
     return {
         "entries": entries[-limit:],
         "total_matched": len(entries),

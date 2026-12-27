@@ -127,6 +127,7 @@ class TestTnsParserAndRegistry(unittest.TestCase):
             "tns run list",
             "tns metrics --limit 10",
             "tns logs --level INFO --limit 5",
+            "tns logs --category transfer --search wire_receive",
             "tns index",
             "tns presets",
             "tns hf presets",
@@ -393,6 +394,10 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
 
         logs = self._run_tns(f"tns logs --run {run_id} --limit 10 --level INFO")
         self.assertTrue(any("tns cli log test entry" in e["message"] for e in logs["entries"]))
+        server_state.event("Mintference", "Testing checkpoint upload", category="transfer", code="wire_receive_progress", details={"bytes_done":512,"bytes_total":1024}, run_id=run_id)
+        transfers = self._run_tns(f"tns logs --run {run_id} --source Mintference --category transfer --search wire_receive --limit 5")
+        self.assertEqual(len(transfers["entries"]),1)
+        self.assertEqual(transfers["entries"][0]["details"]["bytes_done"],512)
 
     def test_harness_turn_loop_read_auto_and_write_approval_and_manual_in_prompt(self):
         # Register a dummy provider so AgentHarness resolves it; mock agent.call_provider directly.

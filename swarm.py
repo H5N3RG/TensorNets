@@ -6,6 +6,7 @@ transport checks. No token, OAuth secret, or URL is placed in torrent metadata.
 """
 import base64
 import hashlib
+import eventlog
 import ipaddress
 import math
 import os
@@ -189,15 +190,30 @@ class Session:
         encoded = report["torrent"]
         if not report.get('peers'):
             raise ValueError('No available seed peers')
+        started = time.monotonic()
         handle = self._add(encoded, run_id, digest, size)
+        initial = handle.status().total_payload_download
+        eventlog.emit("swarm", "peer_download_start", "Looking up pinned artifact on private peers", sha256=digest[:12], bytes_total=size, peer_candidates=len(report["peers"]))
+        last = started
         target = self.root / name
         deadline = time.monotonic() + (timeout if timeout is not None else min(600, 12 + size / 1_000_000))
         next_connect = 0
         try:
             while time.monotonic() < deadline:
-                if handle.status().is_seeding:
+                status = handle.status()
+                now = time.monotonic()
+                if now-last >= 5 and not status.is_seeding:
+                    eventlog.emit("swarm", "peer_progress", "Peer transfer progress", sha256=digest[:12], peers=status.num_peers,
+                                  **eventlog.transfer_fields(max(0, status.total_payload_download-initial), size, started))
+                    last = now
+                if status.is_seeding:
                     if file_hash(target) != (digest, size):
                         raise ValueError("Swarm artifact SHA-256 mismatch")
+                    wire = max(0, status.total_payload_download-initial)
+                    eventlog.emit("swarm", "peer_verified" if wire else "swarm_cache_hit",
+                                  "Peer artifact SHA-256 verified" if wire else "Existing swarm artifact SHA-256 verified",
+                                  sha256=digest[:12], peer_bytes=wire, peers=status.num_peers,
+                                  **eventlog.transfer_fields(wire, size, started))
                     return target
                 if time.monotonic() >= next_connect:
                     for peer in report.get("peers", [])[:128]:
@@ -210,7 +226,8 @@ class Session:
                     next_connect = time.monotonic() + 1
                 time.sleep(.15)
             raise TimeoutError("Swarm exhausted its transfer deadline")
-        except Exception:
+        except Exception as ex:
+            eventlog.emit("swarm", "peer_failed", "Peer transfer failed", "WARN", sha256=digest[:12], error_type=type(ex).__name__, elapsed_s=round(time.monotonic()-started,2))
             self.session.remove_torrent(self.handles.pop(name))
             target.unlink(missing_ok=True)
             raise
@@ -258,12 +275,14 @@ class WorkerCache:
             path = self.session.download(report, self.run_id, digest, size)
             try:
                 self.exchange(name, "announce", torrent=report["torrent"])
-            except Exception:
-                pass
+                eventlog.emit("swarm", "seed_announced", "Verified artifact announced for reseeding", artifact=name, sha256=digest[:12], bytes_total=size)
+            except Exception as ex:
+                eventlog.emit("swarm", "seed_failed", "Artifact reseed announcement failed", "WARN", artifact=name, error_type=type(ex).__name__)
             print(f"Swarm: verified {name} ({size:,} bytes)", flush=True)
             return path.read_bytes()
         except Exception as ex:
             print(f"Swarm: {name} unavailable, using coordinator HTTP ({type(ex).__name__})", flush=True)
+            eventlog.emit("swarm", "http_fallback", "Swarm unavailable; falling back to coordinator HTTP", "WARN", artifact=name, error_type=type(ex).__name__, reason=str(ex))
             raw = self.call(http_path)
             if report and (len(raw) != report['size_bytes'] or hashlib.sha256(raw).hexdigest() != report['sha256']):
                 raise ValueError('HTTP fallback differs from run artifact hash')
@@ -278,6 +297,8 @@ class WorkerCache:
         if not target.is_file() or file_hash(target) != (digest, size):
             try:
                 report = self.exchange("bulk", sha256=digest)
+                if not report:
+                    eventlog.emit("swarm", "no_seed", "No known seed for tile; using origin", sha256=digest[:12])
                 if report:
                     if report["sha256"] != digest or report["size_bytes"] != size:
                         raise ValueError("Rendezvous metadata differs from pinned manifest")
@@ -286,10 +307,12 @@ class WorkerCache:
                     print(f"Swarm: verified dataset tile {digest[:12]}", flush=True)
             except Exception as ex:
                 print(f"Swarm: dataset tile unavailable, using original source ({type(ex).__name__})", flush=True)
+                eventlog.emit("swarm", "origin_fallback", "Swarm unavailable; using original dataset source", "WARN", sha256=digest[:12], error_type=type(ex).__name__)
         path = fetch(tile, cache_dir)
         try:
             encoded = self.session.seed(path, self.run_id, digest, size, immutable=True)
             self.exchange("bulk", "announce", sha256=digest, torrent=encoded)
+            eventlog.emit("swarm", "seed_announced", "Verified dataset tile announced for reseeding", sha256=digest[:12], bytes_total=size)
         except Exception as ex:
             print(f"Swarm: tile seed unavailable ({type(ex).__name__}); verified local cache retained", flush=True)
         return path

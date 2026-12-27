@@ -984,16 +984,41 @@ $('download-model').onclick = async () => {
 renderInferChat();
 updateInferConfigSummary();
 let logOpen=false,logPaused=false,logBusy=false,logEpoch='',logCursor=0,logEntries=[],logDropped=0;
-function logVisible(e){return $('log-filter').value==='all'||e.level===$('log-filter').value}
+function logVisible(e){
+  const level=$('log-filter').value,cat=$('log-category').value,query=$('log-search').value.toLowerCase().trim();
+  return (level==='all'||e.level===level)&&(cat==='all'||(e.category||'system')===cat)&&
+    (!query||[e.source,e.message,e.code,e.run_id,e.job_id,JSON.stringify(e.details||{})].join(' ').toLowerCase().includes(query))
+}
+function formatLogDetails(e){
+  return Object.entries(e.details||{}).map(([k,v])=>{
+    if(v===null||v===undefined)return '';
+    if(k==='bytes_s')return 'rate='+Number(v/1e6).toFixed(2)+' MB/s';
+    if(k==='bytes_done'||k==='bytes_total'||k==='peer_bytes')return k+'='+Number(v).toLocaleString('en-GB')+' B';
+    if(k==='eta_s'||k==='elapsed_s')return k.replace('_s','')+'='+v+' s';
+    return k+'='+v;
+  }).filter(Boolean).join(' · ')
+}
+function syncLogRuns(){
+  const select=$('log-run'),selected=select.value;
+  const ids=(Array.isArray(lastState?.runs)?lastState.runs:[]).map(r=>r.run_id).filter(Boolean);
+  if(lastState?.run_id&&!ids.includes(lastState.run_id))ids.unshift(lastState.run_id);
+  if(selected&&!ids.includes(selected))ids.unshift(selected);
+  const old=Array.from(select.options).map(o=>o.value);
+  if(JSON.stringify(old)===JSON.stringify(['',...ids]))return;
+  select.replaceChildren(new Option('Live stream',''),...ids.map(id=>new Option(id,id)));
+  select.value=selected;
+}
 function buildLogRow(e) {
   const row=document.createElement('div');
   row.className='log-line '+e.level;
-  for(const [cls,t] of [['clock',new Date(e.time).toLocaleTimeString('en-GB',{hour12:false})+' '],['level',e.level.padEnd(5,' ')+' '],['source','['+workerLabel(e.source)+'] '],['message',e.message]]) {
+  for(const [cls,t] of [['clock',new Date(e.time).toLocaleTimeString('en-GB',{hour12:false})+' '],['level',e.level.padEnd(5,' ')+' '],['source','['+workerLabel(e.source)+'] '],['category',e.category&&e.category!=='system'?'['+e.category+'] ':''],['message',e.message]]) {
     const span=document.createElement('span');
     span.className=cls;
     span.textContent=t;
     row.append(span);
   }
+  const details=formatLogDetails(e);
+  if(e.code||details){const extra=document.createElement('div');extra.className='log-details';extra.textContent=[e.code,e.job_id,details].filter(Boolean).join(' · ');row.append(extra)}
   return row;
 }
 function redrawLog() {
@@ -1021,7 +1046,7 @@ function appendLogEvents(events) {
   const frag=document.createDocumentFragment();
   for(const e of visible)frag.append(buildLogRow(e));
   body.append(frag);
-  const maxDom=1000+(logDropped?1:0);
+  const maxDom=5000+(logDropped?1:0);
   while(body.children.length>maxDom) {
     const first=body.firstElementChild;
     if(first&&first.classList.contains('log-dropped-banner')) {
@@ -1037,7 +1062,11 @@ async function readLog() {
   if(!logOpen||logPaused||logBusy||document.hidden)return;
   logBusy=true;
   try {
-    const data=await api('/api/logs?after='+logCursor+'&epoch='+encodeURIComponent(logEpoch));
+    syncLogRuns();
+    const run=$('log-run').value;
+    const data=await api(run?'/api/logs?run_id='+encodeURIComponent(run)+'&limit=5000':'/api/logs?after='+logCursor+'&epoch='+encodeURIComponent(logEpoch));
+    if(run!==$('log-run').value)return;
+    if(run){const archive=data.events||[];if(archive.length!==logEntries.length||archive.at(-1)?.time!==logEntries.at(-1)?.time){logEntries=archive;logDropped=0;redrawLog();}$('log-state').textContent='Run archive · '+logEntries.length+' events';return}
     const epochChanged=logEpoch!==data.epoch;
     if(epochChanged) {
       logEntries=[];
@@ -1048,7 +1077,7 @@ async function readLog() {
     const prevDropped=logDropped;
     logDropped+=data.dropped||0;
     logEntries.push(...data.events);
-    if(logEntries.length>1000)logEntries.splice(0,logEntries.length-1000);
+    if(logEntries.length>5000)logEntries.splice(0,logEntries.length-5000);
     logCursor=data.cursor;
     if(epochChanged||data.reset||logDropped!==prevDropped)redrawLog();
     else if(data.events.length)appendLogEvents(data.events);
@@ -1081,6 +1110,9 @@ $('log-close').onclick=()=>setLog(false);
 $('log-overlay').onclick=()=>setLog(false);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&logOpen)setLog(false)});
 $('log-filter').onchange=redrawLog;
+$('log-category').onchange=redrawLog;
+$('log-search').oninput=redrawLog;
+$('log-run').onchange=()=>{logEntries=[];logCursor=0;logEpoch='';logDropped=0;redrawLog();readLog()};
 $('log-pause').onclick=()=> {
   logPaused=!logPaused;
   $('log-pause').textContent=logPaused?'Resume':'Pause';
@@ -1093,12 +1125,21 @@ $('log-clear').onclick=()=> {
   redrawLog()
 };
 $('log-save').onclick=()=> {
-  const text=logEntries.filter(logVisible).map(e=>`${e.time} ${e.level} [${workerLabel(e.source)}] ${e.message}`).join('\n');
+  const text=logEntries.filter(logVisible).map(e=>`${e.time} ${e.level} [${workerLabel(e.source)}] [${e.category||'system'}] ${e.message} ${formatLogDetails(e)}`).join('\n');
   const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');
   a.href=url;
   a.download='tensornets-log.txt';
   a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000)
+};
+$('log-json').onclick=async()=>{
+  try{
+    const run=$('log-run').value;
+    const entries=run?(await api('/api/logs?run_id='+encodeURIComponent(run))).events:logEntries;
+    const content=entries.map(e=>JSON.stringify(e)).join('\n')+'\n';
+    const url=URL.createObjectURL(new Blob([content],{type:'application/x-ndjson'})),a=document.createElement('a');
+    a.href=url;a.download='tensornets-'+(run||'live')+'.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(e){$('log-state').textContent='Export: '+e.message}
 };
 setInterval(readLog,1500);
 function draw(cur) {
@@ -1188,7 +1229,7 @@ function render(s) {
   trainingFromState(s);
   draw(s.curves);
 setHtmlIfChanged($('quick-workers'),list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.');
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?'Busy':v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${v.busy?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${v.busy?'disabled':''}> Enable</label><button data-save="1" ${v.busy?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
 const r=s.result;
 setHtmlIfChanged($('res'),(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.');
   const onlineCount=list.filter(([,v])=>v.online).length;
@@ -1200,6 +1241,13 @@ setHtmlIfChanged($('res'),(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.t
   const hasRes=Boolean((r.gate&&r.gate.length)||r.merged!==undefined||r.stamm!==undefined||r.baseline!==undefined);
   $('overview-res-pill').textContent=r.merged!==undefined?('Merged '+r.merged.toFixed(3)):(hasRes?'Ready':'Pending');
   $('overview-res-pill').className='pill '+(hasRes?'good':'');
+}
+function workerPhase(v){
+  const job=v.busy;
+  if(!job||!job.phase)return 'Busy';
+  const labels={train_start:'Training',optimizer_cpu_start:'Copying optimizer',optimizer_cpu_done:'Optimizer ready',weights_cpu_start:'Copying weights',weights_cpu_done:'Weights ready',serialize_start:'Serializing checkpoint',serialize_done:'Checkpoint ready',upload_start:'Uploading checkpoint',upload_sent:'Uploading checkpoint',upload_ack:'Checkpoint accepted',shard_start:'Preparing dataset',shard_ready:'Dataset ready',http_download_start:'Downloading artifact',peer_download_start:'Peer download',peer_progress:'Peer download'};
+  const d=job.phase_details||{},p=d.bytes_total>0&&d.bytes_done!=null?' · '+Math.min(100,Math.round(100*d.bytes_done/d.bytes_total))+'%':'';
+  return (labels[job.phase]||job.phase.replaceAll('_',' '))+p
 }
 function workerHardware(v){const c=v&&v.capabilities;if(!c)return `<span class="small muted">Hardware: ${esc(v&&v.device||'not reported')}</span>`;
 const mem=[c.vram_gb!=null?`VRAM ${esc(c.vram_gb)} GB`:null,c.ram_gb!=null?`RAM ${esc(c.ram_gb)} GB`:null].filter(Boolean).join(' · ');

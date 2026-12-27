@@ -79,12 +79,17 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(server_uploads, "_disk_watch", None)
     monkeypatch.setattr(config, "_checkpoint_limit_save_hook", None)
     events = []
-    monkeypatch.setattr(server_state, "event", lambda source, message, level="INFO": events.append((source, message, level)))
+    structured = []
+    def record_event(source, message, level="INFO", **kwargs):
+        events.append((source, message, level))
+        structured.append({"source": source, "message": message, "level": level, **kwargs})
+    monkeypatch.setattr(server_state, "event", record_event)
     return SimpleNamespace(
         client=server.app.test_client(),
         headers={"X-Token": "test-admin-token-123456"},
         rdir=rdir,
         events=events,
+        structured=structured,
         tmp=tmp_path,
     )
 
@@ -439,3 +444,43 @@ def test_worker_timeouts_and_errors(live, monkeypatch):
     assert calls[-1][1] > 60
     assert node.checkpoint_timeout(240_000_000) > node.checkpoint_timeout(1_000_000) > 60
     assert calls[0][1] == node.checkpoint_timeout(1000)
+
+
+def test_wire_progress_is_observable_before_flask_checkpoint_validation(live, monkeypatch):
+    import time
+    import eventlog
+    monkeypatch.setattr(server_uploads, "TRANSFER_LOG_INTERVAL", 0)
+    data = checkpoint(extra_bytes=2_000_000)
+    first = len(data) // 2
+    with socket.create_connection(("127.0.0.1", live.port), timeout=5) as conn:
+        header = (f"POST /api/runs/run-up/upload?name=trunk HTTP/1.1\r\nHost: localhost\r\n"
+                  f"X-Token: {live.headers['X-Token']}\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n")
+        conn.sendall(header.encode() + data[:first])
+        deadline = time.monotonic()+3
+        while not any(e.get("code")=="wire_receive_progress" for e in live.structured) and time.monotonic()<deadline:
+            time.sleep(.02)
+        assert any(e.get("code")=="wire_receive_progress" and 0<e["details"]["bytes_done"]<len(data) for e in live.structured)
+        assert not any(e.get("code")=="validate_start" for e in live.structured)
+        conn.sendall(data[first:])
+        res = http.client.HTTPResponse(conn)
+        res.begin()
+        assert res.status == 200, res.read()
+    stages = [e.get("code") for e in live.structured]
+    assert stages.index("wire_receive_start") < stages.index("wire_receive_progress") < stages.index("wire_receive_done") < stages.index("disk_stage_start") < stages.index("validate_start") < stages.index("commit_done")
+    assert (live.rdir/"trunk.pt").read_bytes() == data
+
+
+def test_worker_upload_telemetry_matches_real_byte_count(live, monkeypatch):
+    import eventlog
+    monkeypatch.setattr(node, "a", SimpleNamespace(server=f"http://127.0.0.1:{live.port}", name="worker-test"))
+    monkeypatch.setenv("TN_TOKEN",live.headers["X-Token"])
+    monkeypatch.delenv("TN_PEER_ID", raising=False)
+    monkeypatch.delenv("TN_PEER_SECRET", raising=False)
+    b = eventlog.WorkerBuffer("j-test")
+    data = checkpoint(extra_bytes=2_200_000)
+    with eventlog.capture(b.emit):
+        assert json.loads(node.call("/api/runs/run-up/upload?name=trunk",data)) == {}
+    events = b.snapshot()["events"]
+    assert [e["code"] for e in events] == ["upload_start","upload_sent","upload_ack"]
+    assert events[1]["details"]["bytes_done"] == len(data)
+    assert events[-1]["details"]["bytes_total"] == len(data)

@@ -286,3 +286,28 @@ if unavailable, training uses the normal transport. For a manually managed virtu
   temporary disk space. The PoC does not yet include persistent resumable torrent
   queues, NAT traversal, public federation, or peer authentication beyond the
   trusted-network boundary. HTTP and origin fetches remain the fallback.
+
+### Distributed diagnostics
+
+The live console includes category and text filters, a per-run archive selector,
+and TXT/JSONL export. Each worker sends a bounded, retry-deduplicated batch of
+structured diagnostics with its existing heartbeat and job completion; local
+worker stdout also records the events. Credentials and URL queries are redacted.
+
+In particular, reaching the final training step is **not** checkpoint completion.
+The worker reports optimizer/model CPU staging, serialization, HTTP upload bytes
+handed to the socket, and coordinator acknowledgement. The coordinator separately
+reports actual network receipt at the Waitress request parser, buffered-file
+staging, checkpoint validation and atomic commit. Byte/s and ETA are measured
+per transfer, not guessed from training loss. Dataset cache/origin/peer activity
+and fallback reasons are distinct events. A heartbeat timeout preserves the last
+known job phase; it is not proof of failure or successful upload.
+
+```bash
+tns logs --run RUN_ID --source Mintference --category checkpoint --limit 50
+tns logs --category transfer --search wire_receive --json
+```
+
+Per-run JSONL is bounded by the existing log retention limit. The worker's
+diagnostic buffer is bounded too; events may be lost after a sudden process
+exit, so consult local stdout for the last emitted phase if necessary.

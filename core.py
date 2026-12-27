@@ -6,6 +6,8 @@ import os
 import platform
 import random
 import re
+import time
+import eventlog
 import numpy as np
 import torch
 import torch.nn as nn
@@ -478,16 +480,24 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
             report(step, total_steps, accum_loss)
 
     if isinstance(state_out, dict):
+        eventlog.emit("checkpoint", "optimizer_cpu_start", "Training steps finished; copying optimizer state to CPU", step=total_steps)
+        checkpoint_started = time.monotonic()
         state_out["step"] = total_steps
         state_out["optimizer_state_dict"] = _cpu_opt_state(opt.state_dict())
         state_out["best_val_loss"] = best_val_loss
         state_out["last_loss"] = last_loss
+        eventlog.emit("checkpoint", "optimizer_cpu_done", "Optimizer state copied to CPU", elapsed_s=round(time.monotonic()-checkpoint_started, 2))
     return precision
 
 
 def pack(m, *, kind=None, slot=None, run_id=None, training=None,
          optimizer_state_dict=None, step=None, best_val_loss=None):
+    started = time.monotonic()
+    eventlog.emit("checkpoint", "weights_cpu_start", "Copying model weights to CPU", artifact=kind or "checkpoint")
     state = {k: v.cpu() for k, v in m.state_dict().items()}
+    eventlog.emit("checkpoint", "weights_cpu_done", "Model weights copied to CPU", elapsed_s=round(time.monotonic()-started, 2))
+    started = time.monotonic()
+    eventlog.emit("checkpoint", "serialize_start", "Serializing checkpoint", artifact=kind or "checkpoint", optimizer=optimizer_state_dict is not None)
     b = io.BytesIO()
     if training is not None:
         envelope = {
@@ -508,7 +518,9 @@ def pack(m, *, kind=None, slot=None, run_id=None, training=None,
         torch.save(envelope, b)
     else:
         torch.save(state, b)
-    return b.getvalue()
+    payload = b.getvalue()
+    eventlog.emit("checkpoint", "serialize_done", "Checkpoint serialized in memory", bytes_total=len(payload), elapsed_s=round(time.monotonic()-started, 2))
+    return payload
 
 
 def inspect_checkpoint_file(path):

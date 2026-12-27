@@ -6,10 +6,12 @@ import os
 import re
 import secrets
 import threading
+import time
+import eventlog
 from contextlib import contextmanager
 from http import HTTPStatus
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 
 from flask import Request, current_app, request
 from waitress.channel import HTTPChannel
@@ -24,6 +26,7 @@ import server_state
 
 ORDINARY_REQUEST_LIMIT = 50_000_000
 CHUNK_SIZE = 1024 * 1024
+TRANSFER_LOG_INTERVAL = 5
 KEY = "checkpoint_upload_limit_bytes"
 
 _RUN_UPLOAD = re.compile(r"/api/runs/[^/]+/upload")
@@ -307,6 +310,12 @@ class UploadRequestParser(HTTPRequestParser):
 
     def __init__(self, adj):
         super().__init__(_ParserAdjustments(adj))
+        self._transfer_started = None
+        self._transfer_last = 0
+        self._transfer_reported = 0
+        self._transfer_run_id = None
+        self._transfer_worker = "Coordinator"
+        self._transfer_id = secrets.token_hex(6)
 
     def _reject(self, code, body):
         self.error = _JSONError(code, body)
@@ -316,6 +325,17 @@ class UploadRequestParser(HTTPRequestParser):
         self.expect_continue = False
         self.close()
         self.body_rcv = None
+
+    def _transfer_event(self, code, message, done, level="INFO"):
+        if self._transfer_started is None:
+            return
+        try:
+            server_state.event(self._transfer_worker, message, level, category="transfer", code=code,
+                               run_id=self._transfer_run_id,
+                               details={"transfer_id": self._transfer_id, "direction": "receive",
+                                        **eventlog.transfer_fields(done, None if self.chunked else self.content_length, self._transfer_started)})
+        except Exception:
+            pass
 
     def parse_header(self, header_plus):
         super().parse_header(header_plus)
@@ -359,6 +379,22 @@ class UploadRequestParser(HTTPRequestParser):
             if not self.chunked and self.content_length > limit:
                 err = too_large(path, self.content_length, limit)
                 self._reject(err.code, err.body())
+                return
+            # This parser sees network bytes before Waitress hands a fully buffered
+            # request to Flask. Do not confuse later disk copy with wire receipt.
+            self._transfer_started = self._transfer_last = time.monotonic()
+            if kind == "checkpoint":
+                match = _RUN_UPLOAD.fullmatch(path)
+                self._transfer_run_id = path.split("/")[3] if match else server_state.active_run_id
+                claimed = unquote(req.headers.get("X-TNS-Worker", ""))
+                job = server_state.active.get(claimed)
+                pref = server_state.settings.get("workers", {}).get(claimed, {})
+                peer = req.headers.get("X-Peer-Id", "")
+                if job and job.get("run_id") == self._transfer_run_id and (not peer or pref.get("peer_id") == peer):
+                    self._transfer_worker = claimed
+            elif kind == "federation":
+                self._transfer_run_id = _FED_UPLOAD.fullmatch(path).group(1)
+            self._transfer_event("wire_receive_start", "Coordinator accepted authenticated upload headers", 0)
         except Exception as ex:
             _log.exception("Could not check checkpoint upload request")
             self._reject(500, {"error": f"Could not check checkpoint upload: {ex}"})
@@ -379,6 +415,14 @@ class UploadRequestParser(HTTPRequestParser):
                 path = getattr(self, "path", "") or ""
                 err = too_large(path, size, ORDINARY_REQUEST_LIMIT, checkpoint=False)
             self._reject(err.code, err.body())
+        if self._transfer_started is not None and not self.early_error and self.error is None:
+            done = self.body_bytes_received
+            now = time.monotonic()
+            if done > self._transfer_reported and (now-self._transfer_last >= TRANSFER_LOG_INTERVAL or self.completed):
+                self._transfer_event("wire_receive_done" if self.completed else "wire_receive_progress",
+                                     "Coordinator received entire HTTP body" if self.completed else "Coordinator receiving HTTP body", done)
+                self._transfer_reported = done
+                self._transfer_last = now
         return n
 
 

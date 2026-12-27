@@ -172,7 +172,7 @@ class H:
                 after = int(q.get("after", 0))
                 if q.get("epoch") and q.get("epoch") != server_state.logs.epoch:
                     after = 0
-                data = server_state.logs.read(after)
+                data = server_state.logs.tail(max(1, min(5000, int(q["tail"])))) if q.get("tail") else server_state.logs.read(after)
                 if not data["events"] and after == 0:
                     rid = server_state._log_target_run_id()
                     persisted = server_state.read_run_logs(rid) if rid else []
@@ -539,7 +539,10 @@ class H:
                     snap_hardware = dict(server_state.settings["hardware"])
                     snap_pipeline = copy.deepcopy(server_state.pipeline) if isinstance(server_state.pipeline, dict) else None
                 for n in newly_offline:
-                    server_state.event(n, "Worker is no longer responding", "WARN")
+                    job = server_state.active.get(n) or {}
+                    server_state.event(n, "Worker is no longer responding; heartbeat expired (job status unchanged)", "WARN",
+                                       category="worker", code="heartbeat_expired", run_id=job.get("run_id"), job_id=job.get("job_id"),
+                                       details={"last_phase":job.get("phase","unknown"), "job_active":bool(job)})
                 try:
                     rdir = server_training.run_dir_for(snap_run_id) if snap_run_id else None
                 except ValueError:
@@ -785,7 +788,7 @@ class H:
                         else:
                             job = server_state.jobs.pop(name)
                     if job:
-                        server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps")
+                        server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
                     return s.send({"job": job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
@@ -801,6 +804,7 @@ class H:
                     if name in server_state.nodes:
                         server_state.nodes[name]["seen"] = time.time()
                         server_workers.store_capabilities(name, d)
+                        server_state.ingest_worker_diagnostics(name, server_state.active.get(name), d.get("diagnostics"), req_peer_id, request.headers.get("X-Peer-Secret", ""))
                 return s.send({})
             if u.path == "/api/progress":
                 d = json.loads(raw)
@@ -810,7 +814,7 @@ class H:
                     if isinstance(pj, dict):
                         progress_run = pj.get("run_id")
                 server_training.curve(d["job"], d["step"], d["loss"], run_id=progress_run)
-                server_state.event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN")
+                server_state.event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN", category="training", code="step", details={k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s") if k in d}, run_id=progress_run, job_id=(pj or {}).get("job_id"))
                 with server_state.lock:
                     if d["name"] in server_state.nodes:
                         server_state.nodes[d["name"]]["seen"] = time.time()
@@ -819,6 +823,12 @@ class H:
                 d = json.loads(raw)
                 name = server_training.valid_name(d["name"])
                 with server_state.lock:
+                    peer_id = request.headers.get("X-Peer-Id", "")
+                    if peer_id and name not in server_state.active:
+                        matched = next((wn for wn, wp in server_state.settings["workers"].items() if wp.get("peer_id") == peer_id), None)
+                        if matched is not None:
+                            name = matched
+                    server_state.ingest_worker_diagnostics(name, server_state.active.get(name), d.get("diagnostics"), peer_id, request.headers.get("X-Peer-Secret", ""))
                     completed_job = server_state.active.pop(name, None)
                     if d.get("error"):
                         server_state.worker_errors[name] = str(d["error"])[:500]
@@ -826,7 +836,7 @@ class H:
                         server_state.worker_errors.pop(name, None)
                     if name in server_state.nodes:
                         server_state.nodes[name]["seen"] = time.time()
-                    server_state.event(name, str(d["error"]) if d.get("error") else f"Job completed: {(completed_job or {}).get('type', 'Training')}", "ERROR" if d.get("error") else "INFO")
+                    server_state.event(name, str(d["error"]) if d.get("error") else f"Job completed: {(completed_job or {}).get('type', 'Training')}", "ERROR" if d.get("error") else "INFO", category="worker", code="job_failed" if d.get("error") else "job_completed", run_id=(completed_job or {}).get("run_id"), job_id=(completed_job or {}).get("job_id"))
                 server_training.advance_pipeline(completed_job=completed_job, error=d.get("error"), worker_name=name)
                 return s.send({})
             if u.path == "/api/start":

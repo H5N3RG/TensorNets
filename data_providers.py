@@ -1,5 +1,6 @@
 """Modular data providers, Hugging Face Hub browser, reproducible manifests, and independent worker streaming."""
 import hashlib
+import eventlog
 import json
 import math
 import os
@@ -375,6 +376,7 @@ def _http_get_json(url, *, timeout=8.0, hf_token_env="HF_TOKEN", http_get=None):
             if ex.code in (429, 500, 502, 503, 504) and attempt < 3:
                 delay = registry.retry_delay(ex.headers, attempt)
                 if delay is not None:
+                    eventlog.emit("dataset", "hf_retry", "Hugging Face HTTP retry", "WARN", status=ex.code, delay_s=delay, attempt=attempt+1)
                     time.sleep(delay)
                     continue
             raise HFHubError(f"Hugging Face HTTP {ex.code} for {parsed.path}") from ex
@@ -685,6 +687,7 @@ class HFManifestStreamer:
             kwargs["revision"] = source["revision"]
         if token:
             kwargs["token"] = token
+        eventlog.emit("dataset", "hf_stream_start", "Opening native dataset stream", repository=source["repo_id"], revision=source.get("revision") or "default", shard=self.shard_index)
         ds = loader(source["repo_id"], **kwargs)
         tf = source["text_field"]
         for row_idx, row in enumerate(ds):
@@ -701,6 +704,7 @@ class HFManifestStreamer:
             raise HFHubError("Pinned HF revisions require native datasets streaming (install the datasets package); /rows cannot honor revisions.")
         tf = source["text_field"]
         page = 0
+        eventlog.emit("dataset", "hf_rows_start", "Opening HF rows stream", repository=source["repo_id"], shard=self.shard_index)
         while True:
             global_page = page * self.shard_count + self.shard_index
             offset = global_page * self.page_size
@@ -896,6 +900,7 @@ class HFManifestStreamer:
         if final is not None:
             cached = read_cache(final, True)
             if cached is not None:
+                eventlog.emit("dataset", "token_cache_hit", "Tokenized dataset cache hit", manifest=self.manifest["manifest_id"], shard=self.shard_index, train_tokens=len(cached[0]), val_tokens=len(cached[1]))
                 return cached
             final.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=final.parent if final is not None else None, prefix=".dataset-") as work:
@@ -932,6 +937,11 @@ class HFManifestStreamer:
                 raise ValueError(f"Dataset produced too few disjoint train/validation tokens: {counts}; increase tiles or budget, or loosen filters.")
             (work / "complete.json").write_text(json.dumps({"manifest_id": self.manifest["manifest_id"], "train_tokens": counts["train"],
                 "val_tokens": counts["val"], "requested_tokens": budget, "source_tokens": source_counts}, indent=2))
+            eventlog.emit("dataset", "tokenization_done", "Dataset materialized and provenance recorded",
+                          "WARN" if sum(counts.values()) < budget else "INFO",
+                          manifest=self.manifest["manifest_id"], shard=self.shard_index,
+                          requested_tokens=budget, train_tokens=counts["train"], val_tokens=counts["val"],
+                          unique_records=len(seen))
             if sum(counts.values()) < budget:
                 print(f"Dataset {prefix}: requested {budget:,}, acquired {sum(counts.values()):,} tokens.", flush=True)
             if final is None:

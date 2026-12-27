@@ -610,18 +610,30 @@ def _handle_upload_stream(rdir, run_id, training, name):
     if name not in allowed_upload_names(training):
         return {"error": f"Invalid upload artifact name: {name}"}, 400
     limit = server_uploads.checkpoint_limit()
+    started = time.monotonic()
+    server_state.event("Coordinator", f"Copying buffered checkpoint {name} to temporary file", category="checkpoint", code="disk_stage_start", run_id=run_id)
     try:
         with server_uploads.receive_to_temp(rdir, name, limit) as received:
             tmp = received["path"]
+            server_state.event("Coordinator", f"Checkpoint {name} staged; checking envelope and architecture", category="checkpoint", code="validate_start", run_id=run_id,
+                               details={"bytes_total": received["size"], "elapsed_s": round(time.monotonic()-started,2), "sha256": received["sha256"]})
+            validation_started = time.monotonic()
             meta, _ = core.inspect_checkpoint_file(tmp)
             _verify_upload_checkpoint(meta, run_id, training, name)
             del meta
+            server_state.event("Coordinator", f"Checkpoint {name} validation passed; committing to run", category="checkpoint", code="validate_done", run_id=run_id,
+                               details={"elapsed_s": round(time.monotonic()-validation_started,2)})
             with server_state.lock:
                 os.replace(tmp, rdir / f"{name}.pt")
             size = received["size"]
     except server_uploads.UploadError as ex:
+        server_state.event("Coordinator", f"Checkpoint {name} upload failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id)
         return ex.body(), ex.code
-    server_state.event("Coordinator", f"Weights uploaded: {name} ({size:,} Bytes)")
+    except Exception as ex:
+        server_state.event("Coordinator", f"Checkpoint {name} validation or commit failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id)
+        raise
+    server_state.event("Coordinator", f"Weights uploaded: {name} ({size:,} Bytes); atomically saved", category="checkpoint", code="commit_done", run_id=run_id,
+                       details={"bytes_total": size, "elapsed_s": round(time.monotonic()-started,2)})
     return {}, 200
 
 
@@ -890,7 +902,7 @@ def enqueue_training_job(d):
             "WARN",
         )
         server_state.worker_errors.pop(name, None)
-        server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps")
+        server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps", category="worker", code="job_queued", run_id=rid, job_id=job_id)
     return start_run_info, 200
 
 

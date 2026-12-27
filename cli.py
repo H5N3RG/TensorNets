@@ -1012,6 +1012,19 @@ def cmd_status(args):
 def cmd_logs(args):
     n = max(1, int(getattr(args, "lines", 50) or 50))
     run_id = getattr(args, "run_id", None)
+    def selected(events):
+        source = (getattr(args, "source", None) or "").casefold()
+        level = getattr(args, "level", None)
+        category = getattr(args, "category", None)
+        query = (getattr(args, "search", None) or "").casefold()
+        return [e for e in events if (not source or source in str(e.get("source","")).casefold())
+                and (not level or e.get("level")==level)
+                and (not category or e.get("category","system")==category)
+                and (not query or query in json.dumps(e,ensure_ascii=False).casefold())][-n:]
+    def print_events(events):
+        for e in events:
+            detail = " ".join(f"{k}={v}" for k,v in (e.get("details") or {}).items() if v is not None)
+            print(f"[{e.get('time', e.get('ts', ''))}] {e.get('level','INFO'):<5} {e.get('source',''):<12} [{e.get('category','system')}] {e.get('message','')} {detail}".rstrip())
     if getattr(args, "service", False):
         if not SERVICE_LOG_FILE.is_file():
             print("No service log file found yet.")
@@ -1028,30 +1041,29 @@ def cmd_logs(args):
         if not log_path.is_file():
             raise ValueError(f"No persisted logs found for run_id={run_id!r}")
         events = []
-        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]:
+        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
             if line.strip():
                 try:
                     events.append(json.loads(line))
                 except ValueError:
                     pass
+        events = selected(events)
         if getattr(args, "json", False):
             print(json.dumps({"run_id": run_id, "events": events}, indent=2, ensure_ascii=False))
         else:
-            for e in events:
-                print(f"[{e.get('ts', '')}] {e.get('level', 'INFO'):<5} {e.get('source', ''):<12} {e.get('message', '')}")
+            print_events(events)
         return 0
 
     # Try live API first, then fallback to service log
     cfg = config.load()
     try:
         tok = config.token()
-        res = _cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}", tok, "GET", "/api/logs")
-        events = (res.get("events") or [])[-n:]
+        res = _cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}", tok, "GET", "/api/logs?tail=5000")
+        events = selected(res.get("events") or [])
         if getattr(args, "json", False):
             print(json.dumps({"events": events}, indent=2, ensure_ascii=False))
         else:
-            for e in events:
-                print(f"[{e.get('ts', '')}] {e.get('level', 'INFO'):<5} {e.get('source', ''):<12} {e.get('message', '')}")
+            print_events(events)
         return 0
     except Exception:
         if SERVICE_LOG_FILE.is_file():
@@ -1752,8 +1764,12 @@ def build_parser():
     sta.set_defaults(func=cmd_status)
 
     lgs = sub.add_parser("logs", help="Show recent run or service logs")
-    lgs.add_argument("-n", "--lines", type=int, default=50, help="Number of lines/events to display")
-    lgs.add_argument("--run-id", default=None, help="Inspect persisted logs for a specific run_id")
+    lgs.add_argument("-n", "--lines", "--limit", type=int, default=50, help="Number of lines/events to display")
+    lgs.add_argument("--run-id", "--run", default=None, help="Inspect persisted logs for a specific run_id")
+    lgs.add_argument("--source", help="Filter worker/source (substring)")
+    lgs.add_argument("--level", choices=["DEBUG","INFO","WARN","ERROR","TRAIN"])
+    lgs.add_argument("--category", choices=["system","worker","training","dataset","swarm","transfer","checkpoint","merge"])
+    lgs.add_argument("--search", help="Search event text and details")
     lgs.add_argument("--service", action="store_true", help="Show managed background service stdout/stderr log")
     lgs.add_argument("--json", action="store_true", help="Print logs as JSON")
     lgs.set_defaults(func=cmd_logs)

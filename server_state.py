@@ -138,17 +138,64 @@ def _log_target_run_id():
     return best["run_id"]
 
 
-def event(source, message, level="INFO"):
-    entry = logs.add(level, source, message)
+def event(source, message, level="INFO", *, category="system", code="", details=None,
+          run_id=None, job_id=None, extra_secrets=()):
+    if category == "system":
+        if source == "Merge":
+            category = "merge"
+        elif source == "Swarm":
+            category = "swarm"
+        elif level == "TRAIN":
+            category = "training"
+    rid = run_id
+    if rid is None:
+        try:
+            rid = _log_target_run_id()
+        except Exception:
+            pass
+    entry = logs.add(level, source, message, category=category, code=code, details=details,
+                     run_id=rid, job_id=job_id, extra_secrets=(BROKER_TOKEN, *extra_secrets))
     try:
-        rid = _log_target_run_id()
         rdir = _persist_dir_for(rid)
         if rdir is not None and rdir.is_dir():
             _persist_state["log_run_id"] = rid
-            _append_jsonl(rdir / LOGS_FILE, {**entry, "run_id": rid}, force_fsync=str(level).upper() in ("ERROR", "WARN"))
+            _append_jsonl(rdir / LOGS_FILE, entry, force_fsync=str(level).upper() in ("ERROR", "WARN"))
     except Exception:
         pass
     return entry
+
+
+def ingest_worker_diagnostics(name, job, payload, peer_id="", peer_secret=""):
+    """Called under the worker-state lock; accept only this worker's active job.
+    Dedupe retry batches by their monotonic worker sequence, not by message text.
+    Malformed telemetry never changes job state.
+    """
+    if not isinstance(job, dict) or not isinstance(payload, dict) or payload.get("job_id") != job.get("job_id"):
+        return
+    pref = settings.get("workers", {}).get(name, {})
+    if peer_id and pref.get("peer_id") != peer_id:
+        return
+    if not isinstance(payload.get("events"), list) or len(payload["events"]) > 256:
+        return
+    seq = job.get("_diag_seq", 0)
+    dropped = payload.get("dropped")
+    if type(dropped) is int and dropped > 0 and payload["events"] and isinstance(payload["events"][0], dict) and type(payload["events"][0].get("seq")) is int and payload["events"][0]["seq"] > seq + 1:
+        event(name, f"Worker diagnostic buffer lost {min(dropped, 1000000)} events", "WARN",
+              category="worker", code="diagnostic_gap", run_id=job.get("run_id"), job_id=job.get("job_id"))
+    for entry in payload["events"]:
+        if not isinstance(entry, dict) or type(entry.get("seq")) is not int or entry["seq"] <= seq:
+            continue
+        if entry["seq"] > 2**53 or not isinstance(entry.get("message"), str):
+            continue
+        saved = event(name, entry["message"], entry.get("level", "INFO"),
+              category=entry.get("category", "system"), code=entry.get("code", ""),
+              details=entry.get("details"), run_id=job.get("run_id"), job_id=job.get("job_id"),
+              extra_secrets=(peer_secret,))
+        if saved and saved.get("category") in ("training", "dataset", "transfer", "checkpoint", "swarm"):
+            job["phase"] = saved.get("code") or saved.get("category")
+            job["phase_details"] = saved.get("details", {})
+        seq = entry["seq"]
+    job["_diag_seq"] = seq
 
 
 def read_run_logs(run_id):
@@ -230,7 +277,7 @@ def restore_persisted_history():
             entries = read_run_logs(lrid)
             if entries and not logs.read(0)["events"]:
                 for e in entries[-1000:]:
-                    logs.add(e.get("level", "INFO"), e.get("source", ""), e.get("message", ""))
+                    logs.add(e.get("level", "INFO"), e.get("source", ""), e.get("message", ""), category=e.get("category", "system"), code=e.get("code", ""), details=e.get("details"), run_id=e.get("run_id"), job_id=e.get("job_id"))
                 restored["logs_run_id"] = lrid
             _persist_state["log_run_id"] = lrid
     except Exception:

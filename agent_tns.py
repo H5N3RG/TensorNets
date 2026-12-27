@@ -126,8 +126,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "read",
         "topic": "runs",
         "aliases": (),
-        "usage": "tns logs [--run <id>] [--limit <n>] [--level <lvl>] [--source <src>]",
-        "summary": "Read recent coordinator/worker logs (falls back to latest persisted run).",
+        "usage": "tns logs [--run <id>] [--limit <n>] [--level <lvl>] [--source <src>] [--category <cat>] [--search <text>]",
+        "summary": "Read structured coordinator/worker diagnostics, transfer phases, and run logs (falls back to latest persisted run).",
     },
     {
         "id": "wait",
@@ -535,6 +535,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--limit", type=int, default=40)
         p.add_argument("--level", default="")
         p.add_argument("--source", default="")
+        p.add_argument("--category", choices=("system","worker","training","dataset","swarm","transfer","checkpoint","merge"), default="")
+        p.add_argument("--search", default="")
     elif cmd_id == "infer":
         p.add_argument("prompt", nargs="+")
         p.add_argument("--model", default="merged")

@@ -185,13 +185,19 @@ def _verify_file(path, tile):
 
 def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep):
     """Bounded, atomic, hash-verified CAS. Never forward provider credentials."""
+    import eventlog
     tile = validate_tile(tile)
     url = validate_url(tile["url"])
+    digest_id = tile["sha256"][:12]
+    host = urllib.parse.urlsplit(url).hostname
+    started = time.monotonic()
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     target = cache_dir / tile["sha256"]
     if _verify_file(target, tile):
+        eventlog.emit("dataset", "raw_cache_hit", "Verified raw dataset cache hit", tile=digest_id, bytes_total=tile["size_bytes"])
         return target
+    eventlog.emit("dataset", "origin_fetch_start", "Fetching pinned dataset tile from origin", tile=digest_id, host=host, bytes_total=tile["size_bytes"])
     opener = opener or urllib.request.build_opener(_BulkRedirect())
     for attempt in range(4):
         tmp = None
@@ -210,6 +216,7 @@ def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep):
             if count != tile["size_bytes"] or sha.hexdigest() != tile["sha256"]:
                 raise ValueError("Bulk tile size/checksum mismatch; refusing changed content.")
             os.replace(tmp, target)
+            eventlog.emit("dataset", "origin_fetch_done", "Origin tile SHA-256 verified and cached", tile=digest_id, host=host, **eventlog.transfer_fields(count, tile["size_bytes"], started))
             return target
         except urllib.error.HTTPError as ex:
             if ex.code not in (429, 500, 502, 503, 504) or attempt == 3:
@@ -217,10 +224,12 @@ def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep):
             delay = retry_delay(ex.headers, attempt)
             if delay is None:
                 raise
+            eventlog.emit("dataset", "origin_retry", "Origin HTTP retry scheduled", "WARN", tile=digest_id, host=host, status=ex.code, attempt=attempt+1, delay_s=delay)
             sleep(delay)
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             if attempt == 3:
                 raise
+            eventlog.emit("dataset", "origin_retry", "Origin connection retry scheduled", "WARN", tile=digest_id, host=host, attempt=attempt+1, delay_s=2**attempt)
             sleep(2**attempt)
         finally:
             if tmp is not None:

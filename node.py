@@ -10,7 +10,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
+import eventlog
+import traceback
+from urllib.parse import urlparse, quote
 from pathlib import Path
 import numpy as np
 import config
@@ -46,6 +48,7 @@ def worker_swarm(job):
         return _swarm_cache
     except Exception as ex:
         print(f'Swarm unavailable; using existing HTTP/source transport ({type(ex).__name__})', flush=True)
+        eventlog.emit('swarm', 'swarm_unavailable', 'Swarm listener unavailable; using HTTP/source transport', 'WARN', error_type=type(ex).__name__, reason=str(ex))
         return None
 
 
@@ -178,18 +181,52 @@ def _upload_error(size, detail, hint=True):
 def call(path, body=None):
     if isinstance(body, dict):
         body = json.dumps(body).encode()
-    r = urllib.request.Request(a.server + path, data=body, headers=_auth_headers())
     upload = body is not None and _is_checkpoint_upload(path)
     if not upload:
+        r = urllib.request.Request(a.server + path, data=body, headers=_auth_headers())
         timeout = 600 if body is None and _is_checkpoint_download(path) else 60
-        with opener.open(r, timeout=timeout) as res:
-            return res.read()
+        # The worker's main telemetry channel is never instrumented recursively.
+        is_artifact = body is None and (path.startswith("/api/runs/") or path in ("/api/corpus", "/api/trunk"))
+        started = time.monotonic()
+        if is_artifact:
+            eventlog.emit("transfer", "http_download_start", "HTTP artifact download started", artifact=urlparse(path).path.rsplit("/", 1)[-1])
+        try:
+            with opener.open(r, timeout=timeout) as res:
+                raw = res.read()
+            if is_artifact:
+                eventlog.emit("transfer", "http_download_done", "HTTP artifact downloaded", **eventlog.transfer_fields(len(raw), len(raw), started))
+            return raw
+        except Exception as ex:
+            if is_artifact:
+                eventlog.emit("transfer", "http_download_failed", "HTTP artifact download failed", "ERROR", error_type=type(ex).__name__, reason=str(ex))
+            raise
 
     size = len(body)
     timeout = checkpoint_timeout(size)
+    started = time.monotonic()
+    artifact = urlparse(path).path.rsplit("/", 1)[-1]
+    eventlog.emit("transfer", "upload_start", "HTTP checkpoint upload started", artifact=artifact, bytes_total=size, timeout_s=timeout)
+    def chunks():
+        done = 0
+        last = started
+        view = memoryview(body)
+        for offset in range(0, size, 1024 * 1024):
+            chunk = view[offset:offset+1024*1024]
+            yield chunk
+            # This means bytes handed to the socket, not verified by the coordinator.
+            done += len(chunk)
+            now = time.monotonic()
+            if now-last >= 5 or done == size:
+                eventlog.emit("transfer", "upload_sent", "Checkpoint bytes sent to socket" if done < size else "All checkpoint bytes sent; awaiting coordinator validation",
+                              **eventlog.transfer_fields(done, size, started))
+                last = now
+    headers = {**_auth_headers(), "Content-Length": str(size), "X-TNS-Worker": quote(getattr(a, "name", ""), safe="")}
+    r = urllib.request.Request(a.server + path, data=chunks(), headers=headers)
     try:
         with opener.open(r, timeout=timeout) as res:
-            return res.read()
+            response = res.read()
+        eventlog.emit("checkpoint", "upload_ack", "Coordinator accepted checkpoint", **eventlog.transfer_fields(size, size, started))
+        return response
     except urllib.error.HTTPError as ex:
         try:
             raw = ex.read(8192)
@@ -208,6 +245,7 @@ def call(path, body=None):
         reason = f"HTTP {ex.code} {ex.reason}"
         if detail:
             reason += f" - {detail}"
+        eventlog.emit("transfer", "upload_failed", "Coordinator rejected checkpoint upload", "ERROR", status=ex.code, reason=reason)
         raise _upload_error(size, reason, hint=ex.code in (408, 413, 500, 502, 503, 504)) from ex
     except (urllib.error.URLError, OSError, http.client.HTTPException) as ex:
         reason = getattr(ex, "reason", None) or ex
@@ -215,6 +253,7 @@ def call(path, body=None):
             detail = f"timed out after {timeout} seconds"
         else:
             detail = f"connection failed or was reset ({reason})"
+        eventlog.emit("transfer", "upload_failed", "Checkpoint upload connection failed", "ERROR", reason=detail, error_type=type(ex).__name__)
         raise _upload_error(size, detail) from ex
 
 
@@ -247,6 +286,10 @@ def run(job):
     precision = a.precision or job.get("precision") or local_precision()
     resolved, note = core.resolve_precision(precision, dev)
     print(f"{label}: device {dev} ({caps['backend']}), precision {resolved}" + (f" ({note})" if note else ""), flush=True)
+    eventlog.emit("worker", "job_config", f"{label}: selected training device and architecture",
+                  device=str(dev), backend=caps["backend"], precision=resolved, arch_hash=expected_hash or config.arch_hash(training),
+                  d_model=mcfg["d_model"], layers=mcfg["n_layers"], heads=mcfg["n_heads"],
+                  context=ctx_len, experts=n_experts, steps=job["steps"], swarm=bool(cache))
     grad_clip = hp["grad_clip"]
     weight_decay = hp["weight_decay"]
     tv_split = hp["train_val_split"]
@@ -283,7 +326,11 @@ def run(job):
                 hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
                 bulk_fetch=cache.bulk if cache else None,
             )
-            return streamer.materialize_tokens(ctx_len=ctx_len)
+            started = time.monotonic()
+            eventlog.emit("dataset", "shard_start", "Materializing dataset shard", shard=index, shards=manifest["shard_count"], manifest=manifest["manifest_id"], backend=streamer.backend)
+            train, val = streamer.materialize_tokens(ctx_len=ctx_len)
+            eventlog.emit("dataset", "shard_ready", "Dataset shard ready", shard=index, train_tokens=len(train), val_tokens=len(val), elapsed_s=round(time.monotonic()-started, 2))
+            return train, val
         if t in ("trunk", "baseline"):
             sh = [materialize(i) for i in range(int(dataset_manifest["shard_count"]))]
             all_train = core.join_shards(x for x, _ in sh)
@@ -313,9 +360,20 @@ def run(job):
         sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
         all_train = core.join_shards(x for x, _ in sh)
 
+    training_started = time.monotonic()
+    batch_size = hp["batch_size"][t]
+    eventlog.emit("training", "train_start", "Training loop starting", batch_size=batch_size, grad_accum=grad_accum, train_tokens=len(all_train), context=ctx_len, learning_rate=hp["lr"][t])
+    first_step = None
     def report(s, n, l):
+        nonlocal first_step
+        if first_step is None:
+            first_step = n - job["steps"]
+        elapsed = max(.001, time.monotonic() - training_started)
+        rate = max(0, s-first_step) / elapsed
         print(f"TRAIN {label} · Step {s}/{n} · Loss {l:.5f}", flush=True)
-        return call("/api/progress", {"name": a.name, "job": label, "step": s, "total": n, "loss": l})
+        return call("/api/progress", {"name": a.name, "job": label, "step": s, "total": n, "loss": l,
+                                      "elapsed_s": round(elapsed, 2), "tokens_s": round(rate*batch_size*ctx_len*grad_accum, 1),
+                                      "eta_s": round((n-s)/rate, 1) if rate else None})
 
     resume_meta = None
     train_state = {}
@@ -381,10 +439,16 @@ def run(job):
     call(upload_path, payload)
 
 
-def heartbeat(stop):
-    while not stop.wait(5):
+def heartbeat(stop, diagnostics=None):
+    while not stop.wait(3):
         try:
-            call("/api/heartbeat", {"name": a.name, "device": dev, "capabilities": caps})
+            payload = diagnostics.snapshot() if diagnostics else None
+            body = {"name": a.name, "device": dev, "capabilities": caps}
+            if payload:
+                body["diagnostics"] = payload
+            call("/api/heartbeat", body)
+            if diagnostics and payload:
+                diagnostics.ack(payload)
         except Exception:
             pass  # training/progress can recover a temporary connection loss
 
@@ -410,16 +474,25 @@ def main():
                 last_assignment = assignment
             if data["job"]:
                 pending_done = {"name": a.name}
+                job = data["job"]
+                hf_env = ((job.get("training") or {}).get("hf_dataset") or {}).get("hf_token_env") or "HF_TOKEN"
+                diagnostics = eventlog.WorkerBuffer(job.get("job_id"), extra_secrets=(os.environ.get(hf_env, ""),))
                 stop = threading.Event()
-                thread = threading.Thread(target=heartbeat, args=(stop,), daemon=True)
+                thread = threading.Thread(target=heartbeat, args=(stop, diagnostics), daemon=True)
                 thread.start()
                 try:
-                    run(data["job"])
+                    with eventlog.capture(diagnostics.emit):
+                        run(job)
                 except Exception as ex:
-                    pending_done["error"] = str(ex)
-                    print("Training failed:", ex, flush=True)
+                    pending_done["error"] = eventlog.clean_text(ex, 1000, diagnostics.extra_secrets)
+                    frames = traceback.extract_tb(ex.__traceback__)[-5:]
+                    diagnostic_trace = " > ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in frames)
+                    diagnostics.emit("worker", "job_exception", pending_done["error"], "ERROR", {"error_type": type(ex).__name__, "trace": diagnostic_trace})
+                    print("Training failed:", pending_done["error"], flush=True)
                 finally:
                     stop.set()
+                    thread.join(timeout=2)
+                pending_done["diagnostics"] = diagnostics.snapshot()
                 call("/api/job-done", pending_done)
                 pending_done = None
         except Exception as ex:

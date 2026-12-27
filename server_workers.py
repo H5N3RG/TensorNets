@@ -1,5 +1,6 @@
 """Worker capabilities, local worker lifecycle, Radar-to-worker sync, and role status."""
 import os
+import json
 import re
 import socket
 import subprocess
@@ -701,6 +702,20 @@ def run_local_worker(stop, host, port, name, device):
                             line = line.strip().replace(secret, "[redacted]")
                             if not line or (local and line.startswith("TRAIN ")):
                                 continue
+                            if line.startswith("DIAG "):
+                                try:
+                                    entry = json.loads(line[5:])
+                                    if local:
+                                        with server_state.lock:
+                                            server_state.ingest_worker_diagnostics(worker_name, server_state.active.get(worker_name),
+                                                {"job_id":entry.get("job_id"),"events":[entry]}, peer_secret=secret)
+                                    else:
+                                        server_state.event(worker_name, entry.get("message",""), entry.get("level","INFO"),
+                                            category=entry.get("category","worker"), code=entry.get("code",""),
+                                            details=entry.get("details"), extra_secrets=(secret,))
+                                    continue
+                                except (ValueError,TypeError):
+                                    pass
                             server_state.event(worker_name, line, "TRAIN" if line.startswith("TRAIN ") else "ERROR" if any(word in line for word in ("Error:", "Training failed:", "Fehler", "fehlgeschlagen")) else "INFO")
                         child.stdout.close()
 
