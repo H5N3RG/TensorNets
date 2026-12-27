@@ -105,6 +105,13 @@ class FederationClient:
         self.requested_runs = {}
         self.lease_tokens = {}  # token -> {run_id, lease_id, expires_at}
 
+    def reset_registration(self):
+        with self._lock:
+            self.network_id = None
+            self.registered_broker_url = ""
+            self.last_error = ""
+            self.last_heartbeat = None
+
     def _broker_endpoint(self):
         with server_state.lock:
             brk = dict(server_state.settings["broker"])
@@ -331,26 +338,58 @@ class FederationClient:
             return 0, {"error": "unreachable"}
 
     def broker_index_for_ui(self):
-        """Structured, token-free Broker index status for the Network -> Index panel."""
+        """Structured, token-free Broker index status for the Network -> Broker panel."""
         with server_state.lock:
             coordinator = bool(server_state.settings["roles"].get("coordinator"))
             enabled = bool(server_state.settings["broker"].get("enabled"))
             local_broker = bool(server_state.settings["roles"].get("broker", False))
             url = config.active_broker_url(server_state.settings)
+            has_token = bool(server_state.settings["broker"].get("token", ""))
         empty_index = broker.sanitize_index({})
+        outbound = server_state.radar_manager.public_state().get("outbound") or []
+        pending_broker = next(
+            (l for l in outbound if l.get("status") == "pending" and (l.get("resolved_role") == "broker" or (url and l.get("target_address") == url))),
+            None,
+        )
+        approved_broker = next(
+            (l for l in outbound if l.get("status") == "approved" and (l.get("resolved_role") == "broker" or (url and l.get("target_address") == url))),
+            None,
+        )
         if coordinator and enabled and url:
+            has_auth = has_token or (server_state.radar_manager.get_outbound_auth(url) is not None)
+            if not has_auth:
+                if pending_broker:
+                    return {
+                        "state": "unreachable",
+                        "source": "broker",
+                        "reason": "approval_pending",
+                        "can_activate_broker": False,
+                        "message": "Broker connection is awaiting approval on the remote instance.",
+                        "index": empty_index,
+                    }
+                return {
+                    "state": "unreachable",
+                    "source": "broker",
+                    "reason": "no_credentials",
+                    "can_activate_broker": False,
+                    "message": "No credentials configured for the active Broker. Connect via Connections or add a broker token under Security & Access.",
+                    "index": empty_index,
+                }
             code, data = self.fetch_index()
             if code == 200 and isinstance(data, dict) and isinstance(data.get("networks"), list):
                 index = broker.sanitize_index(data)
                 if not index["networks"]:
-                    return {"state": "empty", "source": "broker",
+                    return {"state": "empty", "source": "broker", "reason": "", "can_activate_broker": False,
                             "message": "The Broker is reachable, but no networks are registered yet.", "index": index}
-                return {"state": "ok", "source": "broker", "message": "", "index": index}
+                return {"state": "ok", "source": "broker", "reason": "", "can_activate_broker": False, "message": "", "index": index}
+            reason = "unreachable"
             if code in (401, 403):
+                reason = "no_credentials"
                 msg = "The Broker rejected this Coordinator's credentials."
             elif code == 404:
                 msg = "The Broker does not offer an index (it may run an older TensorNets version)."
             elif code == 409:
+                reason = "remote_broker_disabled"
                 msg = "The Broker role is disabled on the configured Broker."
             elif code and code >= 400:
                 msg = f"The Broker returned an error (HTTP {int(code)})."
@@ -358,20 +397,34 @@ class FederationClient:
                 msg = f"Unexpected Broker response (HTTP {int(code)})."
             else:
                 msg = "The Broker could not be reached (connection failed or timed out)."
-            return {"state": "unreachable", "source": "broker", "message": msg, "index": empty_index}
+            return {"state": "unreachable", "source": "broker", "reason": reason, "can_activate_broker": False, "message": msg, "index": empty_index}
         if local_broker:
             index = broker.sanitize_index(server_state.broker_service.index())
             if not index["networks"]:
-                return {"state": "empty", "source": "local_broker",
+                return {"state": "empty", "source": "local_broker", "reason": "", "can_activate_broker": False,
                         "message": "This instance's Broker has no registered networks yet.", "index": index}
-            return {"state": "ok", "source": "local_broker", "message": "", "index": index}
-        if url and not enabled:
-            msg = "No Broker configured: federation is disabled. Enable the federation client under Federation / Broker."
-        elif url and not coordinator:
+            return {"state": "ok", "source": "local_broker", "reason": "", "can_activate_broker": False, "message": "", "index": index}
+        can_activate = bool(coordinator and not enabled and (approved_broker is not None or (url and has_token)))
+        if not coordinator:
+            reason = "coordinator_off"
             msg = "No Broker configured: the coordinator role is disabled on this instance."
+        elif pending_broker is not None:
+            reason = "approval_pending"
+            msg = "No Broker configured: connection is awaiting approval on the remote Broker."
+        elif (url or approved_broker is not None) and not enabled:
+            reason = "disconnected"
+            msg = "No Broker configured: the Broker connection is disconnected."
         else:
-            msg = "No Broker configured. Set a Broker URL under Federation / Broker or connect via Radar & Firewall."
-        return {"state": "no_broker", "source": "none", "message": msg, "index": empty_index}
+            reason = "no_broker"
+            msg = "No Broker configured. Connect to a Broker under Network → Connections."
+        return {
+            "state": "no_broker",
+            "source": "none",
+            "reason": reason,
+            "can_activate_broker": can_activate,
+            "message": msg,
+            "index": empty_index,
+        }
 
     def status(self):
         url, brk, net_name, _ = self._broker_endpoint()

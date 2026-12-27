@@ -81,6 +81,8 @@ def _on_radar_outbound_approved(link):
             updated = {**server_state.settings, "broker": config.validate_broker(brk)}
             config.save(updated)
             server_state.settings["broker"] = updated["broker"]
+        if server_state.federation.registered_broker_url != target_url:
+            server_state.federation.reset_registration()
         server_state.event("Radar", f"Linked Broker {target_url} via peer credentials (no manual token required)")
     elif resolved == "coordinator":
         addr = target_url.removeprefix("http://").removeprefix("https://")
@@ -93,6 +95,328 @@ def _on_radar_outbound_approved(link):
             server_state.settings["remote_address"] = addr
             server_state.settings["roles"] = roles
         server_state.event("Radar", f"Linked remote Coordinator {addr} via peer credentials (no manual token required)")
+
+
+def _norm_conn_url(raw):
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        return radar.normalize_target_address(text)
+    except ValueError:
+        return ""
+
+
+def list_outbound_connections():
+    """Return a unified, secret-free list of all outbound Broker and Coordinator connections."""
+    radar_out = server_state.radar_manager.public_state().get("outbound") or []
+    with server_state.lock:
+        roles = dict(server_state.settings["roles"])
+        brk = dict(server_state.settings["broker"])
+        brk_enabled = bool(brk.get("enabled"))
+        brk_urls = list(brk.get("urls") or [])
+        brk_tok = bool(brk.get("token", ""))
+        active_brk_url = config.active_broker_url(server_state.settings) if brk_enabled else ""
+        rem_addr = configured_remote()
+        w_runtime = dict(server_state.worker_runtime)
+    fed_st = server_state.federation.status()
+    paired = pairing.load_worker()
+    paired_url = _norm_conn_url((paired or {}).get("server", ""))
+    rem_url = _norm_conn_url(rem_addr)
+
+    by_url = {}
+    order = []
+
+    def _ensure(url):
+        if url not in by_url:
+            by_url[url] = {
+                "url": url,
+                "name": url.removeprefix("http://").removeprefix("https://"),
+                "role": "peer",
+                "source": "config",
+                "radar_status": None,
+                "target_roles": {},
+                "knock_id": "",
+                "last_error": "",
+                "updated_at": 0,
+                "has_radar_auth": False,
+                "in_broker_urls": False,
+                "is_remote_coord": False,
+            }
+            order.append(url)
+        return by_url[url]
+
+    for link in radar_out:
+        url = _norm_conn_url(link.get("target_address"))
+        if not url:
+            continue
+        rec = _ensure(url)
+        rec["name"] = link.get("target_name") or rec["name"]
+        rec["role"] = link.get("resolved_role") or "peer"
+        rec["source"] = "radar"
+        rec["radar_status"] = link.get("status")
+        rec["target_roles"] = dict(link.get("target_roles") or {})
+        rec["knock_id"] = link.get("knock_id") or ""
+        rec["last_error"] = link.get("last_error") or ""
+        rec["updated_at"] = link.get("updated_at") or 0
+        rec["has_radar_auth"] = server_state.radar_manager.get_outbound_auth(url) is not None
+
+    for raw_u in brk_urls:
+        url = _norm_conn_url(raw_u)
+        if not url:
+            continue
+        rec = _ensure(url)
+        rec["in_broker_urls"] = True
+        if rec["source"] != "radar":
+            rec["role"] = "broker"
+            rec["source"] = "token" if brk_tok else "config"
+
+    if rem_url:
+        rec = _ensure(rem_url)
+        rec["is_remote_coord"] = True
+        if rec["source"] != "radar":
+            rec["role"] = "coordinator"
+            rec["source"] = "paired" if (paired_url == rem_url and bool((paired or {}).get("token"))) else "config"
+
+    out = []
+    for url in order:
+        rec = by_url[url]
+        role = rec["role"]
+        rst = rec["radar_status"]
+        active = False
+        if role == "broker":
+            active = bool(brk_enabled and active_brk_url == url)
+        elif role == "coordinator":
+            active = bool(roles.get("worker") and roles.get("worker_target") == "remote" and rem_url == url)
+
+        has_creds = bool(
+            rec["has_radar_auth"]
+            or (role == "broker" and brk_tok)
+            or (role == "coordinator" and paired_url == url and bool((paired or {}).get("token")))
+        )
+
+        state = "disconnected"
+        detail = ""
+        if rst == "pending":
+            state = "pending"
+            detail = "Awaiting approval on remote instance"
+        elif rst in ("rejected", "revoked", "banned", "error"):
+            state = "failing"
+            detail = rec["last_error"] or f"Remote status: {rst}"
+        elif role == "broker":
+            if active:
+                if not roles.get("coordinator"):
+                    state = "failing"
+                    detail = "Coordinator role is disabled on this instance"
+                elif not has_creds:
+                    state = "failing"
+                    detail = "Missing Broker credentials"
+                elif fed_st.get("last_error") and fed_st.get("broker_url") == url:
+                    state = "failing"
+                    detail = str(fed_st["last_error"])
+                else:
+                    state = "connected"
+                    detail = f"Registered ({fed_st['network_id']})" if fed_st.get("registered") and fed_st.get("broker_url") == url else "Active Broker"
+            else:
+                state = "disconnected"
+                detail = "Approved, inactive" if rec["has_radar_auth"] else "Disconnected"
+        elif role == "coordinator":
+            if active:
+                if not roles.get("worker"):
+                    state = "failing"
+                    detail = "Worker role is disabled on this instance"
+                elif not has_creds:
+                    state = "failing"
+                    detail = "Not authenticated with remote Coordinator"
+                elif w_runtime.get("phase") == "error":
+                    state = "failing"
+                    detail = "Worker startup error"
+                else:
+                    state = "connected"
+                    detail = f"Worker {w_runtime.get('phase', 'ready')}"
+            else:
+                state = "disconnected"
+                detail = "Approved, inactive" if rec["has_radar_auth"] else "Disconnected"
+        else:
+            state = "disconnected"
+            detail = "Role unresolved — choose Broker or Coordinator"
+
+        out.append({
+            "url": url,
+            "name": rec["name"],
+            "role": role,
+            "source": rec["source"],
+            "radar_status": rst,
+            "active": active,
+            "state": state,
+            "state_detail": detail,
+            "has_credentials": has_creds,
+            "can_activate": bool(not active and rst != "pending" and rst not in ("rejected", "revoked", "banned")),
+            "can_switch_role": True,
+            "can_disconnect": bool(active or rst == "pending"),
+            "can_remove": bool(not active),
+            "target_roles": rec["target_roles"],
+            "knock_id": rec["knock_id"],
+            "updated_at": rec["updated_at"],
+        })
+    return out
+
+
+def activate_connection(raw_url, role=None):
+    """Activate an outbound Broker or remote Coordinator connection."""
+    url = radar.normalize_target_address(raw_url)
+    link = server_state.radar_manager.get_outbound_link(url)
+    chosen = str(role or "").strip().lower()
+    if chosen not in ("broker", "coordinator"):
+        if link and link.get("resolved_role") in ("broker", "coordinator"):
+            chosen = link["resolved_role"]
+        else:
+            with server_state.lock:
+                in_brk = url in (server_state.settings["broker"].get("urls") or [])
+            chosen = "broker" if in_brk else "coordinator"
+
+    if chosen == "broker":
+        with server_state.lock:
+            brk = dict(server_state.settings["broker"])
+            urls = list(brk.get("urls") or [])
+            if url not in urls:
+                urls.append(url)
+            brk["urls"] = urls
+            brk["active_index"] = urls.index(url)
+            brk["enabled"] = True
+            updated = {**server_state.settings, "broker": config.validate_broker(brk)}
+            config.save(updated)
+            server_state.settings["broker"] = updated["broker"]
+        if server_state.federation.registered_broker_url != url:
+            server_state.federation.reset_registration()
+        server_state.event("Network", f"Activated Broker connection {url}")
+    else:
+        addr = url.removeprefix("http://").removeprefix("https://")
+        with server_state.lock:
+            roles = dict(server_state.settings["roles"])
+            if roles.get("worker"):
+                roles["worker_target"] = "remote"
+            updated = {**server_state.settings, "remote_address": addr, "roles": roles}
+            config.save(updated)
+            server_state.settings["remote_address"] = addr
+            server_state.settings["roles"] = roles
+        server_state.event("Network", f"Activated remote Coordinator connection {addr}")
+    return list_outbound_connections()
+
+
+def switch_connection_role(raw_url, new_role):
+    """Switch an outbound connection between Broker and Coordinator roles."""
+    url = radar.normalize_target_address(raw_url)
+    target = str(new_role or "").strip().lower()
+    if target not in ("broker", "coordinator"):
+        raise ValueError("role must be 'broker' or 'coordinator'.")
+
+    link = server_state.radar_manager.get_outbound_link(url)
+    if link is not None:
+        link = server_state.radar_manager.set_outbound_role(url, target)
+
+    with server_state.lock:
+        was_active_broker = bool(
+            server_state.settings["broker"].get("enabled")
+            and config.active_broker_url(server_state.settings) == url
+        )
+        was_active_remote = bool(_norm_conn_url(configured_remote()) == url)
+
+    is_approved = bool(link and link.get("status") == "approved")
+
+    if target == "coordinator":
+        if was_active_broker:
+            with server_state.lock:
+                brk = dict(server_state.settings["broker"])
+                brk["enabled"] = False
+                brk["active_index"] = None
+                updated = {**server_state.settings, "broker": config.validate_broker(brk)}
+                config.save(updated)
+                server_state.settings["broker"] = updated["broker"]
+            server_state.federation.reset_registration()
+        if is_approved or was_active_broker:
+            activate_connection(url, role="coordinator")
+    else:
+        if was_active_remote:
+            with server_state.lock:
+                new_roles = dict(server_state.settings["roles"])
+                if new_roles.get("coordinator") and new_roles.get("worker"):
+                    new_roles["worker_target"] = "local"
+                updated = {**server_state.settings, "remote_address": "", "roles": new_roles}
+                config.save(updated)
+                server_state.settings["remote_address"] = ""
+                server_state.settings["roles"] = new_roles
+        if is_approved or was_active_remote:
+            activate_connection(url, role="broker")
+
+    server_state.event("Network", f"Switched connection {url} role to {target}")
+    return list_outbound_connections()
+
+
+def disconnect_connection(raw_url, remove=False):
+    """Disconnect an outbound Broker or remote Coordinator connection (and optionally remove it)."""
+    url = radar.normalize_target_address(raw_url)
+    with server_state.lock:
+        brk = dict(server_state.settings["broker"])
+        urls = list(brk.get("urls") or [])
+        cur_active = config.active_broker_url(server_state.settings)
+        brk_changed = False
+        if cur_active == url and brk.get("enabled"):
+            brk["enabled"] = False
+            brk["active_index"] = None
+            brk_changed = True
+        if remove and url in urls:
+            old_active = cur_active
+            urls = [u for u in urls if u != url]
+            brk["urls"] = urls
+            if old_active == url or not urls:
+                brk["enabled"] = False
+                brk["active_index"] = None
+            elif old_active in urls:
+                brk["active_index"] = urls.index(old_active)
+            else:
+                brk["active_index"] = None
+            brk_changed = True
+
+        roles = dict(server_state.settings["roles"])
+        rem_changed = False
+        if _norm_conn_url(server_state.settings.get("remote_address", "")) == url:
+            if roles.get("coordinator") and roles.get("worker"):
+                roles["worker_target"] = "local"
+            rem_changed = True
+
+        if brk_changed or rem_changed:
+            updated = dict(server_state.settings)
+            if brk_changed:
+                updated["broker"] = config.validate_broker(brk)
+            if rem_changed:
+                updated["remote_address"] = ""
+                updated["roles"] = roles
+            config.save(updated)
+            if brk_changed:
+                server_state.settings["broker"] = updated["broker"]
+            if rem_changed:
+                server_state.settings["remote_address"] = ""
+                server_state.settings["roles"] = roles
+
+    if brk_changed:
+        server_state.federation.reset_registration()
+
+    paired = pairing.load_worker()
+    if paired and _norm_conn_url(paired.get("server", "")) == url:
+        try:
+            pairing.PAIR_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    link = server_state.radar_manager.get_outbound_link(url)
+    if link is not None:
+        server_state.radar_manager._stop_poll_thread(url)
+        if remove or link.get("status") != "approved":
+            server_state.radar_manager.remove_outbound_link(url)
+
+    server_state.event("Network", f"{'Removed' if remove else 'Disconnected'} outbound connection {url}")
+    return list_outbound_connections()
 
 
 def ensure_local_worker_registered():

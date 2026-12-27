@@ -285,7 +285,19 @@ class H:
                 if not isinstance(d, dict):
                     raise ValueError("Federation config must be a JSON object")
                 with server_state.lock:
-                    updated_brk = config.validate_broker(d, base=server_state.settings["broker"])
+                    cur_brk = dict(server_state.settings["broker"])
+                    if "connect_url" in d:
+                        c_url = radar.normalize_target_address(d["connect_url"])
+                        urls = list(cur_brk.get("urls") or [])
+                        if c_url not in urls:
+                            urls.append(c_url)
+                        patch = {k: v for k, v in d.items() if k != "connect_url"}
+                        patch["urls"] = urls
+                        patch["active_index"] = urls.index(c_url)
+                        patch.setdefault("enabled", True)
+                        updated_brk = config.validate_broker(patch, base=cur_brk)
+                    else:
+                        updated_brk = config.validate_broker(d, base=cur_brk)
                     config.save({**server_state.settings, "broker": updated_brk})
                     server_state.settings["broker"] = updated_brk
                     server_state.broker_service.configure(
@@ -928,6 +940,7 @@ def _radar_public_state(scan=False):
     st["lan_radar"] = server_state.lan_radar.status()
     st["bind_host"] = bhost
     st["loopback_only"] = bhost in ("127.0.0.1", "localhost", "::1")
+    st["connections"] = server_workers.list_outbound_connections()
     return st
 
 
@@ -1028,6 +1041,65 @@ def api_radar_peer_action(instance_id, action):
     except KeyError as ex:
         return H().send({"error": str(ex)}, code=404)
     except ValueError as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+def api_connections_list():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    return H().send({
+        "connections": server_workers.list_outbound_connections(),
+        "state": _radar_public_state(),
+        "federation": server_state.federation.status(),
+    })
+
+
+def api_connections_activate():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    d, perr = _parse_radar_json()
+    if perr:
+        return perr
+    url = str(d.get("url") or d.get("address") or "").strip()
+    role = d.get("role")
+    try:
+        conns = server_workers.activate_connection(url, role=role)
+        return H().send({"connections": conns, "state": _radar_public_state(), "federation": server_state.federation.status()})
+    except (ValueError, KeyError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+def api_connections_switch_role():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    d, perr = _parse_radar_json()
+    if perr:
+        return perr
+    url = str(d.get("url") or d.get("address") or "").strip()
+    role = str(d.get("role") or "").strip().lower()
+    try:
+        conns = server_workers.switch_connection_role(url, role)
+        return H().send({"connections": conns, "state": _radar_public_state(), "federation": server_state.federation.status()})
+    except (ValueError, KeyError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+def api_connections_disconnect():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    d, perr = _parse_radar_json()
+    if perr:
+        return perr
+    url = str(d.get("url") or d.get("address") or "").strip()
+    remove = bool(d.get("remove", False))
+    try:
+        conns = server_workers.disconnect_connection(url, remove=remove)
+        return H().send({"connections": conns, "state": _radar_public_state(), "federation": server_state.federation.status()})
+    except (ValueError, KeyError) as ex:
         return H().send({"error": str(ex)}, code=400)
 
 
@@ -1401,6 +1473,10 @@ def register_routes(app):
     app.add_url_rule('/api/radar/connect', methods=['POST'], view_func=api_radar_connect)
     app.add_url_rule('/api/radar/outbound/<path:key>/poll', methods=['POST'], view_func=api_radar_outbound_poll)
     app.add_url_rule('/api/radar/peers/<instance_id>/<action>', methods=['POST'], view_func=api_radar_peer_action)
+    app.add_url_rule('/api/connections', methods=['GET'], view_func=api_connections_list)
+    app.add_url_rule('/api/connections/activate', methods=['POST'], view_func=api_connections_activate)
+    app.add_url_rule('/api/connections/switch-role', methods=['POST'], view_func=api_connections_switch_role)
+    app.add_url_rule('/api/connections/disconnect', methods=['POST'], view_func=api_connections_disconnect)
     app.add_url_rule('/api/runs', methods=['GET'], view_func=api_runs_list)
     app.add_url_rule('/api/pipeline', methods=['GET'], view_func=api_pipeline_state)
     app.add_url_rule('/api/pipeline', methods=['POST'], view_func=api_pipeline_start)

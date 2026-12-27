@@ -1223,8 +1223,16 @@ def apply_network(cfg, raw):
         'wan_ip': v['wan_ip'],
     }
     cfg.setdefault('broker', defaults()['broker'])
-    cfg['broker']['urls'] = v['masterservers']
-    cfg['broker']['active_index'] = v['masterserver_index']
+    has_urls = 'masterservers' in raw or (isinstance(raw.get('broker'), dict) and 'urls' in raw['broker'])
+    if has_urls:
+        cfg['broker']['urls'] = v['masterservers']
+        cfg['broker']['active_index'] = v['masterserver_index']
+    elif 'masterserver_index' in raw:
+        idx = raw['masterserver_index']
+        existing_urls = cfg['broker'].get('urls') or []
+        if idx is not None and (type(idx) is not int or not 0 <= idx < len(existing_urls)):
+            raise ValueError('Invalid master server index.')
+        cfg['broker']['active_index'] = idx
     return cfg
 
 

@@ -838,10 +838,17 @@ class RadarManager:
                     pass
             return True
 
-    def _resolve_target_role(self, target_role, remote_roles):
+    def _resolve_target_role(self, target_role, remote_roles, local_roles=None):
         if target_role in ("broker", "coordinator"):
             return target_role
         rr = _clean_roles(remote_roles)
+        if local_roles is None:
+            cfg, _, _ = self._cfg_snapshot()
+            lr = _clean_roles(cfg.get("roles"))
+        else:
+            lr = _clean_roles(local_roles)
+        if rr.get("broker") and rr.get("coordinator"):
+            return "broker" if lr.get("coordinator") else "coordinator"
         if rr.get("broker") and not rr.get("coordinator"):
             return "broker"
         if rr.get("coordinator"):
@@ -880,7 +887,7 @@ class RadarManager:
         elif trole == "coordinator":
             req_role = "worker"
         else:
-            req_role = "coordinator" if (lroles["coordinator"] and not lroles["worker"]) else "worker"
+            req_role = "coordinator" if lroles["coordinator"] else "worker"
 
         payload = {
             "instance_id": local_inst["id"],
@@ -920,7 +927,7 @@ class RadarManager:
 
         remote_inst = data.get("instance") or {}
         remote_roles = _clean_roles(data.get("roles"))
-        resolved = self._resolve_target_role(trole, remote_roles)
+        resolved = self._resolve_target_role(trole, remote_roles, local_roles=lroles)
         status = data.get("status", "pending")
 
         with self._lock:
@@ -1020,7 +1027,8 @@ class RadarManager:
                     cur["target_name"] = _clean_text(remote_inst["name"], 64)
                 if any(remote_roles.values()):
                     cur["target_roles"] = remote_roles
-                    cur["resolved_role"] = self._resolve_target_role(trole, remote_roles)
+                    cfg_now, _, _ = self._cfg_snapshot()
+                    cur["resolved_role"] = self._resolve_target_role(trole, remote_roles, local_roles=cfg_now.get("roles"))
                 approved_now = True
             elif status in ("rejected", "revoked", "banned"):
                 cur["status"] = status
@@ -1073,6 +1081,53 @@ class RadarManager:
             self._poll_threads.clear()
         for ev in events:
             ev.set()
+
+    def get_outbound_link(self, key_or_address):
+        """Return the public view of an outbound link by key or address, or None."""
+        try:
+            norm = normalize_target_address(key_or_address)
+        except ValueError:
+            norm = key_or_address
+        with self._lock:
+            link = self._data["outbound_links"].get(key_or_address) or self._data["outbound_links"].get(norm)
+            return self._public_outbound(link) if link else None
+
+    def set_outbound_role(self, key_or_address, new_role):
+        """Switch an outbound link's target/resolved role between 'broker' and 'coordinator'."""
+        role = str(new_role or "").strip().lower()
+        if role not in ("broker", "coordinator"):
+            raise ValueError("role must be 'broker' or 'coordinator'.")
+        try:
+            norm = normalize_target_address(key_or_address)
+        except ValueError:
+            norm = key_or_address
+        with self._lock:
+            link = self._data["outbound_links"].get(key_or_address) or self._data["outbound_links"].get(norm)
+            if link is None:
+                raise KeyError(f"Unknown outbound link: {key_or_address}")
+            link["target_role"] = role
+            link["resolved_role"] = role
+            link["updated_at"] = self._now()
+            self._save_store()
+            return self._public_outbound(link)
+
+    def remove_outbound_link(self, key_or_address):
+        """Stop polling and delete an outbound link entry if present."""
+        try:
+            norm = normalize_target_address(key_or_address)
+        except ValueError:
+            norm = key_or_address
+        self._stop_poll_thread(norm)
+        if key_or_address != norm:
+            self._stop_poll_thread(key_or_address)
+        with self._lock:
+            removed = self._data["outbound_links"].pop(norm, None)
+            if removed is None and key_or_address != norm:
+                removed = self._data["outbound_links"].pop(key_or_address, None)
+            if removed is not None:
+                self._save_store()
+                return True
+            return False
 
     def get_outbound_auth(self, target_url):
         """Return (local_instance_id, peer_secret) if we hold an approved outbound link to target_url."""
