@@ -1,0 +1,93 @@
+"""Regression tests for workspace dock anchoring and space-filling expanded tile layout."""
+
+import json
+import pathlib
+import re
+import subprocess
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+UI_HTML = ROOT / "ui.html"
+APP_CSS = ROOT / "assets" / "app.css"
+APP_JS = ROOT / "assets" / "app.js"
+
+
+def test_agent_and_log_anchored_top_left_outside_pages():
+    html = UI_HTML.read_text(encoding="utf-8")
+    main_idx = html.index("<main>")
+    dock_idx = html.index('<div class="workspace-dock"')
+    dock_left_idx = html.index('<div class="workspace-dock-left">')
+    agent_idx = html.index('id="agent-toggle"')
+    log_idx = html.index('id="log-toggle"')
+    body_idx = html.index('<div class="workspace-body">')
+    first_page_idx = html.index('<section class="page"')
+    first_grid_idx = html.index('class="card-grid"')
+
+    assert main_idx < dock_idx < dock_left_idx < agent_idx < log_idx < body_idx < first_page_idx < first_grid_idx
+
+
+def test_all_tiles_expanded_by_default_in_markup():
+    html = UI_HTML.read_text(encoding="utf-8")
+    assert 'data-default-expanded="false"' not in html
+    assert '<div class="card-header" role="button" tabindex="0" aria-expanded="false">' not in html
+    expanded_headers = html.count('<div class="card-header" role="button" tabindex="0" aria-expanded="true">')
+    assert expanded_headers >= 20
+
+
+def test_workspace_css_fills_edge_to_edge_and_anchors_dock():
+    css = APP_CSS.read_text(encoding="utf-8")
+    main_block = re.search(r"main\s*\{([^}]*)\}", css)
+    assert main_block, "main CSS block missing"
+    assert "max-width:1450px" not in main_block.group(1)
+    assert "display:flex" in main_block.group(1)
+    assert "min-height:100dvh" in main_block.group(1)
+
+    dock_block = re.search(r"\.workspace-dock\s*\{([^}]*)\}", css)
+    assert dock_block, ".workspace-dock CSS block missing"
+    assert "position:sticky" in dock_block.group(1)
+    assert "top:0" in dock_block.group(1)
+
+    grid_block = re.search(r"\.card-grid\s*\{([^}]*)\}", css)
+    assert grid_block, ".card-grid CSS block missing"
+    assert "flex: 1 1 auto" in grid_block.group(1)
+
+
+def test_tile_engine_versioned_storage_expanded_default_and_dynamic_scaling():
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "const TILE_STORAGE_PREFIX = 'tn.tileLayout.v2:';" in src
+    assert "card.dataset.defaultExpanded !== 'false'" in src
+
+    # Extract pure grid math helpers and verify scaling across 1..12 tiles in Node
+    m_cols = re.search(r"function defaultColsForCount\([^)]*\)\s*\{.*?\n\}", src, re.S)
+    m_norm = re.search(r"function normalizeRowSpans\([^)]*\)\s*\{.*?\n\}", src, re.S)
+    assert m_cols and m_norm
+
+    script = (
+        "const TILE_GRID_COLS = 12; const TILE_MIN_COLS = 2;\n"
+        + m_cols.group(0)
+        + "\n"
+        + m_norm.group(0)
+        + """
+        const out = {};
+        for (const count of [1, 2, 3, 4, 6, 8, 12]) {
+          const c = defaultColsForCount(count, 1200);
+          const rows = [];
+          let cur = [], sum = 0;
+          for (let i = 0; i < count; i++) {
+            if (cur.length && sum + c > 12) { rows.push(cur); cur = [c]; sum = c; }
+            else { cur.push(c); sum += c; }
+          }
+          if (cur.length) rows.push(cur);
+          const norm = rows.map(r => normalizeRowSpans(r));
+          out[count] = { defaultCols: c, rows: norm, sums: norm.map(r => r.reduce((a, b) => a + b, 0)) };
+        }
+        console.log(JSON.stringify(out));
+        """
+    )
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=15)
+    data = json.loads(proc.stdout)
+    assert data["1"]["defaultCols"] == 12
+    assert data["2"]["defaultCols"] == 6
+    assert data["4"]["defaultCols"] == 6
+    assert data["8"]["defaultCols"] < data["2"]["defaultCols"]
+    for k, v in data.items():
+        assert all(s == 12 for s in v["sums"]), f"count {k} rows did not sum to 12: {v}"
