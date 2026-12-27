@@ -22,6 +22,7 @@ import radar
 import server_auth
 import server_state
 import server_training
+import server_uploads
 import server_workers
 import tokenizer
 
@@ -92,13 +93,9 @@ class H:
                         return s.send({"error": f"Checkpoint '{cname}.pt' missing"}, code=409)
                     return s.send(ckpath.read_bytes(), "application/octet-stream")
                 if action == "upload":
-                    size = request.content_length or 0
-                    if size < 0:
-                        raise ValueError("Invalid length")
-                    if size > 2_500_000_000:
-                        return s.send({"error": "Request too large"}, code=413)
-                    raw = request.get_data(cache=False)
-                    body, code = server_training._handle_upload(rdir, rid, meta["training"], q.get("name", ""), raw)
+                    if request.path != u.path:
+                        return s.send({"error": "Invalid upload path"}, code=400)
+                    body, code = server_training._handle_upload_stream(rdir, rid, meta["training"], q.get("name", ""))
                     return s.send(body, code=code)
             except (ValueError, KeyError, TypeError) as ex:
                 return s.send({"error": str(ex)}, code=400)
@@ -120,7 +117,19 @@ class H:
             size = request.content_length or 0
             if size < 0:
                 raise ValueError("Invalid length")
+            if u.path == "/api/upload":
+                if request.path != u.path:
+                    return s.send({"error": "Invalid upload path"}, code=400)
+                limit = server_uploads.checkpoint_limit()
+                if size > limit:
+                    err = server_uploads.too_large(u.path, size, limit)
+                    return s.send(err.body(), code=err.code)
+                with server_state.lock:
+                    rid, rdir, run_training = server_training.ensure_active_run()
+                body, code = server_training._handle_upload_stream(rdir, rid, run_training, q.get("name", ""))
+                return s.send(body, code=code)
             if size > 50_000_000:
+                server_uploads.too_large(u.path, size, 50_000_000, checkpoint=False)
                 return s.send({"error": "Request too large"}, code=413)
             raw = request.get_data(cache=False)
             if u.path == "/api/logs":
@@ -562,9 +571,16 @@ class H:
                         hw_in = payload.get("hardware")
                         flat_hw = {k: payload[k] for k in ("precision", "merge_device") if k in payload}
                         brk_in = payload.get("broker")
-                        network_keys = set(payload) - {"hardware", "precision", "merge_device", "broker"}
-                        if network_keys or not (hw_in is not None or flat_hw or brk_in is not None):
+                        server_uploads.preserve_external_limit(updated)
+                        limit_key = "checkpoint_upload_limit_bytes"
+                        has_limit = limit_key in payload
+                        if has_limit:
+                            upload_limit = config.validate_checkpoint_upload_limit(payload[limit_key])
+                        network_keys = set(payload) - {"hardware", "precision", "merge_device", "broker", limit_key}
+                        if network_keys or not (hw_in is not None or flat_hw or brk_in is not None or has_limit):
                             config.apply_network(updated, payload)
+                        if has_limit:
+                            updated["network"] = {**updated["network"], limit_key: upload_limit}
                         if brk_in is not None:
                             if not isinstance(brk_in, dict):
                                 raise ValueError("broker must be a JSON object")
@@ -585,6 +601,7 @@ class H:
                             server_state.event("Instance", f"Hardware: device={updated['hardware']['device']}, precision={updated['hardware']['precision']}, merge_device={updated['hardware']['merge_device']}")
                         server_state.settings["hardware"] = updated["hardware"]
                 with server_state.lock:
+                    server_uploads.checkpoint_limit()
                     return s.send({
                         "schema_version": config.SCHEMA_VERSION,
                         "network": config.network_compat_view(server_state.settings),
@@ -831,11 +848,6 @@ class H:
                 if rdir is None or not (rdir / "trunk.pt").exists():
                     return s.send({"error": "Trunk missing"}, code=409)
                 return s.send((rdir / "trunk.pt").read_bytes(), "application/octet-stream")
-            if u.path == "/api/upload":
-                with server_state.lock:
-                    rid, rdir, run_training = server_training.ensure_active_run()
-                body, code = server_training._handle_upload(rdir, rid, run_training, q.get("name", ""), raw)
-                return s.send(body, code=code)
             return s.send({"error": "Unknown endpoint"}, code=404)
         except (ValueError, KeyError, TypeError) as ex:
             return s.send({"error": str(ex)}, code=400)
@@ -1280,6 +1292,12 @@ def dispatch(unused=None):
 
 
 def too_large(_):
+    limit = request.max_content_length or 50_000_000
+    size = request.content_length or limit + 1
+    checkpoint = server_uploads.upload_kind(request.method, request.path) is not None
+    err = server_uploads.too_large(request.path, size, limit, checkpoint=checkpoint)
+    if checkpoint:
+        return H().send(err.body(), code=413)
     return H().send({"error": "Request too large"}, code=413)
 
 

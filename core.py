@@ -508,6 +508,20 @@ def pack(m, *, kind=None, slot=None, run_id=None, training=None,
     return b.getvalue()
 
 
+def inspect_checkpoint_file(path):
+    """Validate a checkpoint stored on disk without reading the whole file into bytes."""
+    try:
+        obj = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    except RuntimeError as ex:
+        if "mmap can only be used" not in str(ex):
+            raise
+        with open(path, "rb") as f:
+            obj = torch.load(f, map_location="cpu", weights_only=True)
+    if isinstance(obj, dict) and obj.get("format") == CHECKPOINT_FORMAT:
+        return obj, obj["state_dict"]
+    return None, obj
+
+
 def inspect_checkpoint(raw):
     obj = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     if isinstance(obj, dict) and obj.get("format") == CHECKPOINT_FORMAT:

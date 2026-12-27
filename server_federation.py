@@ -19,6 +19,7 @@ import server_auth
 import server_openai
 import server_state
 import server_training
+import server_uploads
 import server_workers
 
 
@@ -462,19 +463,10 @@ def federation_artifact_transfer(run_id, name):
     """Direct Coordinator-to-Coordinator artifact transfer authenticated by lease token (or local X-Token)."""
     if not server_training.valid_run_id(run_id) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) or ".." in name:
         return server_auth.json_response({"error": "Invalid run_id or artifact name"}, code=400)
-    lease_tok = request.headers.get("X-Lease-Token", "")
-    local_tok = request.headers.get("X-Token", "")
-    authorized = (
-        server_state.federation.authorize_lease_token(run_id, lease_tok)
-        or secrets.compare_digest(local_tok.encode("utf-8"), server_state.TOKEN.encode("utf-8"))
-        or server_state.radar_manager.verify_peer_request(
-            request.headers.get("X-Peer-Id", ""),
-            request.headers.get("X-Peer-Secret", ""),
-        )
-    )
-    if not authorized:
+    if not server_uploads.federation_authorized(run_id):
         return server_auth.json_response({"error": "Invalid or expired lease token"}, code=403)
     fed_dir = server_state.RUN / run_id / "federation"
+    checkpoint = name.endswith((".pt", ".safetensors"))
     if request.method == "GET":
         candidates = [fed_dir / name, server_state.RUN / run_id / name]
         if name == "corpus.txt" and server_training.corpus_ready():
@@ -482,6 +474,47 @@ def federation_artifact_transfer(run_id, name):
         target = next((p for p in candidates if p.is_file()), None)
         if target is None:
             return server_auth.json_response({"error": f"Artifact not found: {name}"}, code=404)
+        if checkpoint:
+            f = open(target, "rb")
+            try:
+                h = hashlib.sha256()
+                size = 0
+                while True:
+                    chunk = f.read(server_uploads.CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    size += len(chunk)
+                f.seek(0)
+            except BaseException:
+                f.close()
+                raise
+
+            def chunks():
+                try:
+                    remaining = size
+                    while remaining > 0:
+                        chunk = f.read(min(server_uploads.CHUNK_SIZE, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        yield chunk
+                finally:
+                    f.close()
+
+            response = Response(
+                chunks(),
+                status=200,
+                content_type="application/octet-stream",
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Artifact-Sha256": h.hexdigest(),
+                    "Content-Length": str(size),
+                },
+            )
+            response.call_on_close(f.close)
+            return response
         data = target.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         return Response(
@@ -494,22 +527,27 @@ def federation_artifact_transfer(run_id, name):
                 "X-Artifact-Sha256": digest,
             },
         )
+    limit = server_uploads.checkpoint_limit() if checkpoint else server_uploads.ORDINARY_REQUEST_LIMIT
     size = request.content_length or 0
-    if size < 0 or size > 50_000_000:
+    if size < 0:
+        return server_auth.json_response({"error": "Invalid length"}, code=413)
+    if size > limit:
+        err = server_uploads.too_large(request.path, size, limit, checkpoint=checkpoint)
+        if checkpoint:
+            return server_auth.json_response(err.body(), code=413)
         return server_auth.json_response({"error": "Artifact too large (max 50 MB)"}, code=413)
-    raw = request.get_data(cache=False)
-    if len(raw) > 50_000_000:
-        return server_auth.json_response({"error": "Artifact too large (max 50 MB)"}, code=413)
-    digest = hashlib.sha256(raw).hexdigest()
     expected = (request.headers.get("X-Artifact-Sha256") or request.args.get("sha256") or "").strip().lower()
-    if expected and not secrets.compare_digest(digest, expected):
-        return server_auth.json_response({"error": f"Artifact sha256 mismatch: expected {expected}, got {digest}"}, code=400)
-    fed_dir.mkdir(parents=True, exist_ok=True)
-    dst = fed_dir / name
-    tmp = fed_dir / f".{name}.{secrets.token_hex(4)}.tmp"
-    tmp.write_bytes(raw)
-    os.replace(tmp, dst)
-    return server_auth.json_response({"run_id": run_id, "name": name, "sha256": digest, "size_bytes": len(raw)}, code=200)
+    try:
+        with server_uploads.receive_to_temp(fed_dir, name, limit, checkpoint=checkpoint) as received:
+            digest = received["sha256"]
+            if expected and not secrets.compare_digest(digest, expected):
+                return server_auth.json_response({"error": f"Artifact sha256 mismatch: expected {expected}, got {digest}"}, code=400)
+            os.replace(received["path"], fed_dir / name)
+    except server_uploads.UploadError as ex:
+        if not checkpoint and ex.code == 413:
+            return server_auth.json_response({"error": "Artifact too large (max 50 MB)"}, code=413)
+        return server_auth.json_response(ex.body(), code=ex.code)
+    return server_auth.json_response({"run_id": run_id, "name": name, "sha256": digest, "size_bytes": received["size"]}, code=200)
 
 
 def register_routes(app):

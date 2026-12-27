@@ -19,6 +19,7 @@ import server_openai
 import server_routes
 import server_state
 import server_training
+import server_uploads
 import server_workers
 
 
@@ -27,6 +28,7 @@ server_state.restore_persisted_history()
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 50_000_000
+app.request_class = server_uploads.UploadRequest
 
 server_state.radar_manager = radar.RadarManager(
     get_config=lambda: copy.deepcopy(server_state.settings),
@@ -94,7 +96,7 @@ if __name__ == "__main__":
     if server_state.settings["roles"].get("coordinator") and not server_training.corpus_ready():
         print("No corpus found; upload one in the panel.", flush=True)
     # Bind first; do not spawn a local worker if the service port is unusable.
-    server = create_server(app, host=host, port=port, threads=DEFAULT_THREADS, max_request_body_size=50_000_000)
+    server = server_uploads.create_http_server(create_server, app, host=host, port=port, threads=DEFAULT_THREADS)
     server_state.event("Instance", f"TensorNets started · {host}:{port}")
     stop = threading.Event()
     thread = None

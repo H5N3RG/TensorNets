@@ -751,6 +751,27 @@ def tailnet_ip():
     return ''
 
 
+DEFAULT_CHECKPOINT_UPLOAD_LIMIT = 8_000_000_000
+MIN_CHECKPOINT_UPLOAD_LIMIT = 1_000_000
+MAX_CHECKPOINT_UPLOAD_LIMIT = 64_000_000_000
+
+
+def validate_checkpoint_upload_limit(value):
+    if type(value) is not int or not MIN_CHECKPOINT_UPLOAD_LIMIT <= value <= MAX_CHECKPOINT_UPLOAD_LIMIT:
+        raise ValueError(
+            f'network.checkpoint_upload_limit_bytes must be an integer between '
+            f'{MIN_CHECKPOINT_UPLOAD_LIMIT:,} and {MAX_CHECKPOINT_UPLOAD_LIMIT:,} bytes (1 MB to 64 GB).'
+        )
+    return value
+
+
+def _validate_network_upload_limit(cfg):
+    net = cfg.get('network')
+    if not isinstance(net, dict):
+        raise ValueError('network must be a JSON object.')
+    validate_checkpoint_upload_limit(net.get('checkpoint_upload_limit_bytes', DEFAULT_CHECKPOINT_UPLOAD_LIMIT))
+
+
 def defaults():
     local = lan_ip()
     return {
@@ -767,6 +788,7 @@ def defaults():
             'port': 8700,
             'advertise_host': local,
             'wan_ip': '',
+            'checkpoint_upload_limit_bytes': DEFAULT_CHECKPOINT_UPLOAD_LIMIT,
         },
         'remote_address': '',
         'broker': {
@@ -860,6 +882,7 @@ def load():
         return migrate_v1(raw)
     cfg = _deep_merge(defaults(), raw)
     cfg['schema_version'] = SCHEMA_VERSION
+    _validate_network_upload_limit(cfg)
     cfg['training'] = validate_training(cfg.get('training', {}))
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
     cfg['instance'] = validate_instance(raw.get('instance'), base=cfg.get('instance'))
@@ -873,6 +896,10 @@ def load():
     return cfg
 
 
+# Installed by the running server to coordinate with external CLI changes.
+_checkpoint_limit_save_hook = None
+
+
 def save(cfg):
     ensure_state()
     if CONFIG.exists() and not CONFIG_V1_BAK.exists():
@@ -884,6 +911,7 @@ def save(cfg):
             pass
     out = _deep_merge(defaults(), cfg) if cfg.get('schema_version') == SCHEMA_VERSION else migrate_v1(cfg)
     out['schema_version'] = SCHEMA_VERSION
+    _validate_network_upload_limit(out)
     out['training'] = validate_training(out.get('training', {}))
     out['broker'] = validate_broker(out.get('broker', {}))
     out['instance'] = validate_instance(cfg.get('instance'), base=out.get('instance'))
@@ -891,7 +919,10 @@ def save(cfg):
     out['providers'] = validate_providers(out.get('providers', []))
     out['agent'] = validate_agent(out.get('agent', {}))
     out['setup_completed'] = bool(cfg.get('setup_completed', out.get('setup_completed', False)))
-    write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
+    if _checkpoint_limit_save_hook is not None:
+        _checkpoint_limit_save_hook(out)
+    else:
+        write_atomic(CONFIG, json.dumps(out, indent=2, ensure_ascii=False) + '\n')
 
 
 def token():
@@ -1216,11 +1247,18 @@ def validate_network(raw):
 def apply_network(cfg, raw):
     """Validate flat or nested network/broker fields and apply them to a v2 config."""
     v = validate_network(raw)
+    net_in = raw.get('network', raw) if isinstance(raw.get('network'), dict) else raw
+    previous = cfg.get('network') or {}
+    upload_limit = net_in.get(
+        'checkpoint_upload_limit_bytes',
+        raw.get('checkpoint_upload_limit_bytes', previous.get('checkpoint_upload_limit_bytes', DEFAULT_CHECKPOINT_UPLOAD_LIMIT)),
+    )
     cfg['network'] = {
         'bind_host': v['bind_host'],
         'port': v['port'],
         'advertise_host': v['advertise_host'],
         'wan_ip': v['wan_ip'],
+        'checkpoint_upload_limit_bytes': validate_checkpoint_upload_limit(upload_limit),
     }
     cfg.setdefault('broker', defaults()['broker'])
     has_urls = 'masterservers' in raw or (isinstance(raw.get('broker'), dict) and 'urls' in raw['broker'])
@@ -1245,6 +1283,7 @@ def network_compat_view(cfg):
         'port': net['port'],
         'advertise_host': net['advertise_host'],
         'wan_ip': net['wan_ip'],
+        'checkpoint_upload_limit_bytes': net.get('checkpoint_upload_limit_bytes', DEFAULT_CHECKPOINT_UPLOAD_LIMIT),
         'masterservers': list(brk['urls']),
         'masterserver_index': brk['active_index'],
         'roles': roles_compat_view(cfg),
@@ -1353,6 +1392,7 @@ def schema_fields():
         _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
         _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
         _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
+        _field('network.checkpoint_upload_limit_bytes', 'integer', 'Checkpoint upload limit (bytes)', 'Maximum size in bytes of a checkpoint upload, including optimizer state. Other API requests remain limited to 50 MB. Takes effect without restart.', 'advanced', DEFAULT_CHECKPOINT_UPLOAD_LIMIT, 'network', min=MIN_CHECKPOINT_UPLOAD_LIMIT, max=MAX_CHECKPOINT_UPLOAD_LIMIT),
         _field('setup_completed', 'boolean', 'Setup completed', 'Whether the first-run setup wizard has been completed.', 'advanced', False, 'instance'),
         _field('instance.name', 'string', 'Instance name', 'Human-readable name of this TensorNets instance.', 'beginner', '', 'instance', max_length=64),
         _field('roles.coordinator', 'boolean', 'Coordinator role', 'Run the Coordinator / Master control plane on this instance.', 'beginner', True, 'roles'),
@@ -1641,6 +1681,8 @@ def set_value(cfg, key, text):
         new['setup_completed'] = bool(value)
     elif section == 'broker':
         new['broker'] = validate_broker(new['broker'])
+    elif key == 'network.checkpoint_upload_limit_bytes':
+        new['network']['checkpoint_upload_limit_bytes'] = validate_checkpoint_upload_limit(value)
     return new
 
 

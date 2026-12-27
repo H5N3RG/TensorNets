@@ -588,13 +588,38 @@ def merge_job(run_id):
     advance_pipeline(completed_job={"type": "merge", "run_id": run_id}, error=merge_err)
 
 
+def _verify_upload_checkpoint(meta, run_id, training, name):
+    core.verify_checkpoint_arch(meta, training, label=f"{name}.pt")
+    if meta is not None and run_id != "legacy" and meta.get("run_id") and meta["run_id"] != run_id:
+        raise ValueError(f"Checkpoint run_id ({meta['run_id']}) does not match target run ({run_id}).")
+
+
+def _handle_upload_stream(rdir, run_id, training, name):
+    import server_uploads
+
+    if name not in allowed_upload_names(training):
+        return {"error": f"Invalid upload artifact name: {name}"}, 400
+    limit = server_uploads.checkpoint_limit()
+    try:
+        with server_uploads.receive_to_temp(rdir, name, limit) as received:
+            tmp = received["path"]
+            meta, _ = core.inspect_checkpoint_file(tmp)
+            _verify_upload_checkpoint(meta, run_id, training, name)
+            del meta
+            with server_state.lock:
+                os.replace(tmp, rdir / f"{name}.pt")
+            size = received["size"]
+    except server_uploads.UploadError as ex:
+        return ex.body(), ex.code
+    server_state.event("Coordinator", f"Weights uploaded: {name} ({size:,} Bytes)")
+    return {}, 200
+
+
 def _handle_upload(rdir, run_id, training, name, raw):
     if name not in allowed_upload_names(training):
         return {"error": f"Invalid upload artifact name: {name}"}, 400
     meta, _ = core.inspect_checkpoint(raw)
-    core.verify_checkpoint_arch(meta, training, label=f"{name}.pt")
-    if meta is not None and run_id != "legacy" and meta.get("run_id") and meta["run_id"] != run_id:
-        raise ValueError(f"Checkpoint run_id ({meta['run_id']}) does not match target run ({run_id}).")
+    _verify_upload_checkpoint(meta, run_id, training, name)
     rdir.mkdir(parents=True, exist_ok=True)
     path = rdir / f"{name}.pt"
     tmp = rdir / f".{name}.{os.getpid()}.{threading.get_ident()}.tmp"

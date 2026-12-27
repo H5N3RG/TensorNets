@@ -411,6 +411,7 @@ train the model; the Worker does not read architecture constants from its own `c
 `shard` tells the Worker which corpus shard to use, replacing the implicit `split()[slot]`.
 Progress, `/api/job-done` and uploads keep their current shape, with `run_id`/`job_id` added.
 Legacy paths (`/api/corpus`, `/api/trunk`, `/api/upload`) keep working for the `legacy` run.
+Checkpoint uploads are streamed to disk and limited by network.checkpoint_upload_limit_bytes (default 8,000,000,000; range 1,000,000–64,000,000,000).
 
 ### 5.2 Broker ↔ Coordinator
 

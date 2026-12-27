@@ -21,6 +21,7 @@ import server_auth
 import server_openai
 import server_state
 import server_training
+import server_uploads
 import tokenizer
 
 _flask_app = None
@@ -163,6 +164,7 @@ def _agent_tool_get_training_config(args):
     res = {
         "training": t,
         "hardware": dict(server_state.settings.get("hardware") or {}),
+        "network": {"checkpoint_upload_limit_bytes": server_uploads.checkpoint_limit()},
         "arch_summary": config.arch_summary(t),
     }
     try:
@@ -259,6 +261,9 @@ def _agent_tool_update_training_config(args):
             parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
             config._set_path(temp_cfg, key, parsed)
             return _internal_api("POST", "/api/training", {"training": temp_cfg["training"]})
+        if key == "network.checkpoint_upload_limit_bytes":
+            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
+            return _internal_api("POST", "/api/config", {"checkpoint_upload_limit_bytes": config.validate_checkpoint_upload_limit(parsed)})
         if key.startswith("hardware."):
             field = key.split(".", 1)[1]
             parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
@@ -795,7 +800,13 @@ def _tns_config_set(args):
             last = _internal_api("POST", "/api/training", {"training": merged})
         if "hardware" in patch and isinstance(patch["hardware"], dict):
             last = _internal_api("POST", "/api/config", {"hardware": patch["hardware"]})
-        if "training" not in patch and "hardware" not in patch:
+        net_patch = patch.get("network")
+        has_upload_limit = isinstance(net_patch, dict) and "checkpoint_upload_limit_bytes" in net_patch
+        if has_upload_limit:
+            if set(net_patch) != {"checkpoint_upload_limit_bytes"}:
+                raise ValueError("Only network.checkpoint_upload_limit_bytes can be changed here under network.")
+            last = _internal_api("POST", "/api/config", {"checkpoint_upload_limit_bytes": config.validate_checkpoint_upload_limit(net_patch["checkpoint_upload_limit_bytes"])})
+        if "training" not in patch and "hardware" not in patch and not has_upload_limit:
             cur = _internal_api("GET", "/api/training")["training"]
             merged = _deep_merge_dict(cur, patch)
             last = _internal_api("POST", "/api/training", {"training": merged})

@@ -287,7 +287,7 @@ const dirtyForms=new Set();
 function trackDirtyForm(formId){const f=$(formId);if(!f)return;const mark=()=>dirtyForms.add(formId);f.addEventListener('input',mark);f.addEventListener('change',mark);}
 function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(formId);return Boolean(f&&document.activeElement&&f.contains(document.activeElement));}
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
-['roles-form','network-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
+['roles-form','network-form','checkpoint-upload-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
 const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
 let userNavigated=false,initialRoleRouted=false;
@@ -445,6 +445,9 @@ async function loadConfig(force=false) {
     $('advertise-host').value=n.advertise_host;
     $('wan-ip').value=n.wan_ip;
   }
+  if($('checkpoint-upload-limit')&&(force||!isEditingForm('checkpoint-upload-form'))) {
+    $('checkpoint-upload-limit').value=Number(n.checkpoint_upload_limit_bytes??8000000000)/1000000;
+  }
   $('network-info').textContent=`LAN: ${c.local_ip} · Tailscale: ${c.tailnet_ip||'not detected'} · Active bind: ${c.active.bind_host}:${c.active.port}${c.restart_required?' · Restart required':''}`;
   $('server-pill').textContent=c.active.bind_host+':'+c.active.port;
   $('join').textContent=`TN_TOKEN=<Token> python node.py http://${n.advertise_host}:${n.port}`;
@@ -459,6 +462,23 @@ $('network-form').onsubmit=async e=> {
   }
   catch(e) {
     $('config-status').textContent=e.message
+  }
+};
+$('checkpoint-upload-form').onsubmit=async e=> {
+  e.preventDefault();
+  try {
+    const raw=$('checkpoint-upload-limit').value.trim();
+    const bytes=Math.round(Number(raw)*1000000);
+    if(!raw||!Number.isSafeInteger(bytes)||bytes<1000000||bytes>64000000000) {
+      throw Error('Checkpoint upload limit must be between 1 and 64000 MB.');
+    }
+    await api('/api/config',{checkpoint_upload_limit_bytes:bytes});
+    clearDirtyForm('checkpoint-upload-form');
+    $('checkpoint-upload-status').textContent='Saved · active now';
+    await loadConfig(true);
+  }
+  catch(e) {
+    $('checkpoint-upload-status').textContent=e.message;
   }
 };
 $('upload-corpus').onclick=async()=> {

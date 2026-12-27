@@ -84,6 +84,16 @@ tns uninstall [--purge]           # Remove CLI shim, systemd unit, and optionall
 
 On first visit to the Web UI (when `setup_completed` is false), the **First-Run Setup Wizard** opens automatically to walk through Hardware Audit, Instance Name & Role, Training Preset, Network & Firewall, and optional Agent setup. It can be skipped or re-opened anytime from the sidebar or **Instance identity & roles**.
 
+### Checkpoint upload limit
+
+Checkpoint uploads, including optimizer state, are limited to **8 GB** by default. Change the limit in **Network → Address & ports → Checkpoint uploads**, or run:
+
+```sh
+tns config set network.checkpoint_upload_limit_bytes 12000000000
+```
+
+The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (64 GB). Changes take effect without a restart. The same limit applies to federated .pt and .safetensors transfers. Other API requests remain limited to 50 MB.
+
 ## Control panel & inference
 
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:

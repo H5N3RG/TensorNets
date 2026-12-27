@@ -248,6 +248,12 @@
       <p class="small muted">Persistent settings only; no public registration or port forwarding. Bind address and port changes take effect after restart.</p>
       <div class="controls"><button class="primary" type="submit">Save address &amp; ports</button><span id="config-status" class="status-text"></span></div>
     </form>
+    <form id="checkpoint-upload-form" style="margin-top:18px">
+      <h3>Checkpoint uploads</h3>
+      <label class="field">Maximum checkpoint upload size (MB)<input id="checkpoint-upload-limit" type="number" min="1" max="64000" step="any" required></label>
+      <p class="small muted">Applies to trunk, expert, and baseline checkpoints, including optimizer state, and to federated checkpoint transfers. Default: 8000 MB (8 GB). Other API requests remain limited to 50 MB. Changes take effect immediately without a restart.</p>
+      <div class="controls"><button class="primary" type="submit">Save upload limit</button><span id="checkpoint-upload-status" class="status-text" role="status"></span></div>
+    </form>
     <h3 style="margin-top:18px">Manual CLI worker command</h3>
     <pre class="join" id="join"></pre>
     <p id="own-address" class="small muted"></p>

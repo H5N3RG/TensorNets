@@ -1,11 +1,15 @@
 """Compute node:  TN_TOKEN=... python node.py http://<server>:8700 --name hal --slot 2"""
 import argparse
+import http.client
 import json
+import math
 import os
 import socket
 import threading
 import time
+import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from pathlib import Path
 import numpy as np
 import config
@@ -113,12 +117,77 @@ def _auth_headers():
     return {"X-Token": os.environ["TN_TOKEN"]}
 
 
+def checkpoint_timeout(size):
+    """Allow more time for larger checkpoint transfers (assumes at least 1 MB/s)."""
+    return 120 + math.ceil(max(0, size) / 1_000_000)
+
+
+def _is_checkpoint_upload(path):
+    p = urlparse(path).path
+    parts = p.split("/")
+    return p == "/api/upload" or (len(parts) == 5 and parts[1:3] == ["api", "runs"] and bool(parts[3]) and parts[4] == "upload")
+
+
+def _is_checkpoint_download(path):
+    p = urlparse(path).path
+    parts = p.split("/")
+    return p == "/api/trunk" or (
+        len(parts) == 5 and parts[1:3] == ["api", "runs"] and bool(parts[3]) and parts[4] in ("trunk", "checkpoint")
+    )
+
+
+def _upload_error(size, detail, hint=True):
+    msg = f"Checkpoint upload of {size:,} bytes ({size / 1_000_000:.1f} MB) failed: {detail}."
+    if hint:
+        msg += (
+            " The checkpoint may exceed the Coordinator's checkpoint upload limit "
+            "(network.checkpoint_upload_limit_bytes); check the Coordinator log or increase the limit "
+            "in Network > Address & ports."
+        )
+    return RuntimeError(msg)
+
+
 def call(path, body=None):
     if isinstance(body, dict):
         body = json.dumps(body).encode()
     r = urllib.request.Request(a.server + path, data=body, headers=_auth_headers())
-    with opener.open(r, timeout=60) as res:
-        return res.read()
+    upload = body is not None and _is_checkpoint_upload(path)
+    if not upload:
+        timeout = 600 if body is None and _is_checkpoint_download(path) else 60
+        with opener.open(r, timeout=timeout) as res:
+            return res.read()
+
+    size = len(body)
+    timeout = checkpoint_timeout(size)
+    try:
+        with opener.open(r, timeout=timeout) as res:
+            return res.read()
+    except urllib.error.HTTPError as ex:
+        try:
+            raw = ex.read(8192)
+        except Exception:
+            raw = b""
+        finally:
+            ex.close()
+        detail = raw.decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                detail = str(parsed["error"])
+        except ValueError:
+            pass
+        detail = " ".join(detail.split())[:1000].rstrip(".")
+        reason = f"HTTP {ex.code} {ex.reason}"
+        if detail:
+            reason += f" - {detail}"
+        raise _upload_error(size, reason, hint=ex.code in (408, 413, 500, 502, 503, 504)) from ex
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as ex:
+        reason = getattr(ex, "reason", None) or ex
+        if isinstance(reason, TimeoutError) or isinstance(ex, TimeoutError):
+            detail = f"timed out after {timeout} seconds"
+        else:
+            detail = f"connection failed or was reset ({reason})"
+        raise _upload_error(size, detail) from ex
 
 
 def run(job):
