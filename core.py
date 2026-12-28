@@ -14,6 +14,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as _ckpt
 import config
+import architecture
 
 # Legacy module-level defaults retained for backward compatibility.
 D, LAYERS, HEADS, CTX = 256, 4, 4, 256
@@ -57,25 +58,23 @@ class RMSNorm(nn.Module):
 
 
 def _swiglu_hidden(d_model, ffn_mult):
-    raw = int(ffn_mult * d_model * 2 / 3)
-    align = 64 if d_model >= 256 else 8
-    return max(align, ((raw + align - 1) // align) * align)
+    return architecture.swiglu_hidden(d_model, ffn_mult)
 
 
 class SwiGLU(nn.Module):
-    def __init__(self, d_model, hidden_dim):
+    def __init__(self, d_model, hidden_dim, bias=False):
         super().__init__()
-        self.w_gate = nn.Linear(d_model, hidden_dim, bias=False)
-        self.w_up = nn.Linear(d_model, hidden_dim, bias=False)
-        self.w_down = nn.Linear(hidden_dim, d_model, bias=False)
+        self.w_gate = nn.Linear(d_model, hidden_dim, bias=bias)
+        self.w_up = nn.Linear(d_model, hidden_dim, bias=bias)
+        self.w_down = nn.Linear(hidden_dim, d_model, bias=bias)
 
     def forward(self, x):
         return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))
 
 
-def _build_rope_cache(ctx_len, head_dim, theta=10000.0):
+def _build_rope_cache(ctx_len, head_dim, theta=10000.0, scale=1.0):
     inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
-    pos = torch.arange(ctx_len, dtype=torch.float32)
+    pos = torch.arange(ctx_len, dtype=torch.float32) / scale
     freqs = torch.outer(pos, inv_freq)
     return freqs.cos(), freqs.sin()
 
@@ -156,6 +155,67 @@ class ModernExpert(nn.Module):
         return self.ff(self.norm(x))
 
 
+def _make_norm(kind, d, eps):
+    return {"layernorm": nn.LayerNorm, "rmsnorm": RMSNorm}[kind](d,eps=eps)
+
+
+def _make_ff(kind, d, hidden, bias):
+    if kind=="swiglu":return SwiGLU(d,hidden,bias=bias)
+    activation={"gelu":nn.GELU,"relu":nn.ReLU,"silu":nn.SiLU}[kind]
+    return nn.Sequential(nn.Linear(d,hidden,bias=bias),activation(),nn.Linear(hidden,d,bias=bias))
+
+
+class ModularBlock(nn.Module):
+    """Native registered components; layout independent of legacy state keys."""
+    def __init__(self, model, component):
+        super().__init__()
+        d=self.d_model=model["d_model"];h=self.n_heads=model["n_heads"]
+        self.head_dim=d//h;self.n_kv_heads=model.get("n_kv_heads") or h
+        self.attention=component["attention"]
+        self.n1=_make_norm(component["normalization"],d,component["norm_eps"])
+        self.n2=_make_norm(component["normalization"],d,component["norm_eps"])
+        bias=component["attention_bias"]
+        if self.attention=="fused_qkv":
+            self.qkv=nn.Linear(d,3*d,bias=bias)
+        else:
+            kv=self.n_kv_heads*self.head_dim
+            self.q_proj=nn.Linear(d,d,bias=bias)
+            self.k_proj=nn.Linear(d,kv,bias=bias)
+            self.v_proj=nn.Linear(d,kv,bias=bias)
+        self.out=nn.Linear(d,d,bias=bias)
+        self.ff=_make_ff(component["activation"],d,component["ffn_hidden"],component["ffn_bias"])
+
+    def forward(self,x,cos=None,sin=None):
+        b,t,_=x.shape;h=self.n1(x)
+        if self.attention=="fused_qkv":
+            q,k,v=[p.view(b,t,self.n_heads,self.head_dim).transpose(1,2) for p in self.qkv(h).chunk(3,-1)]
+        else:
+            q=self.q_proj(h).view(b,t,self.n_heads,self.head_dim).transpose(1,2)
+            k=self.k_proj(h).view(b,t,self.n_kv_heads,self.head_dim).transpose(1,2)
+            v=self.v_proj(h).view(b,t,self.n_kv_heads,self.head_dim).transpose(1,2)
+        if cos is not None:
+            q=_apply_rope(q,cos,sin);k=_apply_rope(k,cos,sin)
+        if self.attention=="gqa" and self.n_kv_heads!=self.n_heads:
+            n=self.n_heads//self.n_kv_heads
+            k=k.repeat_interleave(n,dim=1);v=v.repeat_interleave(n,dim=1)
+        a=F.scaled_dot_product_attention(q,k,v,is_causal=True)
+        x=x+self.out(a.transpose(1,2).reshape(b,t,self.d_model))
+        return x+self.ff(self.n2(x))
+
+
+class ModularExpert(nn.Module):
+    def __init__(self,d,width,c):
+        super().__init__()
+        self.norm=_make_norm(c["expert_normalization"],d,c["norm_eps"])
+        self.ff=_make_ff(c["expert_activation"],d,width,c["expert_bias"])
+        if c["expert_zero_init"]:
+            out=self.ff.w_down if isinstance(self.ff,SwiGLU) else self.ff[-1]
+            nn.init.zeros_(out.weight)
+            if out.bias is not None:nn.init.zeros_(out.bias)
+
+    def forward(self,x):return self.ff(self.norm(x))
+
+
 class Trunk(nn.Module):
     def __init__(self, cfg=None):
         super().__init__()
@@ -171,6 +231,19 @@ class Trunk(nn.Module):
         self.grad_checkpointing = bool(m.get("grad_checkpointing", False))
 
         self.tok = nn.Embedding(self.vocab_size, self.d_model)
+        if self.arch_type=="custom":
+            c=architecture.resolve_components(m,m.get("components"))
+            self.position_encoding=c["position_encoding"]
+            nn.init.normal_(self.tok.weight,std=c["embedding_std"])
+            if self.position_encoding=="learned":
+                self.pos=nn.Embedding(self.ctx_len,self.d_model)
+                nn.init.normal_(self.pos.weight,std=c["embedding_std"])
+            elif self.position_encoding=="rope":
+                cos,sin=_build_rope_cache(self.ctx_len,self.d_model//self.n_heads,c["rope_theta"],c["rope_scale"])
+                self.register_buffer("rope_cos",cos,persistent=False);self.register_buffer("rope_sin",sin,persistent=False)
+            self.blocks=nn.ModuleList(ModularBlock(m,architecture.layer_components(c,i)) for i in range(self.n_layers))
+            self.norm=_make_norm(c["normalization"],self.d_model,c["norm_eps"])
+            return
         nn.init.normal_(self.tok.weight, std=0.02)
 
         if self.arch_type == "modern":
@@ -190,6 +263,13 @@ class Trunk(nn.Module):
             self.norm = nn.LayerNorm(self.d_model)
 
     def forward(self, x):
+        if self.arch_type=="custom":
+            h=self.tok(x)
+            if self.position_encoding=="learned":h=h+self.pos.weight[:x.shape[1]]
+            cos=getattr(self,"rope_cos",None);sin=getattr(self,"rope_sin",None)
+            for block in self.blocks:
+                h=_ckpt.checkpoint(block,h,cos,sin,use_reentrant=False) if self.grad_checkpointing and self.training and h.requires_grad else block(h,cos,sin)
+            return self.norm(h)
         if self.arch_type == "modern":
             h = self.tok(x)
             for b in self.blocks:
@@ -216,6 +296,8 @@ def expert(slot, cfg=None, *, width=None, d_model=None):
         if not 0 <= slot < len(widths):
             raise ValueError(f"Expert slot {slot} out of range (0..{len(widths) - 1}).")
         width = widths[slot]
+    if arch_type=="custom":
+        return ModularExpert(d,width,architecture.resolve_components(m,m.get("components")))
     if arch_type == "modern":
         return ModernExpert(d, width)
     mod = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, width), nn.GELU(), nn.Linear(width, d))
@@ -225,74 +307,49 @@ def expert(slot, cfg=None, *, width=None, d_model=None):
 
 
 def count_parameters(training_cfg):
-    """Exact analytical parameter count without instantiating tensors or needing a GPU."""
-    t = config.validate_training(training_cfg)
-    m = t["model"]
-    d = m["d_model"]
-    L = m["n_layers"]
-    H = m["n_heads"]
-    H_kv = m.get("n_kv_heads") or H
-    head_dim = d // H
-    V = m["vocab_size"]
-    C = m["ctx_len"]
-    ffn_mult = m["ffn_mult"]
-    arch_type = m.get("arch_type", "classic")
+    """Authoritative analytic Architecture Validator; no tensor allocation."""
+    return architecture.estimate(architecture.from_training(training_cfg))
 
-    if arch_type == "modern":
-        ff_hidden = _swiglu_hidden(d, ffn_mult)
-        per_block = (
-            d  # n1 RMSNorm
-            + d * (H * head_dim)  # q_proj
-            + d * (H_kv * head_dim)  # k_proj
-            + d * (H_kv * head_dim)  # v_proj
-            + (H * head_dim) * d  # o_proj
-            + d  # n2 RMSNorm
-            + 3 * d * ff_hidden  # SwiGLU w_gate, w_up, w_down
-        )
-        trunk_params = V * d + L * per_block + d
-        expert_params = [d + 3 * d * e["width"] for e in t["experts"]]
-    else:
-        ff_dim = ffn_mult * d
-        per_block = (
-            2 * d + 2 * d  # n1, n2 LayerNorm (weight + bias)
-            + (3 * d * d + 3 * d)  # qkv Linear
-            + (d * d + d)  # out Linear
-            + (ff_dim * d + ff_dim) + (d * ff_dim + d)  # ff MLP
-        )
-        trunk_params = V * d + C * d + L * per_block + 2 * d
-        expert_params = [
-            2 * d + (e["width"] * d + e["width"]) + (d * e["width"] + d)
-            for e in t["experts"]
-        ]
 
-    n_exp = len(expert_params)
-    router_params = (d * n_exp + n_exp) if n_exp > 1 else 0
-    total = trunk_params + sum(expert_params) + router_params
-    active = total
-    # Rough VRAM estimates in GB (AdamW fp32 master weights+grads+moments = 16 B/param + activation headroom)
-    gb = 1024 ** 3
-    return {
-        "trunk": trunk_params,
-        "experts": expert_params,
-        "router": router_params,
-        "total": total,
-        "active_per_token": active,
-        "vram_estimate_gb": {
-            "trunk_fp16_train": round((trunk_params * 16) / gb + 0.8, 2),
-            "trunk_fp32_train": round((trunk_params * 16) / gb + 1.4, 2),
-            "total_fp16_train": round((total * 16) / gb + 1.0, 2),
-            "total_fp16_infer": round((total * 2) / gb + 0.25, 2),
-        },
-    }
+class ModelFactory:
+    """Registered executable native strategy. All runtime consumers use roles.
+
+    Legacy classes are retained as checkpoint-compatible implementations;
+    preview-only architectures cannot reach this factory.
+    """
+    def __init__(self,training,manifest=None):
+        self.training=config.validate_training(training)
+        self.manifest=architecture.verify_manifest(self.training,manifest) if manifest is not None else architecture.manifest_for_training(self.training)
+        self.plan=self.manifest["plan"]
+        self.components=self.manifest["resolved_components"]
+
+    def create(self,role,slot=None,accepted=None):
+        t=self.training
+        if role=="trunk":return Trunk(t)
+        if role=="expert":
+            if type(slot) is not int or not 0<=slot<len(t["experts"]):raise ValueError("Invalid expert slot")
+            return expert(slot,t)
+        if role=="router":
+            n=len(t["experts"]) if accepted is None else accepted
+            if type(n) is not int or not 2<=n<=len(t["experts"]):raise ValueError("Router needs at least two accepted experts")
+            return nn.Linear(t["model"]["d_model"],n,bias=self.components["router_bias"])
+        if role=="baseline":
+            parts=[self.create("trunk"),*[self.create("expert",i) for i in range(len(t["experts"]))]]
+            if len(t["experts"])>1:parts.append(self.create("router"))
+            return nn.ModuleList(parts)
+        raise ValueError(f"Unknown model module role: {role}")
+
+    def parts(self,module):return baseline_parts(module,len(self.training["experts"]))
+
+    def forward(self,trunk,x,experts=(),router=None):return logits(trunk,x,experts,router)
 
 
 def baseline_model(cfg=None):
-    m = _model_cfg(cfg)
-    widths = _expert_widths(cfg)
-    n = len(widths)
-    parts = [Trunk(cfg), *(expert(i, cfg) for i in range(n))]
-    if n > 1:
-        parts.append(nn.Linear(m["d_model"], n))
+    if cfg is None or "model" in cfg:return ModelFactory(cfg or config.default_training()).create("baseline")
+    # Compatibility for callers supplying a model-only legacy dict.
+    m=_model_cfg(cfg);widths=_expert_widths(cfg)
+    parts=[Trunk(cfg),*(expert(i,cfg) for i in range(len(widths)))]
+    if len(widths)>1:parts.append(nn.Linear(m["d_model"],len(widths)))
     return nn.ModuleList(parts)
 
 
@@ -506,6 +563,7 @@ def pack(m, *, kind=None, slot=None, run_id=None, training=None,
             "slot": slot,
             "run_id": run_id,
             "arch_hash": config.arch_hash(training),
+            "architecture_manifest_sha256":architecture.manifest_for_training(training)["manifest_sha256"],
             "training": config.arch_spec(training),
             "state_dict": state,
         }
@@ -557,12 +615,18 @@ def verify_checkpoint_arch(meta, expected_training, label="checkpoint"):
         return
     actual_hash = meta.get("arch_hash", "")
     actual_training = meta.get("training")
+    manifest_hash=meta.get("architecture_manifest_sha256")
     if actual_hash != expected_hash:
         actual_desc = config.arch_summary(actual_training) if isinstance(actual_training, dict) and "model" in actual_training and "experts" in actual_training else "unknown architecture"
         raise ValueError(
             f"{label} was trained with {actual_desc} (arch_hash {actual_hash[:12]}); "
             f"active run uses {config.arch_summary(expected_training)} (arch_hash {expected_hash[:12]})."
         )
+
+    if manifest_hash is not None and manifest_hash!=architecture.manifest_for_training(expected_training)["manifest_sha256"]:
+        raise ValueError(f"{label} architecture manifest mismatch")
+    if expected_training.get("model",{}).get("arch_type")=="custom" and not manifest_hash:
+        raise ValueError(f"{label} custom checkpoint requires an architecture manifest")
 
 
 def unpack(m, raw, *, expected_training=None, label="checkpoint"):

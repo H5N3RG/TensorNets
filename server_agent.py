@@ -1435,6 +1435,15 @@ def _tns_corpus_status(args):
     return _internal_api("GET","/api/data/builder"+("?id="+quote(job,safe="") if job else ""))
 
 
+def _tns_arch(args):
+    # The parsed payload is already JSON-only. This is the exact same API
+    # used by the normal CLI and Studio; no duplicated architecture rules.
+    try:
+        return _internal_api("POST", "/api/arch", args)
+    except RuntimeError as ex:
+        raise RuntimeError(agent_tns.sanitize_output(str(ex), extra_secrets=_runtime_secrets())) from None
+
+
 _TNS_HANDLERS = {
     "status": _agent_tool_get_status,
     "preflight": _agent_tool_training_preflight,
@@ -1477,6 +1486,7 @@ _TNS_HANDLERS = {
     "corpus resume": lambda a:_internal_api("POST","/api/data/builder",{"action":"resume","id":a["id"]}),
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
+    **{c["id"]: _tns_arch for c in agent_tns.list_commands() if c["id"].startswith("arch ")},
 }
 
 

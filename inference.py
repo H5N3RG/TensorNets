@@ -11,6 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 import config
 import core
+import architecture
 import tokenizer
 
 ARCH = {"d": core.D, "layers": core.LAYERS, "heads": core.HEADS, "context": core.CTX, "expert_widths": core.WIDTHS, "vocab": 256}
@@ -19,14 +20,24 @@ FORMAT = "tensornets-v2"
 
 
 def _run_training(run, training=None):
-    if training is not None:
-        return config.validate_training(training)
+    explicit=config.validate_training(training) if training is not None else None
     run_json = Path(run) / "run.json"
     if run_json.is_file():
         data = json.loads(run_json.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("training"), dict):
-            return config.validate_training(data["training"])
-    return config.default_training()
+            t=config.validate_training(data["training"])
+            manifest_path=Path(run)/"architecture-manifest.json"
+            if manifest_path.is_file():
+                pinned=architecture.verify_manifest(t,json.loads(manifest_path.read_text(encoding="utf-8")))
+                if data.get("architecture_manifest_sha256") and data["architecture_manifest_sha256"]!=pinned["manifest_sha256"]:
+                    raise ValueError("Run architecture manifest hash mismatch")
+            elif data.get("architecture_manifest_sha256"):raise ValueError("Pinned architecture manifest missing")
+            if explicit is not None:
+                if architecture.manifest_for_training(explicit)!=architecture.manifest_for_training(t):
+                    raise ValueError("Requested training architecture differs from pinned run")
+                return explicit
+            return t
+    return explicit if explicit is not None else config.default_training()
 
 
 def _check_expected_arch(actual_training, actual_hash, expected_training, label="merged.safetensors"):
@@ -57,6 +68,7 @@ def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=
         "run_id": run_id or "",
         "arch_hash": ah,
         "training": json.dumps(config.arch_spec(t), sort_keys=True),
+        "architecture_manifest":json.dumps(architecture.manifest_for_training(t),sort_keys=True),
         "corpus_sha256": corpus_sha256 or "",
         "tokenizer": json.dumps(t["tokenizer"], sort_keys=True),
         "tokenizer_sha256": tokenizer_sha256 or "",
@@ -126,10 +138,11 @@ def load_merged_with_meta(path, expected_training=None):
             module.load_state_dict(state, strict=True)
             return module.eval().requires_grad_(False)
 
-        d_model = snap_training["model"]["d_model"]
-        trunk = restore("trunk", core.Trunk(snap_training))
-        experts = [restore(f"experts.{s}", core.expert(s, snap_training)) for s in slots]
-        router = restore("router", nn.Linear(d_model, len(slots))) if has_router else None
+        pinned=json.loads(meta["architecture_manifest"]) if "architecture_manifest" in meta else None
+        factory=core.ModelFactory(snap_training,pinned)
+        trunk=restore("trunk",factory.create("trunk"))
+        experts=[restore(f"experts.{s}",factory.create("expert",s)) for s in slots]
+        router=restore("router",factory.create("router",accepted=len(slots))) if has_router else None
         if set(f.keys()) != expected:
             raise ValueError("Snapshot contains unexpected weights")
     return trunk, experts, router, slots, snap_training, meta
@@ -163,22 +176,23 @@ def load_variant(run, model, training=None):
     run = Path(run)
     t = _run_training(run, training)
     n_experts = len(t["experts"])
+    factory=core.ModelFactory(t)
     if model == "merged":
         # If run.json exists or explicit training was passed, enforce arch match; otherwise load self-describing snapshot.
         enforce = t if (training is not None or (run / "run.json").is_file()) else None
         return load_merged(run / "merged.safetensors", expected_training=enforce)
     if model == "baseline":
         m = core.unpack(
-            core.baseline_model(t),
+            factory.create("baseline"),
             (run / "baseline.pt").read_bytes(),
             expected_training=t,
             label="baseline.pt",
         ).eval().requires_grad_(False)
-        tr_m, exps, rtr = core.baseline_parts(m, n_experts)
+        tr_m, exps, rtr = factory.parts(m)
         return tr_m, exps, rtr, list(range(n_experts))
     if model == "trunk":
         trunk = core.unpack(
-            core.Trunk(t),
+            factory.create("trunk"),
             (run / "trunk.pt").read_bytes(),
             expected_training=t,
             label="trunk.pt",
@@ -189,13 +203,13 @@ def load_variant(run, model, training=None):
         if not 0 <= slot < n_experts:
             raise ValueError("Unknown model variant")
         trunk = core.unpack(
-            core.Trunk(t),
+            factory.create("trunk"),
             (run / "trunk.pt").read_bytes(),
             expected_training=t,
             label="trunk.pt",
         ).eval().requires_grad_(False)
         exp = core.unpack(
-            core.expert(slot, t),
+            factory.create("expert",slot),
             (run / f"expert{slot}.pt").read_bytes(),
             expected_training=t,
             label=f"expert{slot}.pt",

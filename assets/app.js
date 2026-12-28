@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={instance:'Instance roles',overview:'Overview',training:'Training',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
+const titles={instance:'Instance roles',overview:'Overview',training:'Training',architecture:'Architecture Studio',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
@@ -332,6 +332,7 @@ function page(p) {
     loadBrokerIndex().catch(()=>{});
   }
 if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
+if(p==='architecture')loadArchitectureStudio().catch(e=>{$('arch-status').textContent=e.message});
 if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});loadCorpusBuilds().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
@@ -3875,3 +3876,352 @@ function initWorkspaceDrawers(){
   sync();
 }
 initWorkspaceDrawers();
+
+// ---- Architecture Studio: server-owned resolver, local draft editor ----
+// Editing fields does not validate or estimate a model locally. Every analysis,
+// registry operation, and application goes through the same /api/arch contract.
+const archStudio={draft:null,selected:null,revision:null,registry:null,analysis:null,analyzed:null,busy:false,dirty:false};
+const archComponents=[
+  ['normalization','Normalization',['layernorm','rmsnorm']],
+  ['activation','FFN activation',['gelu','swiglu','relu','silu']],
+  ['position_encoding','Position encoding',['learned','rope','none']],
+  ['attention','Attention projections',['fused_qkv','gqa']],
+  ['norm_eps','Normalization epsilon','number'],
+  ['ffn_hidden','FFN hidden dimension','number'],
+  ['attention_bias','Attention projection bias',['true','false']],
+  ['ffn_bias','FFN projection bias',['true','false']],
+  ['rope_theta','RoPE theta','number'],
+  ['rope_scale','RoPE scale','number'],
+  ['embedding_std','Embedding init std','number'],
+  ['expert_normalization','Expert normalization',['layernorm','rmsnorm']],
+  ['expert_activation','Expert activation',['gelu','swiglu','relu','silu']],
+  ['expert_bias','Expert projection bias',['true','false']],
+  ['expert_zero_init','Zero initialize expert output',['true','false']],
+  ['router_bias','Router bias',['true','false']],
+];
+function archNode(tag,text,cls){
+  const n=document.createElement(tag);if(text!==undefined&&text!==null)n.textContent=String(text);if(cls)n.className=cls;return n;
+}
+function archGet(obj,path){return path.split('.').reduce((value,k)=>value&&typeof value==='object'?value[k]:undefined,obj)}
+function archSet(obj,path,value){
+  const parts=path.split('.');let cur=obj;
+  for(const key of parts.slice(0,-1)){if(!cur[key]||typeof cur[key]!=='object'||Array.isArray(cur[key]))cur[key]={};cur=cur[key]}
+  const key=parts[parts.length-1];
+  if(value===undefined)delete cur[key];else cur[key]=value;
+}
+function archStatus(text,error=false){
+  const p=$('arch-status');p.textContent=text;p.classList.toggle('error',error);
+}
+function archReadDraft(){
+  let value;
+  try{value=JSON.parse($('arch-json').value)}catch(e){throw Error('Invalid JSON: '+e.message)}
+  if(!value||Array.isArray(value)||typeof value!=='object')throw Error('Specification must be a JSON object.');
+  return value;
+}
+function archWriteDraft(value){archStudio.draft=structuredClone(value);$('arch-json').value=JSON.stringify(value,null,2);archRenderFields()}
+function archDraftFingerprint(value){return JSON.stringify(value)}
+function archSetDraftDirty(){
+  archStudio.dirty=true;archStudio.analysis=null;archStudio.analyzed=null;archRenderAnalysis();
+}
+function archCurrentSaved(){
+  const target=$('arch-save-id').value.trim();
+  return (archStudio.registry?.saved||[]).find(x=>x.id===target);
+}
+function archRenderButtons(){
+  const draft=Boolean(archStudio.draft),saving=Boolean($('arch-save-id').value.trim()),saved=Boolean(archCurrentSaved());
+  const current=archStudio.analysis&&archStudio.analyzed===archDraftFingerprint(archStudio.draft);
+  for(const id of ['arch-load-active','arch-refresh-registry'])$(id).disabled=archStudio.busy;
+  for(const id of ['arch-analyze','arch-resolve','arch-export','arch-read-json','arch-import-file'])$(id).disabled=archStudio.busy||!draft;
+  for(const id of ['arch-create','arch-import'])$(id).disabled=archStudio.busy||!draft||!saving||saved;
+  $('arch-edit').disabled=archStudio.busy||!draft||!saving||!saved;
+  $('arch-use').disabled=archStudio.busy||!current||archStudio.analysis?.valid!==true||archStudio.analysis?.plan?.trainable!==true;
+  $('arch-add-expert').disabled=archStudio.busy||!draft||archStudio.draft?.backend!=='tns-native';
+  $('arch-save-info').textContent=saved?'Saved profile '+saved.id+(saved.revision!=null?' · revision '+saved.revision:'')+'. Save new revision to preserve past versions.':'Choose an unused registry ID to create or import a saved architecture. This does not start training.';
+  $('arch-registry').querySelectorAll('button').forEach(b=>b.disabled=archStudio.busy);
+  $('arch-load-revision').disabled=archStudio.busy;
+  $('page-architecture').querySelectorAll('[data-arch-path]').forEach(el=>{
+    const native=archStudio.draft?.backend==='tns-native';
+    const custom=archStudio.draft?.model?.arch_type==='custom';
+    const component=el.dataset.archPath.startsWith('model.components.');
+    el.disabled=archStudio.busy||!draft||(el.dataset.archPath.startsWith('model.')&&!native)||(component&&!custom);
+  });
+  $('arch-json').disabled=archStudio.busy;
+  $('arch-save-id').disabled=archStudio.busy;
+  $('arch-studio-experts').querySelectorAll('input,button').forEach(el=>el.disabled=archStudio.busy||archStudio.draft?.backend!=='tns-native');
+}
+function archRenderCatalog(){
+  const container=$('arch-catalog-body');container.replaceChildren();
+  const catalog=archStudio.registry?.components||{};
+  for(const [name,value] of Object.entries(catalog)){
+    const row=archNode('div',null,'arch-catalog-row');
+    row.append(archNode('strong',name.replaceAll('_',' ')),archNode('div',Array.isArray(value)?value.map(x=>typeof x==='object'?JSON.stringify(x):String(x)).join(' · '):typeof value==='object'?JSON.stringify(value):String(value)));
+    container.append(row)
+  }
+  if(!container.children.length)container.append(archNode('p','No component catalog returned.'))
+}
+function archRenderRegistry(){
+  const container=$('arch-registry');container.replaceChildren();
+  let total=0;
+  for(const [group,entries] of [['Built-in profiles',archStudio.registry?.profiles||[]],['Saved architectures',archStudio.registry?.saved||[]]]){
+    container.append(archNode('div',group,'arch-registry-heading'));
+    if(!entries.length)container.append(archNode('span','None yet','small muted'));
+    for(const entry of entries){
+      if(!entry||!entry.id)continue;
+      total++;
+      const b=archNode('button');b.type='button';b.dataset.archProfile=entry.id;
+      b.setAttribute('aria-pressed',String(archStudio.selected===entry.id));
+      b.append(archNode('span',entry.label||entry.id),archNode('span',[entry.backend,entry.topology,entry.revision!=null?'rev '+entry.revision:null,entry.trainable===true?'Trainable':entry.trainable===false?'Preview only':null].filter(Boolean).join(' · ')));
+      b.onclick=()=>archLoadProfile(entry.id);
+      container.append(b)
+    }
+  }
+  $('arch-registry-empty').hidden=total>0;
+  if(!total)$('arch-registry-empty').textContent='No registry profiles available.';
+  archRenderCatalog();
+  const selected=(archStudio.registry?.saved||[]).find(e=>e.id===archStudio.selected);
+  $('arch-revision-panel').hidden=!selected||!selected.revision;
+  if(selected?.revision){$('arch-revision').max=selected.revision;$('arch-revision').value=archStudio.revision??selected.revision;}
+  archRenderButtons()
+}
+function archRenderFields(){
+  if(!archStudio.draft)return;
+  for(const el of $('page-architecture').querySelectorAll('[data-arch-path]')){
+    const value=archGet(archStudio.draft,el.dataset.archPath);
+    if(el.type==='checkbox')el.checked=value===true;
+    else if(el.tagName==='SELECT'){
+      if(value!=null)ensureOption(el,String(value));el.value=value==null?'':String(value)
+    }else el.value=value==null?'':String(value);
+  }
+  $('arch-component-hint').textContent=archStudio.draft.model?.arch_type==='custom'?'Component values are independent. Empty values use the server resolver defaults. Set per-layer layer_overrides in Source JSON.':'Select Custom components to edit the component choices independently.';
+  $('arch-backend-hint').textContent=archStudio.draft.backend==='tns-native'?'Execution is enabled only when the server confirms strategy compatibility.':'External-backend specifications can be inspected and saved. They will be rejected for training until a compatible backend/strategy is registered.';
+  archRenderExperts();
+  archRenderButtons()
+}
+function archRenderExperts(){
+  const container=$('arch-studio-experts');container.replaceChildren();
+  const experts=Array.isArray(archStudio.draft?.experts)?archStudio.draft.experts:[];
+  if(!experts.length)container.append(archNode('p','No expert modules defined.','small muted'));
+  experts.forEach((entry,index)=>{
+    const row=archNode('div',null,'arch-expert-row');
+    for(const [key,type,label] of [['name','text','Name'],['width','number','Hidden width']]){
+      const lab=archNode('label',label),input=archNode('input');
+      input.type=type;if(type==='number')input.step='1';
+      input.value=entry?.[key]??'';
+      input.setAttribute('aria-label','Expert '+(index+1)+' '+label);
+      input.onchange=()=>{
+        try{
+          const draft=archReadDraft();
+          if(!Array.isArray(draft.experts)||!draft.experts[index])throw Error('Read JSON into fields before editing expert rows.');
+          const value=type==='number'?(input.value===''?undefined:Number(input.value)):input.value;
+          if(value===undefined)delete draft.experts[index][key];else draft.experts[index][key]=value;
+          archWriteDraft(draft);archSetDraftDirty();archStatus('Expert draft changed. Analyze to validate.')
+        }catch(e){archStatus(e.message,true)}
+      };
+      lab.append(input);row.append(lab)
+    }
+    const remove=archNode('button','Remove');remove.type='button';remove.setAttribute('aria-label','Remove expert '+(index+1));
+    remove.onclick=()=>{
+      try{const draft=archReadDraft();draft.experts.splice(index,1);archWriteDraft(draft);archSetDraftDirty();archStatus('Expert removed from the draft.')}catch(e){archStatus(e.message,true)}
+    };
+    row.append(remove);container.append(row)
+  })
+}
+function archCount(value){return typeof value==='number'&&Number.isFinite(value)?value.toLocaleString(undefined,{maximumFractionDigits:0}):'Not estimated'}
+function archBytes(value){
+  if(typeof value!=='number'||!Number.isFinite(value))return 'Not estimated';
+  const unit=['B','KiB','MiB','GiB','TiB'];let n=value,i=0;while(n>=1024&&i<unit.length-1){n/=1024;i++}
+  return n.toLocaleString(undefined,{maximumFractionDigits:i===0?0:2})+' '+unit[i]
+}
+function archRenderTopology(plan){
+  const graph=$('arch-topology-graph');graph.replaceChildren();
+  const stages=Array.isArray(plan?.stages)?plan.stages:[];
+  if(!stages.length){graph.append(archNode('p','No executable stages resolved.','small muted'));return}
+  // The graph is drawn only from the actual plan, including explicit dependencies.
+  const remaining=stages.slice(),shown=new Set();
+  while(remaining.length){
+    let layer=remaining.filter(stage=>(stage.depends_on||[]).every(parent=>shown.has(parent)));
+    if(!layer.length)layer=remaining.slice(); // defensive view of an unresolved/cyclic plan
+    for(const stage of layer){
+      const deps=(stage.depends_on||[]).map(String);
+      if(deps.length)graph.append(archNode('div','↓ '+deps.join(' + '),'arch-dep'));
+      const tile=archNode('div',null,'arch-stage');
+      tile.append(archNode('strong',stage.id||stage.type||'Stage'));
+      tile.append(archNode('small',[stage.type,stage.artifact||stage.output,stage.placement||stage.worker||stage.assignment,stage.optional?'optional':null].filter(x=>typeof x==='string').join(' · ')||'Training stage'));
+      if(typeof stage.parameters==='number')tile.append(archNode('div',archCount(stage.parameters)+' parameters','small'));
+      if(Array.isArray(stage.trainable_modules)&&stage.trainable_modules.length)tile.append(archNode('div','Train: '+stage.trainable_modules.join(', '),'small muted'));
+      if(Array.isArray(stage.frozen_modules)&&stage.frozen_modules.length)tile.append(archNode('div','Frozen: '+stage.frozen_modules.join(', '),'small muted'));
+      graph.append(tile);shown.add(stage.id);remaining.splice(remaining.indexOf(stage),1)
+    }
+  }
+}
+function archRenderAnalysis(){
+  const result=archStudio.analysis,estimate=result?.estimate||{},plan=result?.plan||{},manifest=result?.manifest||{};
+  const pill=$('arch-draft-pill'),compatible=$('arch-compatible');
+  pill.textContent=result?(archStudio.dirty?'Analyzed draft':'Resolved specification'):(archStudio.dirty?'Unsaved · not analyzed':'Not analyzed');
+  pill.className='pill '+(result?'good':'warn');
+  compatible.textContent=result?(plan.trainable===true?'Trainable':plan.trainable===false?'Preview only':'Not evaluated'):'Not analyzed';
+  compatible.className='pill '+(result&&plan.trainable===true?'good':'warn');
+  $('arch-plan-reason').textContent=result?(plan.reason||result.reason||(plan.trainable?'Validated against the registered strategy.':'No compatible training strategy registered.')):'Analyze a specification to see compatibility and parameter estimates.';
+  $('arch-estimates').replaceChildren();
+  $('arch-resource-note').textContent=estimate.resource_note||'Memory figures are parameter/optimizer estimates, not measured peak usage; activation memory and buffers may add substantially.';
+  if(result){
+    const cards=[['Total',archCount(estimate.total)],['Trunk',archCount(estimate.trunk)],['Router',archCount(estimate.router)],['FP32 weights',archBytes(estimate.fp32_bytes)],['AdamW FP32 estimate',archBytes(estimate.adamw_fp32_bytes)]];
+    if(Array.isArray(estimate.experts))estimate.experts.forEach((n,i)=>cards.push([archStudio.draft?.experts?.[i]?.name||('Expert '+(i+1)),archCount(n)]));
+    for(const [key,value] of Object.entries(estimate.vram_estimate_gb||{})){cards.push([key.replaceAll('_',' ')+' (VRAM est.)',typeof value==='number'&&Number.isFinite(value)?value.toLocaleString(undefined,{maximumFractionDigits:2})+' GiB':'Not estimated']);}
+    for(const [name,value] of cards){const dl=archNode('dl',null,'arch-estimate');dl.append(archNode('dt',name),archNode('dd',value));$('arch-estimates').append(dl)}
+  }
+  $('arch-hashes').replaceChildren();
+  for(const [label,value] of [['Architecture hash',manifest.architecture_hash||result?.architecture_hash],['Manifest SHA-256',manifest.manifest_sha256||result?.manifest_sha256]]){
+    if(value){$('arch-hashes').append(archNode('dt',label),archNode('dd',value))}
+  }
+  $('arch-strategy').textContent=result?(plan.strategy||'No compatible strategy'):'A validated plan will appear here.';
+  archRenderTopology(plan);
+  $('arch-plan-json').textContent=result?JSON.stringify({manifest,plan},null,2):'No resolved plan';
+  archRenderButtons()
+}
+function archAcceptAnalysis(result,{apply=false,dirty=archStudio.dirty}={}){
+  if(apply&&result?.spec)archWriteDraft(result.spec);
+  archStudio.analysis=result;archStudio.analyzed=archDraftFingerprint(archStudio.draft);archStudio.dirty=dirty;archRenderAnalysis();
+}
+async function archRequest(action,payload={}){
+  return api('/api/arch',{action,...payload});
+}
+async function archRun(task){
+  if(archStudio.busy)return;
+  archStudio.busy=true;archRenderButtons();archStatus('Working…');
+  try{await task()}catch(e){archStatus(e.message||String(e),true)}
+  finally{archStudio.busy=false;archRenderButtons()}
+}
+async function archRefreshList(){
+  archStudio.registry=await archRequest('list');
+  if(!archStudio.draft&&archStudio.registry.active){
+    archWriteDraft(archStudio.registry.active);archStudio.dirty=false;archStudio.analysis=null;archRenderAnalysis();
+  }
+  archRenderComponentControls();archRenderFields();archRenderRegistry()
+}
+async function loadArchitectureStudio(){
+  if(archStudio.registry)return;
+  await archRun(async()=>{
+    await archRefreshList();
+    const detail=await archRequest('inspect');archAcceptAnalysis(detail,{apply:true,dirty:false});
+    archStatus('Architecture registry loaded.')
+  })
+}
+async function archLoadProfile(id){
+  if(archStudio.dirty&&!confirm('Discard the current unsaved specification?'))return;
+  await archRun(async()=>{
+    const detail=await archRequest('inspect',id?{id}:{});
+    const profile=id?.split('@')[0]||null;archStudio.selected=profile;archStudio.revision=detail.revision??null;
+    archAcceptAnalysis(detail,{apply:true,dirty:false});
+    $('arch-save-id').value=(archStudio.registry?.saved||[]).some(e=>e.id===profile)?profile:'';
+    archRenderRegistry();archStatus(id?'Loaded '+id+'.':'Loaded active training architecture.')
+  })
+}
+function archRenderComponentControls(){
+  const fields=$('arch-component-fields');fields.replaceChildren();
+  // Prefer registry metadata to maintain a single catalog. The initial local
+  // fallback is only for rendering before the registry response arrives.
+  const defaults=Object.fromEntries(archComponents.map(([key,label,options])=>[key,{label,options}]));
+  const catalog=archStudio.registry?.components||{};
+  const keys=Object.keys(catalog).length?Object.keys(catalog):Object.keys(defaults);
+  for(const key of keys){
+    const definition=catalog[key],fallback=defaults[key];
+    let options;
+    if(Array.isArray(definition)&&definition.every(x=>typeof x==='string'||typeof x==='boolean'))options=definition.map(String);
+    else if(definition&&typeof definition==='object'&&'min' in definition&&'max' in definition)options='number';
+    else if(!Object.keys(catalog).length)options=fallback?.options;
+    else if(fallback)options=fallback.options;
+    if(!options)continue;
+    const lab=archNode('label',fallback?.label||key.replaceAll('_',' '));let input;
+    if(Array.isArray(options)){
+      input=archNode('select');input.append(new Option('Resolver default',''));
+      for(const v of options)input.append(new Option(v,v))
+    }else{
+      input=archNode('input');input.type='number';input.step='any';input.placeholder='Resolver default';
+      if(definition&&typeof definition==='object')input.title='Resolver range: '+definition.min+' … '+definition.max;
+    }
+    input.dataset.archPath='model.components.'+key;lab.append(input);fields.append(lab)
+  }
+}
+archRenderComponentControls();
+$('page-architecture').addEventListener('change',e=>{
+  const el=e.target.closest('[data-arch-path]');if(!el)return;
+  try{
+    const draft=archReadDraft(),path=el.dataset.archPath,old=archGet(draft,path);
+    let value=el.type==='checkbox'?el.checked:el.value;
+    if(el.type==='number')value=el.value===''?undefined:Number(el.value);
+    else if(path.startsWith('model.components.')&&value==='')value=undefined;
+    else if(path.startsWith('model.components.')&&['true','false'].includes(value))value=value==='true';
+    if(path==='model.arch_type'){
+      if(value==='custom'&&old!=='custom'){
+        // Ask the resolver for effective legacy defaults before switching. Doing
+        // this against the current draft preserves dimension-dependent FFN sizes.
+        archRun(async()=>{
+          const detail=await archRequest('resolve',{spec:draft});
+          const m=detail?.manifest||{};
+          const components=m.resolved_components||m.components||m.model?.components;
+          if(!components||typeof components!=='object')throw Error('Resolver did not return effective components for the profile. Edit custom components in Source JSON.');
+          archSet(draft,'model.components',structuredClone(components));archSet(draft,path,value);
+          archWriteDraft(draft);archSetDraftDirty();archStatus('Switched to custom; existing profile components preserved.')
+        }).finally(()=>archRenderFields());
+        return;
+      }else if(value!=='custom')archSet(draft,'model.components',undefined);
+    }
+    archSet(draft,path,value);
+    archWriteDraft(draft);archSetDraftDirty();archStatus('Specification changed. Analyze to validate.')
+  }catch(err){archStatus(err.message,true)}
+});
+$('arch-json').addEventListener('input',()=>{
+  try{archStudio.draft=archReadDraft()}catch{/* keep last valid form, never treat it as analyzed */}
+  archSetDraftDirty();archStatus('JSON draft changed. Read into fields or analyze.')
+});
+$('arch-read-json').onclick=()=>{
+  try{archWriteDraft(archReadDraft());archSetDraftDirty();archStatus('JSON draft loaded into fields. Analyze to validate.')}catch(e){archStatus(e.message,true)}
+};
+$('arch-import-file').onchange=async e=>{
+  const file=e.target.files?.[0];e.target.value='';if(!file)return;
+  if(archStudio.dirty&&!confirm('Replace the unsaved specification with this JSON file?'))return;
+  try{
+    if(file.size>1_000_000)throw Error('JSON file exceeds the 1 MB import limit.');
+    const data=JSON.parse(await file.text());
+    if(!data||typeof data!=='object'||Array.isArray(data))throw Error('JSON must contain an object.');
+    archWriteDraft(data);archStudio.selected=null;archSetDraftDirty();$('arch-json-details').open=true;archStatus('Local JSON loaded. Enter a registry ID and choose Import under ID.')
+  }catch(err){archStatus(err.message,true)}
+};
+$('arch-add-expert').onclick=()=>{
+  try{const draft=archReadDraft();if(!Array.isArray(draft.experts))draft.experts=[];draft.experts.push({name:'expert'+draft.experts.length,width:128});archWriteDraft(draft);archSetDraftDirty();archStatus('Added an expert to the draft.')}catch(e){archStatus(e.message,true)}
+};
+$('arch-save-id').addEventListener('input',archRenderButtons);
+$('arch-load-active').onclick=()=>archLoadProfile(null);
+$('arch-load-revision').onclick=()=>{const r=$('arch-revision').value;if(archStudio.selected&&r)archLoadProfile(archStudio.selected+'@'+r)};
+$('arch-refresh-registry').onclick=()=>archRun(async()=>{await archRefreshList();archStatus('Registry refreshed; current draft kept.')});
+$('arch-analyze').onclick=()=>archRun(async()=>{
+  const spec=archReadDraft();archStudio.draft=spec;
+  archStudio.analysis=null;archStudio.analyzed=null;archRenderAnalysis();
+  const detail=await archRequest('validate',{spec});
+  archAcceptAnalysis(detail);archRenderFields();archStatus(detail?.plan?.trainable?'Architecture valid and trainable.':'Architecture resolved for inspection only; review planner compatibility.')
+});
+$('arch-resolve').onclick=()=>archRun(async()=>{
+  const detail=await archRequest('resolve',{spec:archReadDraft()});archAcceptAnalysis(detail,{apply:true,dirty:true});archStatus('Defaults resolved. Review and save the specification.')
+});
+for(const [id,action] of [['arch-create','create'],['arch-import','import'],['arch-edit','edit']]){
+  $(id).onclick=()=>archRun(async()=>{
+    const profile=$('arch-save-id').value.trim(),detail=await archRequest(action,{id:profile,spec:archReadDraft()});
+    archStudio.selected=profile;archStudio.revision=detail.revision??null;archAcceptAnalysis(detail,{apply:true,dirty:false});
+    await archRefreshList();archStatus(action==='edit'?'Saved a new revision of '+profile+'.':'Saved '+profile+'.')
+  })
+}
+$('arch-export').onclick=()=>archRun(async()=>{
+  const detail=await archRequest('export',{spec:archReadDraft()});
+  if(!detail.spec)throw Error('Server did not return an exportable specification.');
+  const url=URL.createObjectURL(new Blob([JSON.stringify(detail.spec,null,2)+'\n'],{type:'application/json'}));
+  const a=archNode('a');a.href=url;a.download=($('arch-save-id').value.trim()||'architecture').replace(/[^a-zA-Z0-9._-]/g,'_')+'.json';
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);archStatus('Architecture JSON exported.')
+});
+$('arch-use').onclick=()=>archRun(async()=>{
+  const detail=await archRequest('use',{spec:archReadDraft()});
+  archAcceptAnalysis(detail,{apply:true,dirty:false});archStatus('Architecture applied to training configuration. No job started.');
+  if(typeof loadTraining==='function')loadTraining(true).catch(()=>{});
+  if(typeof tick==='function')tick().catch(()=>{});
+});
+archRenderButtons();

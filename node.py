@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import config
 import core
+import architecture
 import data_providers
 import dataset
 import pairing
@@ -26,7 +27,7 @@ import swarm
 import prepared_peer
 import corpus_worker
 
-PROTOCOL = 3
+PROTOCOL = 4
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -271,6 +272,14 @@ def run(job):
     label = f"expert{slot}" if t == "expert" else t
     training = config.validate_training(job["training"]) if job.get("training") else config.default_training()
     run_id = job.get("run_id")
+    pinned=job.get("architecture_manifest")
+    if training["model"]["arch_type"]=="custom" and pinned is None:
+        raise ValueError("Custom architecture requires a pinned architecture manifest")
+    factory=core.ModelFactory(training,manifest=pinned)
+    stage_id=f"expert{slot}" if t=="expert" else t
+    stage=next((x for x in factory.plan["stages"] if x["id"]==stage_id and x["type"]==t),None)
+    if stage is None or t=="merge" or (job.get("partition_stage") is not None and job["partition_stage"]!=stage):
+        raise ValueError("Worker job does not match the architecture partition plan")
     expected_hash = job.get("arch_hash")
     if expected_hash and expected_hash != config.arch_hash(training):
         raise ValueError(f"Job arch_hash mismatch: job declared {expected_hash[:12]}, spec hashed to {config.arch_hash(training)[:12]}")
@@ -425,14 +434,14 @@ def run(job):
 
     if t == "trunk":
         core.seed_all(seed)
-        m = core.Trunk(training).to(dev)
+        m = factory.create("trunk").to(dev)
         if job.get("resume") and resume_path:
             raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
         core.train(
-            m.parameters(), lambda x: core.logits(m, x), all_train, job["steps"], dev, report,
+            m.parameters(), lambda x: factory.forward(m,x), all_train, job["steps"], dev, report,
             lr=hp["lr"]["trunk"], size=hp["batch_size"]["trunk"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
@@ -440,17 +449,17 @@ def run(job):
         )
     elif t == "expert":
         trunk_raw = fetch_artifact('trunk', trunk_path)
-        trunk = core.unpack(core.Trunk(training), trunk_raw, expected_training=training, label="trunk.pt").to(dev).eval().requires_grad_(False)
+        trunk = core.unpack(factory.create("trunk"), trunk_raw, expected_training=training, label="trunk.pt").to(dev).eval().requires_grad_(False)
         shard_index = shard["index"] if isinstance(shard, dict) and shard.get("index") is not None else slot
         core.seed_all(seed + slot + 1)
-        m = core.expert(slot, training).to(dev)
+        m = factory.create("expert",slot).to(dev)
         if job.get("resume") and resume_path:
             raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
         core.train(
-            m.parameters(), lambda x: core.logits(trunk, x, [m]), sh[shard_index][0], job["steps"], dev, report,
+            m.parameters(), lambda x: factory.forward(trunk,x,[m]), sh[shard_index][0], job["steps"], dev, report,
             lr=hp["lr"]["expert"], size=hp["batch_size"]["expert"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed + slot + 1, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
@@ -458,15 +467,15 @@ def run(job):
         )
     else:
         core.seed_all(seed)
-        m = core.baseline_model(training).to(dev)
+        m = factory.create("baseline").to(dev)
         if job.get("resume") and resume_path:
             raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
-        tr_m, exps, rtr = core.baseline_parts(m, n_experts)
+        tr_m, exps, rtr = factory.parts(m)
         core.train(
-            m.parameters(), lambda x: core.logits(tr_m, x, exps, rtr), all_train, job["steps"], dev, report,
+            m.parameters(), lambda x: factory.forward(tr_m,x,exps,rtr), all_train, job["steps"], dev, report,
             lr=hp["lr"]["baseline"], size=hp["batch_size"]["baseline"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,

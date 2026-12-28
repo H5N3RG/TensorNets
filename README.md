@@ -473,3 +473,74 @@ Switching off wake clears subscriptions and does not cancel training.
 Existing Ask/Auto approval policy still applies; a terminal receipt grants
 no authority for further writes. Automatic continuation is bounded to 16
 event turns per user message. A manual message resets the bound and suspension.
+
+### Architecture Studio (version 1)
+
+**Architecture Studio** is now a separate workspace, backed by a single
+`/api/arch` coordinator contract shared by the GUI, CLI and agent harness. It
+provides built-in profiles, a JSON/field editor, immutable saved revisions
+(`name@revision`), shape validation, analytic parameter counts, approximate
+resource requirements and a dependency/partition visualization. Validation and
+planning never allocate model tensors. Saving a design is not activating or
+training it; **Use architecture** explicitly changes the selected model while
+preserving corpus and training hyperparameters.
+
+Executable profiles:
+- **Native Classic** and **Native Modern** preserve the original layer
+  implementations, checkpoint layouts and legacy architecture hashes.
+- **Native Custom** creates a genuinely modular Transformer with independently
+  configurable LayerNorm/RMSNorm, GELU/ReLU/SiLU/SwiGLU, learned/rotary/no
+  positions, fused QKV or separately projected grouped-query attention,
+  explicit FFN hidden size, normalization epsilon, attention/FFN bias,
+  RoPE theta and linear scaling, embedding initialization standard deviation,
+  individual expert norm/activation/bias/zero initialization, and router bias.
+  Per-layer overrides may vary norm, activation, attention, FFN width,
+  epsilon and biases; the positional encoding and hidden size remain shared.
+  Custom workers require protocol 4 (update every node).
+- **HF configuration templates/imports** (Llama, Mistral, Qwen2/Qwen3,
+  GPT-2 and Mixtral) and native dense/layer-MoE/hybrid topology templates
+  are explicitly **preview-only**. The resolver validates declared dimensions,
+  but will not activate them or execute remote code. A future backend must
+  register a factory and a tested partition strategy before it can train.
+  No pretrained HF weights or Python plugins are downloaded.
+
+The native Partition Planner produces a frozen-trunk dependency graph:
+trunk → independent experts → coordinator merge/router, with a separate
+comparison baseline. The current coordinator executes that registered native
+strategy only. Training, inference, evaluation and merged-model reconstruction
+use the Model Factory and the same resolved architecture. The planned artifacts
+describe module-scoped weights and resume-only optimizer state, but the
+existing checkpoint and private swarm transport has **not** yet been migrated
+to separate, content-addressed weight/optimizer shards.
+
+CLI / agent examples (the shell also supports `--file path.json`; chat
+uses inline JSON only):
+
+```bash
+tns arch list
+tns arch inspect native-modern
+tns arch export native-custom > architecture.json
+tns arch create experiment --file architecture.json
+tns arch validate experiment
+tns arch estimate experiment
+tns arch plan experiment
+tns arch edit experiment --file architecture.json
+tns arch inspect experiment@1
+tns arch use experiment
+```
+
+All responses are JSON; `arch export` on the shell emits a reimportable spec.
+Mutation commands are WRITE actions in Ask mode. Use `arch import` for JSON
+TNS or supported Hugging Face configuration data (not Python code).
+The active model is also editable through existing training controls; old
+architecture hashes remain byte-for-byte compatible. Each new run pins
+`architecture-manifest.json` (schema, component registry, resolved components,
+parameter and partition plan, SHA-256). Workers validate the manifest and
+assigned stage before allocating tensors, and new checkpoints and Safetensors
+carry the manifest identity. Existing runs without a manifest are reconstructed
+from the saved legacy architecture, then pinned on the next training dispatch.
+The architecture registry stores immutable revisions separately from run
+manifests. Subsequent edits do not mutate a previous run. A missing or
+inconsistent pinned manifest fails closed. Architecture estimates are exact
+for implemented parameter shapes but memory figures exclude variable
+activations, allocator overhead and optimizer implementation differences.

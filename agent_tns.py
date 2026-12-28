@@ -28,6 +28,12 @@ _LOCAL_INFER_VARIANTS = frozenset({"merged", "trunk", "baseline", "default", "te
 _LOCAL_EXPERT_RE = re.compile(r"^expert[0-9]+$")
 
 _MAX_COMMAND_LEN = 4096
+# Declarative architecture documents can be larger than ordinary single commands.
+_MAX_ARCH_COMMAND_LEN = 65_536
+_MAX_ARCH_SPEC_BYTES = 1_048_576
+_ARCH_ACTIONS = ("list", "inspect", "create", "import", "edit", "validate", "resolve", "estimate", "export", "plan", "use")
+_ARCH_WRITES = frozenset({"create", "import", "edit", "use"})
+_ARCH_SAVES = frozenset({"create", "import", "edit"})
 
 # Secret patterns that must never appear in tns command outputs or error messages.
 _SECRET_VALUE_RE = re.compile(
@@ -63,7 +69,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, hf, inference, files, corpus.",
+        "details": "Topics: core, config, workers, runs, network, hf, inference, files, corpus, arch.",
     },
     {
         "id": "status",
@@ -233,6 +239,42 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "summary":"Resume a stopped corpus acquisition using the pinned plan and worker-local raw caches."},
     {"id":"corpus cancel","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus cancel <build_id>",
      "summary":"Cancel corpus acquisition without deleting downloaded data."},
+    # Architecture Studio: all operations use the coordinator's /api/arch resolver.
+    {"id":"arch list","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch list",
+     "summary":"List built-in architecture profiles, saved definitions, registry components and active specification."},
+    {"id":"arch inspect","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch inspect [<id> | --spec '<JSON>']",
+     "summary":"Inspect the active, saved or inline declarative architecture and its compatibility plan.",
+     "details":"Without a selector, previews use the active architecture. --spec accepts only a quoted JSON object; agent commands cannot read local files."},
+    {"id":"arch validate","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch validate [<id> | --spec '<JSON>']",
+     "summary":"Validate a candidate using the shared architecture resolver, without allocating model weights."},
+    {"id":"arch resolve","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch resolve [<id> | --spec '<JSON>']",
+     "summary":"Resolve a declarative specification into canonical architecture and manifest."},
+    {"id":"arch estimate","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch estimate [<id> | --spec '<JSON>']",
+     "summary":"Calculate analytical parameter counts and resource estimates via the architecture core."},
+    {"id":"arch plan","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch plan [<id> | --spec '<JSON>']",
+     "summary":"Preview a compatible training/partition plan and unsupported-topology reasons; does not launch training."},
+    {"id":"arch export","mode":"read","topic":"arch","aliases":(),
+     "usage":"tns arch export [<id> | --spec '<JSON>']",
+     "summary":"Return a JSON architecture definition suitable for import; no filesystem writes."},
+    {"id":"arch create","mode":"write","topic":"arch","aliases":(),
+     "usage":"tns arch create <id> --spec '<JSON>'",
+     "summary":"Save a new validated architecture definition; does not activate or train it."},
+    {"id":"arch import","mode":"write","topic":"arch","aliases":(),
+     "usage":"tns arch import <id> --spec '<JSON>'",
+     "summary":"Import a declarative architecture or raw Hugging Face config JSON; no downloads or remote code."},
+    {"id":"arch edit","mode":"write","topic":"arch","aliases":(),
+     "usage":"tns arch edit <id> --spec '<JSON>'",
+     "summary":"Save a revised architecture definition; existing runs remain pinned.",
+     "details":"Inspect/export first, edit the full specification, then submit it inline."},
+    {"id":"arch use","mode":"write","topic":"arch","aliases":(),
+     "usage":"tns arch use <id> | --spec '<JSON>'",
+     "summary":"Activate a validated trainable architecture; no automatic training."},
     # --- WRITE commands (approval-gated in Ask mode, executed directly in Auto mode) ---
     {
         "id": "start",
@@ -472,8 +514,9 @@ def _is_strictly_local_infer_model(model: str) -> bool:
 def _check_shell_safety(raw: str) -> None:
     if not isinstance(raw, str):
         raise TnsParseError("Command must be a string. Run 'tns help' for usage.")
-    if len(raw) > _MAX_COMMAND_LEN:
-        raise TnsParseError(f"Command exceeds maximum length ({_MAX_COMMAND_LEN} chars).")
+    limit = _MAX_ARCH_COMMAND_LEN if re.match(r"^\s*(?:tns[ \t]+)?arch[ \t]+", raw, re.I) else _MAX_COMMAND_LEN
+    if len(raw) > limit:
+        raise TnsParseError(f"Command exceeds maximum length ({limit} chars).")
     if "\x00" in raw:
         raise TnsParseError(
             "Shell metacharacter or chaining token '\\x00' is not allowed. "
@@ -533,9 +576,89 @@ def _check_shell_safety(raw: str) -> None:
         i += 1
 
 
+def add_arch_arguments(parser, action: str, *, allow_file=False):
+    """Common CLI/harness argument grammar; no architecture validation here."""
+    if action not in _ARCH_ACTIONS:
+        raise TnsParseError("Unknown architecture action.")
+    parser.allow_abbrev = False
+    if action == "list":
+        return
+    if action in _ARCH_SAVES:
+        parser.add_argument("id", help="Saved architecture ID")
+    else:
+        parser.add_argument("id", nargs="?", help="Profile or saved architecture ID (active if omitted for preview)")
+    source = parser.add_mutually_exclusive_group(required=action in _ARCH_SAVES)
+    source.add_argument("--spec", help="Inline architecture specification (JSON object)")
+    if allow_file:
+        source.add_argument("--file", help="Local JSON file, or '-' for stdin")
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"{value} is not valid JSON")
+
+
+def _decode_arch_spec(raw):
+    # Only the JSON envelope is checked by the client. Component shapes,
+    # backend support and all deployment rules belong to the coordinator.
+    try:
+        if isinstance(raw, bytes):
+            if len(raw) > _MAX_ARCH_SPEC_BYTES:
+                raise ValueError("specification exceeds 1 MiB")
+            raw = raw.decode("utf-8-sig")
+        elif len(raw.encode("utf-8")) > _MAX_ARCH_SPEC_BYTES:
+            raise ValueError("specification exceeds 1 MiB")
+        spec = json.loads(raw, parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError) as ex:
+        raise TnsParseError(f"Invalid architecture JSON: {ex}. Run 'tns help arch' for usage.") from None
+    if not isinstance(spec, dict):
+        raise TnsParseError("Architecture specification must be a JSON object. Run 'tns help arch' for usage.")
+    return spec
+
+
+def arch_payload(action: str, args: dict, *, allow_file=False) -> dict:
+    """Normalize selectors and inline JSON to the shared /api/arch envelope."""
+    if action not in _ARCH_ACTIONS:
+        raise TnsParseError("Unknown architecture action.")
+    payload = {"action": action}
+    if action == "list":
+        return payload
+    arch_id = args.get("id")
+    inline = args.get("spec")
+    filename = args.get("file")
+    if filename is not None and not allow_file:
+        raise TnsParseError("Files are not available in the agent harness; use --spec with inline JSON.")
+    if inline is not None and filename is not None:
+        raise TnsParseError("Use either --spec or --file, not both.")
+    has_source = inline is not None or filename is not None
+    if action in _ARCH_SAVES:
+        if not arch_id or not has_source:
+            raise TnsParseError("Architecture ID and specification are required. Run 'tns help arch' for usage.")
+    elif arch_id and has_source:
+        raise TnsParseError("Use either an architecture ID or a specification, not both. Run 'tns help arch' for usage.")
+    elif action == "use" and not arch_id and not has_source:
+        raise TnsParseError("Select an architecture ID or provide --spec. Run 'tns help arch' for usage.")
+    if arch_id is not None:
+        payload["id"] = arch_id
+    if inline is not None:
+        payload["spec"] = _decode_arch_spec(inline)
+    elif filename is not None:
+        # CLI-only. Read a bounded number of bytes and never forward a filename
+        # to a coordinator. No external process, URL, or Python loader involved.
+        if filename == "-":
+            import sys
+            raw = sys.stdin.buffer.read(_MAX_ARCH_SPEC_BYTES + 1)
+        else:
+            with open(filename, "rb") as stream:
+                raw = stream.read(_MAX_ARCH_SPEC_BYTES + 1)
+        payload["spec"] = _decode_arch_spec(raw)
+    return payload
+
+
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
-    if cmd_id == "help":
+    if cmd_id.startswith("arch "):
+        add_arch_arguments(p, cmd_id.split(" ", 1)[1])
+    elif cmd_id == "help":
         p.add_argument("topic", nargs="*", default=[])
     elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "hf presets", "files list"):
         pass
@@ -708,7 +831,9 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     parsed_args = vars(ns)
 
     # Command-specific argument normalization & validation
-    if cmd_id == "help":
+    if cmd_id.startswith("arch "):
+        parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
+    elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}
     elif cmd_id == "infer":
         parsed_args["prompt"] = " ".join(parsed_args["prompt"]).strip()

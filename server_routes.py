@@ -454,7 +454,7 @@ class H:
                 if not isinstance(name, str) or not name.strip():
                     raise ValueError("Preset name is required")
                 with server_state.lock:
-                    if server_state.active or server_state.jobs or server_state.merge_running:
+                    if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
                         return s.send({"error": "Cannot change training configuration while jobs or merge are active"}, code=409)
                     updated = {**server_state.settings, "hardware": dict(server_state.settings["hardware"]), "workers": dict(server_state.settings["workers"])}
                     old_hash = config.arch_hash(server_state.settings["training"])
@@ -506,7 +506,7 @@ class H:
                 data.decode("utf-8")
                 replace = q.get("replace") == "yes" or d.get("replace") is True
                 with server_state.lock:
-                    if server_state.jobs or server_state.active or server_state.merge_running:
+                    if server_state.jobs or server_state.active or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
                         return s.send({"error": "A job is running"}, code=409)
                     if server_training.corpus_ready() and not replace:
                         return s.send({"error": "Corpus already exists; confirm replacement"}, code=409)
@@ -535,7 +535,7 @@ class H:
                     if not isinstance(d, dict):
                         raise ValueError("Training update must be a JSON object")
                     with server_state.lock:
-                        if server_state.active or server_state.jobs or server_state.merge_running:
+                        if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
                             return s.send({"error": "Cannot change training configuration while jobs or merge are active"}, code=409)
                         preset_name = d.get("preset")
                         overrides = d.get("training") if isinstance(d.get("training"), dict) else {k: v for k, v in d.items() if k != "preset"}
@@ -855,7 +855,9 @@ class H:
                     job = None
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
-                        if proto < 3 and candidate.get("arch_hash") != server_state.DEFAULT_ARCH_HASH:
+                        if proto<4 and candidate.get("training",{}).get("model",{}).get("arch_type")=="custom":
+                            server_state.event(name,"Worker must update to protocol 4 for custom architecture","WARN")
+                        elif proto < 3 and candidate.get("arch_hash") != server_state.DEFAULT_ARCH_HASH:
                             server_state.event(name, "Worker protocol 2 cannot run non-default architecture", "WARN")
                         else:
                             job = server_state.jobs.pop(name)
@@ -950,7 +952,7 @@ class H:
                     raise ValueError(f"Corpus exceeds maximum size of {max_b:,} bytes")
                 raw.decode("utf-8")
                 with server_state.lock:
-                    if server_state.jobs or server_state.active or server_state.merge_running:
+                    if server_state.jobs or server_state.active or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
                         return s.send({"error": "A job is running"}, code=409)
                     if server_training.corpus_ready() and q.get("replace") != "yes":
                         return s.send({"error": "Corpus already exists; confirm replacement"}, code=409)
@@ -1358,7 +1360,7 @@ def api_wizard_complete():
                 # 3. Preset
                 old_hash = config.arch_hash(server_state.settings["training"])
                 if isinstance(d.get("preset"), str) and d["preset"].strip():
-                    if server_state.active or server_state.jobs or server_state.merge_running:
+                    if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
                         return H().send({"error": "Cannot change preset while training or merge is active"}, code=409)
                     config.apply_preset(updated, d["preset"].strip())
                 # 4. Hardware
@@ -1615,6 +1617,8 @@ def api_uploads_delete(upload_id):
 
 
 def register_routes(app):
+    import server_arch
+    app.add_url_rule('/api/arch',methods=['GET','POST'],view_func=server_arch.api)
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)
     app.add_url_rule('/pairing/accept', methods=['POST'], view_func=panel_pairing)

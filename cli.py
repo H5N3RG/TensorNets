@@ -6,6 +6,11 @@
   python cli.py config preset [<name>] [--list]
   python cli.py tokenize <input_files...> --out <dir> [--vocab-size 32000] [--tokenizer path.json]
   python cli.py params [--preset <name>] [--json]
+  python cli.py arch list
+  python cli.py arch validate [<id> | --spec '<JSON>' | --file config.json]
+  python cli.py arch import <id> --file config.json
+  python cli.py arch export [<id>] > config.json
+  python cli.py arch use <id>
   python cli.py providers list [--json]
   python cli.py providers add <name> --base-url <url> --model <model> [--api-key-env <VAR>] [--disabled]
   python cli.py providers remove <name>
@@ -1101,6 +1106,34 @@ def cmd_corpus(args):
     return 0
 
 
+def cmd_arch(args):
+    """Route architecture operations through the same coordinator API as Studio/agent."""
+    import agent_tns
+
+    payload = agent_tns.arch_payload(args.action, vars(args), allow_file=True)
+    cfg = config.load()
+    url = args.url or f"http://127.0.0.1:{cfg['network']['port']}"
+    token = os.environ.get("TN_TOKEN") or config.token()
+    try:
+        out = _cli_coord_request(url, token, "POST", "/api/arch", payload)
+    except urllib.error.HTTPError as ex:
+        # Preserve the shared resolver's field-specific explanation. Redact
+        # recognized secrets before printing a diagnostic from a remote server.
+        try:
+            error = json.loads(ex.read(65536))
+            detail = error.get("error", ex.reason) if isinstance(error, dict) else ex.reason
+        except (ValueError, OSError):
+            detail = ex.reason
+        raise RuntimeError(f"Architecture API returned HTTP {ex.code}: {agent_tns.sanitize_output(detail, extra_secrets=(token,))}") from None
+    if args.action == "export":
+        # A bare definition can be round-tripped directly into arch import.
+        if not isinstance(out, dict) or not isinstance(out.get("spec"), dict):
+            raise RuntimeError("Architecture API did not return an exportable specification")
+        out = out["spec"]
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_train(args):
     cfg = config.load()
     tok = config.token()
@@ -1821,6 +1854,30 @@ def build_parser():
             ca.add_argument("--budget",type=int,default=None)
             ca.add_argument("--allow-partial",action="store_true")
         ca.set_defaults(func=cmd_corpus)
+
+    # Generate the architecture CLI from the same command registry used by
+    # the in-process agent. Only the ordinary CLI permits local file input.
+    arch = sub.add_parser("arch", help="Architecture registry, definitions, and training plans (JSON)")
+    # The minimal bootstrap/installer CLI can run before the harness module
+    # is present. Architecture operations themselves require the full install.
+    try:
+        import agent_tns
+    except ModuleNotFoundError as ex:
+        if ex.name!="agent_tns":raise
+        def architecture_unavailable(_args):
+            raise ValueError("Architecture commands require the complete TensorNets installation")
+        arch.set_defaults(func=architecture_unavailable)
+    else:
+        arch_sub = arch.add_subparsers(dest="action", required=True)
+        for command in agent_tns.list_commands():
+            if not command["id"].startswith("arch "):
+                continue
+            action = command["id"].split(" ", 1)[1]
+            parser = arch_sub.add_parser(action, help=command["summary"], description=command["summary"])
+            agent_tns.add_arch_arguments(parser, action, allow_file=True)
+            parser.add_argument("--url", default="", help="Coordinator URL (defaults to local instance)")
+            parser.add_argument("--json", action="store_true", help="Print JSON (default)")
+            parser.set_defaults(func=cmd_arch)
 
     trn = sub.add_parser("train", help="Inspect preflight, status, or start training jobs")
     tsub = trn.add_subparsers(dest="action", required=True)

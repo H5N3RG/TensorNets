@@ -16,6 +16,7 @@ import torch.nn as nn
 
 import config
 import core
+import architecture
 import data_providers
 import dataset
 import inference
@@ -259,6 +260,16 @@ def load_run_meta(run_id):
     data = json.loads(meta_file.read_text(encoding="utf-8"))
     data["training"] = config.validate_training(data["training"])
     data["arch_hash"] = config.arch_hash(data["training"])
+    path=rdir/"architecture-manifest.json"
+    if path.is_file():
+        pinned=architecture.verify_manifest(data["training"],json.loads(path.read_text(encoding="utf-8")))
+        if data.get("architecture_manifest_sha256") and pinned["manifest_sha256"]!=data["architecture_manifest_sha256"]:
+            raise ValueError("Run architecture manifest hash mismatch")
+    elif data.get("architecture_manifest_sha256"):
+        raise ValueError("Pinned architecture manifest is missing")
+    else:
+        pinned=architecture.manifest_for_training(data["training"])
+    data["architecture_manifest"]=pinned
     return data
 
 
@@ -333,9 +344,13 @@ def _create_fresh_run(training, ah):
         suffix += 1
     rdir = server_state.RUN / run_id
     rdir.mkdir(parents=True, exist_ok=False)
+    pinned=architecture.manifest_for_training(training)
+    from corpus_builder import atomic_json
+    atomic_json(rdir/"architecture-manifest.json",pinned)
     meta = {
         "run_id": run_id,
         "arch_hash": ah,
+        "architecture_manifest_sha256":pinned["manifest_sha256"],
         "training": training,
         "corpus_sha256": corpus_sha256(),
         "created_at": ts,
@@ -360,8 +375,10 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
         valid_run_id(rid)
         try:
             meta = load_run_meta(rid)
-        except ValueError:
-            raise ValueError(f"Cannot resume unknown run: {rid}")
+        except ValueError as ex:
+            if rid=="legacy" or (run_dir_for(rid)/"run.json").is_file():
+                raise ValueError(f"Cannot resume run {rid}: arch_hash/manifest validation failed ({ex})") from ex
+            raise ValueError(f"Cannot resume unknown run: {rid}") from ex
         except Exception:
             raise ValueError(f"Cannot resume run {rid}: unreadable run metadata")
         if meta["arch_hash"] != ah:
@@ -387,9 +404,25 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
     return _create_fresh_run(training, ah)
 
 
+def _pin_run_architecture(run_id,training):
+    pinned=architecture.manifest_for_training(training)
+    if run_id=="legacy":return pinned
+    meta=load_run_meta(run_id)
+    if meta["architecture_manifest"]!=pinned:raise ValueError("Run architecture manifest differs from selected training")
+    path=run_dir_for(run_id)/"architecture-manifest.json"
+    if not path.is_file() or not meta.get("architecture_manifest_sha256"):
+        from corpus_builder import atomic_json
+        with server_state.lock:
+            if not path.is_file():atomic_json(path,pinned)
+            raw_path=run_dir_for(run_id)/"run.json"
+            raw=json.loads(raw_path.read_text(encoding="utf-8"))
+            raw["architecture_manifest_sha256"]=pinned["manifest_sha256"]
+            atomic_json(raw_path,raw)
+    return pinned
+
+
 def allowed_upload_names(training):
-    n_experts = len(training["experts"])
-    return {"trunk", "baseline", *(f"expert{i}" for i in range(n_experts))}
+    return {stage["artifact"] for stage in architecture.manifest_for_training(training)["plan"]["stages"] if stage["type"]!="merge"}
 
 
 def num_experts():
@@ -462,6 +495,7 @@ def merge(run_id):
         server_state.event("Merge", "Evaluating experts against the trunk")
         meta = load_run_meta(run_id)
         training = meta["training"]
+        factory=core.ModelFactory(training,meta.get("architecture_manifest"))
         rdir = run_dir_for(run_id)
         n_experts = len(training["experts"])
         d_model = training["model"]["d_model"]
@@ -474,7 +508,7 @@ def merge(run_id):
         run_tok = prepare_run_tokenizer(training, rdir)
         sh = shards(training, run_dir=rdir)
         trunk = core.unpack(
-            core.Trunk(training),
+            factory.create("trunk"),
             (rdir / "trunk.pt").read_bytes(),
             expected_training=training,
             label="trunk.pt",
@@ -487,13 +521,13 @@ def merge(run_id):
             if not f.exists():
                 continue
             e = core.unpack(
-                core.expert(i, training),
+                factory.create("expert",i),
                 f.read_bytes(),
                 expected_training=training,
                 label=f"expert{i}.pt",
             ).eval().requires_grad_(False).to(mdev)
-            a = core.evaluate(lambda x: core.logits(trunk, x), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-            b = core.evaluate(lambda x: core.logits(trunk, x, [e]), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            a = core.evaluate(lambda x: factory.forward(trunk, x), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            b = core.evaluate(lambda x: factory.forward(trunk, x, [e]), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
             # Keep legacy response keys for compatibility with existing panels.
             gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
             server_state.event("Merge", f"Expert {i}: Loss {a:.4f} → {b:.4f}; {'accepted' if b < a else 'rejected'}")
@@ -508,10 +542,10 @@ def merge(run_id):
             server_state.result["status"] = "Training router …"
             server_state.event("Merge", "Training router for accepted experts")
             core.seed_all(seed)
-            router = nn.Linear(d_model, len(good)).to(mdev)
+            router = factory.create("router",accepted=len(good)).to(mdev)
             core.train(
                 router.parameters(),
-                lambda x: core.logits(trunk, x, good, router),
+                lambda x: factory.forward(trunk, x, good, router),
                 tr,
                 hp["steps"]["router"],
                 mdev,
@@ -527,18 +561,18 @@ def merge(run_id):
                 warmup_steps=hp.get("warmup_steps", 0),
                 min_lr_ratio=hp.get("min_lr_ratio", 1.0),
             )
-        server_state.result["stamm"] = core.evaluate(lambda x: core.logits(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-        server_state.result["merged"] = core.evaluate(lambda x: core.logits(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        server_state.result["stamm"] = core.evaluate(lambda x: factory.forward(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        server_state.result["merged"] = core.evaluate(lambda x: factory.forward(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         base = rdir / "baseline.pt"
         if base.exists():
             m = core.unpack(
-                core.baseline_model(training),
+                factory.create("baseline"),
                 base.read_bytes(),
                 expected_training=training,
                 label="baseline.pt",
             ).eval().to(mdev)
-            tr_m, exps, rtr = core.baseline_parts(m, n_experts)
-            server_state.result["baseline"] = core.evaluate(lambda x: core.logits(tr_m, x, exps, rtr), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            tr_m, exps, rtr = factory.parts(m)
+            server_state.result["baseline"] = core.evaluate(lambda x: factory.forward(tr_m, x, exps, rtr), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         server_state.result["snapshot"] = inference.export_merged(
             rdir / "merged.safetensors",
             trunk,
@@ -794,6 +828,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             return {"error": "Worker or merge is busy"}, 409
         t = server_state.settings["training"]
         ah = config.arch_hash(t)
+        if t["model"]["arch_type"]=="custom" and server_state.nodes[name].get("protocol",1)<4:
+            return {"error":"Custom architecture requires updated worker protocol 4"},409
         if server_state.nodes[name].get("protocol", 1) < 3 and ah != server_state.DEFAULT_ARCH_HASH:
             return {"error": "Worker uses protocol 2 which only supports the default architecture"}, 409
         n_exp = len(t["experts"])
@@ -882,6 +918,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
         prepare_run_tokenizer(run_training_copy, rdir_active)
     run_ah = config.arch_hash(run_training_copy)
+    pinned=_pin_run_architecture(rid,run_training_copy)
+    label_expected=f"expert{slot}" if typ=="expert" else typ
+    if not any(st["id"]==label_expected and st["type"]==typ for st in pinned["plan"]["stages"]):
+        raise ValueError("Requested training stage is incompatible with pinned architecture")
     job_id = f"j-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
     job_artifacts = {
         "trunk": f"/api/runs/{rid}/trunk",
@@ -935,6 +975,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         "steps": steps,
         "resume": bool("resume" in job_artifacts),
         "arch_hash": run_ah,
+        "architecture_manifest":pinned,
+        "partition_stage":next(st for st in pinned["plan"]["stages"] if st["id"]==label_expected),
         "training": run_training_copy,
         "precision": precision_val,
         "shard": {"index": slot, "count": len(run_training_copy["experts"])} if typ == "expert" else None,
@@ -978,7 +1020,10 @@ def _available_enabled_workers_locked():
         node_info = server_state.nodes.get(wn)
         if not node_info or now - node_info.get("seen", 0) >= 15:
             continue
-        if wn in server_state.active or wn in server_state.jobs:
+        import server_corpus
+        if wn in server_state.active or wn in server_state.jobs or server_corpus.worker_busy(wn):
+            continue
+        if server_state.settings["training"]["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
             continue
         out.append(wn)
     return out
@@ -1020,6 +1065,11 @@ def _dispatch_pipeline_experts():
         pipe = server_state.pipeline
         if not isinstance(pipe, dict) or pipe.get("status") != "running" or pipe.get("stage") != "experts":
             return []
+        current=architecture.manifest_for_training(server_state.settings["training"])
+        if pipe.get("partition_manifest_sha256") and current["manifest_sha256"]!=pipe["partition_manifest_sha256"]:
+            pipe.update(status="failed",stage="failed",error="Selected architecture differs from pinned pipeline",finished_at=time.time())
+            _pipeline_terminal(pipe)
+            return []
         free_workers = _available_enabled_workers_locked()
         while free_workers and pipe["remaining_experts"]:
             worker = free_workers.pop(0)
@@ -1060,7 +1110,9 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         free_workers = _available_enabled_workers_locked()
         if not free_workers:
             raise ValueError("No online enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
-        n_exp = len(server_state.settings["training"]["experts"])
+        partition=architecture.manifest_for_training(server_state.settings["training"])["plan"]
+        slots=[st["slot"] for st in partition["stages"] if st["type"]=="expert"]
+        n_exp=len(slots)
         pid = f"p-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
 
     if experts_only:
@@ -1075,7 +1127,9 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
                 "stage": "experts",
                 "run_id": server_state.active_run_id,
                 "completed_stages": [],
-                "remaining_experts": list(range(n_exp)),
+                "remaining_experts":list(slots),
+                "partition_strategy":partition["strategy"],
+                "partition_manifest_sha256":architecture.manifest_for_training(server_state.settings["training"])["manifest_sha256"],
                 "dispatched_experts": {},
                 "no_merge": True,
                 "steps": int(steps) if steps is not None else None,
@@ -1112,7 +1166,9 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             "stage": "trunk",
             "run_id": body.get("run_id"),
             "completed_stages": [],
-            "remaining_experts": list(range(n_exp)),
+            "remaining_experts":list(slots),
+            "partition_strategy":partition["strategy"],
+            "partition_manifest_sha256":architecture.manifest_for_training(server_state.settings["training"])["manifest_sha256"],
             "dispatched_experts": {},
             "no_merge": bool(no_merge),
             "steps": int(steps) if steps is not None else None,

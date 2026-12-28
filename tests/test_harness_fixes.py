@@ -101,18 +101,16 @@ def test_resume_without_checkpoint_starts_fresh_safely(isolated):
 
 def test_infer_respects_max_tokens_for_plain_model_and_preserves_max_bytes(isolated):
     client, headers = isolated
-    rid, rdir, training = server_training.ensure_active_run(fresh=True)
-    tiny = config.validate_training({
+    # Pin the tiny architecture before creating the run. Updating run.json
+    # after creation would violate the immutable architecture manifest.
+    training=server_state.settings["training"]
+    tiny=config.validate_training({
         **training,
-        "model": {**training["model"], "d_model": 32, "n_layers": 1, "n_heads": 2, "ctx_len": 32},
-        "experts": [{"width": 64}],
+        "model":{**training["model"],"d_model":32,"n_layers":1,"n_heads":2,"ctx_len":32},
+        "experts":[{"width":64}],
     })
-    (rdir / "run.json").write_text(json.dumps({
-        "run_id": rid,
-        "arch_hash": config.arch_hash(tiny),
-        "training": tiny,
-        "created_at": "20261226T000000Z",
-    }), encoding="utf-8")
+    server_state.settings["training"]=tiny
+    rid,rdir,_=server_training.ensure_active_run(fresh=True)
     (rdir / "trunk.pt").write_bytes(core.pack(core.Trunk(tiny), kind="trunk", run_id=rid, training=tiny))
 
     # Plain model with max_tokens > 256 should succeed and generate exactly max_tokens tokens.

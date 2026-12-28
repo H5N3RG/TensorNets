@@ -479,7 +479,7 @@ def activate(job_id,budget=None,allow_partial=False):
         if not registry._verify_file(path,tile) and not locations(tile):
             raise ValueError("Prepared corpus tile unavailable; reconnect its owner worker")
     with server_state.lock:
-        if server_state.active or server_state.jobs or server_state.merge_running:
+        if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
             raise ValueError("Cannot activate a corpus while training or merge is active")
         training=copy.deepcopy(server_state.settings["training"])
         if len(source["tiles"])<len(training["experts"]):

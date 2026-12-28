@@ -29,7 +29,7 @@
     <use href="#monogram" fill="currentColor" stroke="none"/>
   </g>
 </svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
-<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
+<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="architecture">⌘ &nbsp; Architecture Studio</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
 <div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><button data-page="instance" class="subtle">Edit roles</button></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="open-wizard-btn" class="subtle" style="width:100%;margin-top:10px">✦ Setup Wizard</button><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
 </aside><main><div class="workspace-dock" role="region" aria-label="Workspace tools"><div class="workspace-dock-left"><button id="agent-toggle" class="log-toggle dock-btn" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle dock-btn" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div><div class="workspace-dock-meta"><span class="eyebrow dock-eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><span class="muted small" id="status">Connecting …</span><span id="server-pill" class="pill">Coordinator</span></div></div><div class="workspace-body">
 <div id="role-mode-banner" class="role-mode-banner" hidden><div class="role-mode-text"><strong id="role-mode-title"></strong> <span id="role-mode-desc" class="small muted"></span></div><div class="role-mode-actions"><button type="button" class="subtle" data-page="instance">Instance roles</button><button type="button" class="subtle" id="role-mode-net-btn" data-page="network">Open Network</button></div></div>
@@ -423,7 +423,7 @@
 <section class="page" id="page-training" hidden>
 <div class="card-grid" data-grid-id="training">
 <div class="card collapsible-card" data-collapsible="training-presets"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training presets</h2></div><div class="card-header-meta"><span class="pill" id="training-preset-pill">default</span></div></div><div class="card-body">
-<p class="muted">Pick a preset to fill in the architecture and hyperparameters. <b>default</b> matches the classic TensorNets setup; <b>laptop-cpu</b> is a quick first run for beginners. Fine-tune anything under Advanced.</p>
+<p><button type="button" class="subtle" data-page="architecture">Open Architecture Studio</button></p><p class="muted">Pick a preset to fill in the architecture and hyperparameters. <b>default</b> matches the classic TensorNets setup; <b>laptop-cpu</b> is a quick first run for beginners. Fine-tune anything under Advanced.</p>
 <div id="preset-cards" class="preset-grid"><span class="muted">Loading presets …</span></div>
 <p class="small muted">Architecture hash <span class="hash" id="training-arch-hash">–</span> · <span id="training-arch-summary"></span></p></div></div>
 <div class="card collapsible-card" data-collapsible="training-config"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training configuration</h2></div><div class="card-header-meta"><span class="pill" id="training-dirty" hidden>Unsaved changes</span></div></div><div class="card-body">
@@ -439,6 +439,87 @@
 <p class="small muted">Changes are rejected while jobs or a merge are running. Changing the architecture starts a new run under <span class="hash">run/&lt;run_id&gt;/</span>.</p>
 </form></div></div>
 </div>
+</section>
+<section class="page" id="page-architecture" hidden>
+  <div class="arch-intro">
+    <div><h2>Design a model, not just its size.</h2><p class="muted">Profiles, components and training topology share the same versioned architecture contract as CLI, agent and coordinator. Experiments resolve and validate without allocating model weights.</p></div>
+    <div class="controls"><button type="button" id="arch-load-active">Load active architecture</button><button type="button" id="arch-refresh-registry" class="subtle">Refresh registry</button></div>
+  </div>
+  <p id="arch-status" class="status-text" role="status" aria-live="polite">Loading Architecture Studio…</p>
+  <div class="arch-studio">
+    <div class="card arch-library">
+      <h2>Architecture registry</h2>
+      <p class="small muted">Built-in profiles are immutable. Select one as a starting point or load a saved revision.</p>
+      <div id="arch-registry-empty" class="small muted">Loading profiles…</div>
+      <div id="arch-registry" class="arch-registry" aria-label="Architecture profiles"></div>
+      <div id="arch-revision-panel" hidden><label class="arch-id-label">Load previous revision<input type="number" id="arch-revision" min="1" step="1"></label><button type="button" class="subtle" id="arch-load-revision">Load revision</button></div><details class="advanced" id="arch-catalog"><summary>Component catalog</summary><div id="arch-catalog-body" class="small muted"></div></details>
+    </div>
+    <div class="card arch-editor">
+      <div class="arch-title"><h2>Specification</h2><span id="arch-draft-pill" class="pill warn">Not analyzed</span></div>
+      <div class="arch-field-grid">
+        <label>Backend<select id="arch-backend" data-arch-path="backend"><option value="tns-native">TNS Native</option><option value="huggingface">Hugging Face</option></select></label>
+        <label>Topology<select id="arch-topology" data-arch-path="topology"><option value="trunk-expert">Trunk → experts → router</option><option value="dense">Dense</option><option value="layer-moe">Layer MoE</option><option value="hybrid">Hybrid</option></select></label>
+        <label>Native profile<select id="arch-model-type" data-arch-path="model.arch_type"><option value="classic">Classic</option><option value="modern">Modern</option><option value="custom">Custom components</option></select></label>
+      </div>
+      <p id="arch-backend-hint" class="small muted">Architecture execution is enabled only when the server confirms strategy compatibility.</p>
+      <details class="advanced" open>
+        <summary>Model dimensions and tokenizer</summary>
+        <div class="arch-field-grid" id="arch-model-fields">
+          <label>Embedding dimension<input type="number" step="1" data-arch-path="model.d_model"></label>
+          <label>Layers<input type="number" step="1" data-arch-path="model.n_layers"></label>
+          <label>Attention heads<input type="number" step="1" data-arch-path="model.n_heads"></label>
+          <label>KV heads (optional)<input type="number" step="1" data-arch-path="model.n_kv_heads" placeholder="Auto"></label>
+          <label>Context length<input type="number" step="1" data-arch-path="model.ctx_len"></label>
+          <label>FFN multiplier<input type="number" step="any" data-arch-path="model.ffn_mult"></label>
+          <label>Vocabulary size<input type="number" step="1" data-arch-path="model.vocab_size"></label>
+          <label>Tokenizer<select data-arch-path="tokenizer.type"><option value="byte">Byte</option><option value="bpe">BPE</option></select></label>
+          <label>Tokenizer vocabulary<input type="number" step="1" data-arch-path="tokenizer.vocab_size"></label>
+          <label class="arch-wide">Tokenizer path (optional)<input type="text" data-arch-path="tokenizer.path" placeholder="Use configured tokenizer"></label>
+          <label class="arch-check"><input type="checkbox" data-arch-path="model.grad_checkpointing"> Gradient checkpointing</label>
+        </div>
+      </details>
+      <details class="advanced" id="arch-component-details"><summary>Transformer &amp; expert components</summary>
+        <p id="arch-component-hint" class="small muted">Select Custom components to edit the component choices independently. Empty optional values use resolver defaults.</p>
+        <div id="arch-component-fields" class="arch-field-grid"></div>
+      </details>
+      <details class="advanced" open id="arch-expert-details">
+        <summary>Expert modules</summary>
+        <div id="arch-studio-experts"></div><button type="button" id="arch-add-expert">+ Add expert</button>
+      </details>
+      <details class="advanced" id="arch-json-details">
+        <summary>Source JSON · advanced &amp; imports</summary>
+        <p class="small muted">Edit the entire specification directly, or import a local JSON architecture. Form fields preserve other properties. Use “Resolve” to fill server defaults.</p>
+        <textarea id="arch-json" aria-label="Architecture specification JSON" spellcheck="false" rows="18"></textarea>
+        <div class="controls"><button type="button" id="arch-read-json">Read JSON into fields</button><label class="arch-file">Choose JSON file<input type="file" id="arch-import-file" accept=".json,application/json"></label></div>
+      </details>
+      <div class="controls arch-actions">
+        <button class="primary" type="button" id="arch-analyze">Analyze &amp; validate</button>
+        <button type="button" id="arch-resolve">Resolve defaults</button>
+        <button type="button" id="arch-export">Export JSON</button>
+      </div>
+      <hr>
+      <label class="arch-id-label">Registry ID <input id="arch-save-id" placeholder="e.g. experiment-100m"></label>
+      <p id="arch-save-info" class="small muted">Save a new architecture or a new revision of a saved architecture. This does not start training.</p>
+      <div class="controls"><button type="button" id="arch-create">Create architecture</button><button type="button" id="arch-import">Import under ID</button><button type="button" id="arch-edit">Save new revision</button></div>
+    </div>
+    <div class="arch-results">
+      <div class="card">
+        <div class="arch-title"><h2>Validation &amp; estimate</h2><span id="arch-compatible" class="pill warn">Not analyzed</span></div>
+        <p id="arch-plan-reason" class="small muted">Analyze a specification to see compatibility and parameter estimates.</p>
+        <div id="arch-estimates" class="arch-estimates"></div>
+        <p id="arch-resource-note" class="small muted">Memory figures are estimates, not measured peak usage.</p>
+        <dl id="arch-hashes" class="arch-hashes"></dl>
+        <button class="primary" type="button" id="arch-use" disabled>Use architecture for training</button>
+        <p class="small muted">Applies the selected specification to training configuration only. No job is launched. The server rejects incompatible strategies.</p>
+      </div>
+      <div class="card">
+        <h2>Training topology</h2>
+        <p id="arch-strategy" class="small muted">A validated plan will appear here.</p>
+        <div id="arch-topology-graph" class="arch-topology" aria-label="Training topology"></div>
+        <details id="arch-plan-details" class="advanced"><summary>Resolved plan &amp; manifest</summary><pre id="arch-plan-json" class="arch-plan-json">No resolved plan</pre></details>
+      </div>
+    </div>
+  </div>
 </section>
 <section class="page" id="page-inference" hidden>
 <div class="card-grid" data-grid-id="inference">

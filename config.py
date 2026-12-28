@@ -156,7 +156,7 @@ def default_agent():
 
 SCHEMA_VERSION = 2
 
-ARCH_TYPES = ('classic', 'modern')
+ARCH_TYPES = ('classic', 'modern', 'custom')
 TOKENIZER_TYPES = ('byte', 'bpe')
 
 _DEFAULT_TRAINING = {
@@ -471,6 +471,11 @@ def validate_training(raw):
         'vocab_size': vocab_size,
         'grad_checkpointing': grad_checkpointing,
     }
+    if arch_type == 'custom':
+        import architecture
+        clean_model['components'] = architecture.resolve_components(clean_model, model.get('components'))
+    elif raw_model.get('components') not in (None, {}):
+        raise ValueError("Custom components require model.arch_type='custom'.")
     clean_tokenizer = {
         'type': tok_type,
         'vocab_size': vocab_size,
@@ -594,6 +599,9 @@ def resolve_training(base=None, *, preset=None, cli_overrides=None, api_override
         resolved = _deep_merge(resolved, cli_overrides)
     if api_overrides:
         resolved = _deep_merge(resolved, api_overrides)
+        override_model=api_overrides.get('model',{}) if isinstance(api_overrides,dict) else {}
+        if isinstance(override_model,dict) and override_model.get('arch_type') in ('classic','modern') and 'components' not in override_model:
+            resolved['model'].pop('components',None)
     return validate_training(resolved)
 
 
@@ -610,6 +618,8 @@ def arch_spec(training):
     }
     if m['arch_type'] != 'classic':
         model_spec['arch_type'] = m['arch_type']
+    if m['arch_type'] == 'custom':
+        model_spec['components'] = m['components']
     if m['n_kv_heads'] is not None and m['n_kv_heads'] != m['n_heads']:
         model_spec['n_kv_heads'] = m['n_kv_heads']
     spec = {'model': model_spec, 'experts': t['experts']}
@@ -1325,7 +1335,7 @@ def schema_fields():
     jobs = ('trunk', 'expert', 'baseline', 'router')
     fields = [
         _field('training.preset', 'preset', 'Preset', 'Named starting point for the training configuration.', 'beginner', d['preset'], 'preset'),
-        _field('training.model.arch_type', 'choice', 'Architecture', 'classic (LayerNorm + GELU + learned pos) or modern (RMSNorm + RoPE + SwiGLU + GQA).', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
+        _field('training.model.arch_type', 'choice', 'Architecture', 'Classic and Modern legacy profiles; edit custom components in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
         _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the trunk. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
         _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the trunk.', 'advanced', m['n_layers'], 'model', min=1, max=128),
         _field('training.model.n_heads', 'integer', 'Attention heads', 'Number of attention heads; must divide d_model.', 'advanced', m['n_heads'], 'model', min=1, max=256),
