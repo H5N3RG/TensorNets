@@ -9,6 +9,7 @@ import secrets
 import socket
 import threading
 import time
+import urllib.error
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -140,6 +141,13 @@ class H:
                 if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
                 d=request.get_json(force=True)
                 action=d.get("action","start")
+                if action=="inspect":
+                    import open_catalog
+                    try:return s.send(open_catalog.preview(d.get("url",""),d.get("query",""),d.get("text_field","text")))
+                    except urllib.error.HTTPError as ex:
+                        return s.send({"error":f"Source HTTP {ex.code} ({'rate limited' if ex.code==429 else 'catalogue request failed'})","http_status":ex.code,"retry_after":ex.headers.get("Retry-After")},code=400)
+                    except (urllib.error.URLError,OSError) as ex:
+                        return s.send({"error":f"Catalogue connection failed: {str(ex)[:200]}"},code=400)
                 if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
                 if action=="prepare":return s.send(server_corpus.prepare_configured(d.get("target_bytes"),d.get("max_download_bytes"),d.get("worker")))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
@@ -812,7 +820,7 @@ class H:
                     import server_corpus
                     # Bind advertised cache listener to the authenticated worker and observed private IP.
                     peer_matches = not req_peer_id or pref.get("peer_id") == req_peer_id
-                    if peer_matches and d.get("corpus_protocol") in (1,2):
+                    if peer_matches and d.get("corpus_protocol") in (1,2,3):
                         server_corpus.register_peer(name,request.remote_addr,d.get("corpus_peer"),req_peer_id)
                     can_take = (
                         peer_matches and pref["enabled"]
@@ -835,7 +843,7 @@ class H:
                         server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
-                    corpus_job = server_corpus.poll(name,req_peer_id,d.get("corpus_protocol",1)) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol") in (1,2) else None
+                    corpus_job = server_corpus.poll(name,req_peer_id,d.get("corpus_protocol",1)) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol") in (1,2,3) else None
                     return s.send({"job": job, "corpus_job": corpus_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)

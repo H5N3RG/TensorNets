@@ -160,7 +160,7 @@ class RangeReader(io.RawIOBase):
                 break
             except _Retryable as ex:
                 if attempt==3:raise ValueError(f"Hub range unavailable: {ex}") from None
-                if ex.delay is None:raise ValueError("Hub requested a longer retry delay; resume later") from None
+                if ex.delay is None:raise ValueError(f"Hub requested a longer retry delay ({ex}); resume later") from None
                 self.sleep(ex.delay)
             except requests.RequestException:
                 if attempt==3:raise ValueError("Hub range connection failed; resume the corpus job") from None

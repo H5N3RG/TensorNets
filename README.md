@@ -177,10 +177,10 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 ## Training data: prepare once, train from verified shards
 
-Open **Training data → Remote datasets**. Select a weighted mix of public Hugging Face datasets, choose a token budget, validation split and seed, save the configuration, then select **Prepare saved mix**. The download allowance and clean text target are optional, separate from the token budget. After preparation finishes, activate the resulting corpus. Training reads the pinned, prepared tiles instead of reopening the Hub. This prevents a worker-specific Hub connection failure at training time.
+Open **Training data → Remote datasets → Open data sources**. Inspect a public Croissant manifest or CKAN catalogue, select licensed files, weight sources, and prepare the selected mix. Choose a token budget, validation split and seed separately; after preparation finishes, activate the resulting corpus. Training reads pinned prepared tiles independently of the original providers. The optional legacy Hub adapter is available for existing Hub datasets, but is no longer the default acquisition workflow.
 
 ```bash
-# With the source mix saved in training.hf_dataset:
+# Re-prepare a previously activated source mix (or optional saved Hub mix):
 tns corpus prepare --target-gb 0.064 --download-gb 0.537
 tns corpus status
 tns corpus activate <build_id> --budget 8000000
@@ -188,10 +188,10 @@ tns preflight
 tns start --type trunk --node Mintference --steps 1000 --new-run
 ```
 
-- **Hugging Face:** the coordinator resolves a public dataset's declared configuration/split, exact commit, Parquet paths, LFS hash and size through the Hub metadata API. Workers read bounded HTTP ranges with strict Content-Range validation, backoff, and a reusable checked range cache. The entire multi-GB Parquet file is not downloaded. No Hub dataset code is executed; gated/private sources and sources without supported declared Parquet files or licenses are rejected with an actionable diagnostic. A partial-origin read is revision-pinned, **not** a verified whole-file publisher hash. The materialized clean tiles have locally verified SHA-256 hashes and provenance.
+- **Optional Hugging Face:** the coordinator resolves a public dataset's declared configuration/split, exact commit, Parquet paths, LFS hash and size through the Hub metadata API. Workers read bounded HTTP ranges with strict Content-Range validation, backoff, and a reusable checked range cache. The entire multi-GB Parquet file is not downloaded. No Hub dataset code is executed; gated/private sources and sources without supported declared Parquet files or licenses are rejected with an actionable diagnostic. A partial-origin read is revision-pinned, **not** a verified whole-file publisher hash. The materialized clean tiles have locally verified SHA-256 hashes and provenance.
 - **Preparation:** workers claim and deduplicate text across the planned mix, publish cleaned immutable tiles through authenticated private HTTP/BitTorrent, and retain source attribution. The coordinator stores only the bounded plan, receipts and hashes during acquisition. An underfilled source is never silently replaced or redistributed into a different mix. A raw payload allowance limits each attempt (retries can consume additional transfer, and cached ranges require no network transfer).
 - **Training:** the selected weights become exact per-source token quotas across both training and validation. Documents are assigned disjointly to logical shards and a deterministic stratified split; the BPE sample is drawn from training documents. Token shards are hashed, cached across run IDs and shared as four authenticated content-addressed artifacts when each file fits the 512 MiB tile limit. Larger shards or offline peers fall back to local materialization from prepared text tiles, never to Hub access. The first job checks/materializes token quotas before its first model training step; preflight verifies prepared tile availability, not the eventual model quality. Shortages fail with actual missing quotas.
-- **Compatibility:** protocol 5 / corpus protocol 2 are required for new prepared mixed-dataset jobs. Update all nodes. Legacy explicit `distributed`, `stream` and `local` HF run configurations remain readable and executable for compatibility, but are no longer selectable in the main panel. Local uploads and explicitly imported checksum-pinned bulk manifests also remain supported.
+- **Compatibility:** training protocol 5 / corpus protocol 2 are required for prepared mixed-dataset jobs; corpus protocol 3 is required for the new open catalogue sources. Update all nodes. Legacy explicit `distributed`, `stream` and `local` HF run configurations remain readable and executable for compatibility, but are no longer selectable in the main panel. Local uploads and explicitly imported checksum-pinned bulk manifests also remain supported.
 
 - **Project Gutenberg starter:** nine original literary texts (English/German) with pinned checksums via the [UK Mirror Service](https://www.mirrorservice.org/). This starter is deliberately small, not a sufficient corpus for a serious language model. Start with **0.04M tokens**, four expert slots and a small architecture. Gutenberg requests for bulk content should use mirrors, not its main website ([robot access policy](https://www.gutenberg.org/policy/robot_access.html)). The source labels refer to the original public-domain works, not a blanket legal guarantee for every ebook edition or jurisdiction.
 - **Import bulk manifest:** upload a JSON source object or array of bulk source objects. Each tile must have HTTPS URL, SHA-256, exact byte size, format, declared license and language. Supported formats: `text`, `jsonl`, `text.gz`, `jsonl.gz`, `gutenberg`. JSONL uses the configured `text_field` (default `text`). A source must include at least as many tiles as expert slots. One tile belongs to exactly one expert shard; trunk/baseline consume every shard. Imported manifests are validated before saving.
@@ -368,6 +368,66 @@ tns logs --category transfer --search wire_receive --json
 Per-run JSONL is bounded by the existing log retention limit. The worker's
 diagnostic buffer is bounded too; events may be lost after a sudden process
 exit, so consult local stdout for the last emitted phase if necessary.
+
+### Open corpus acquisition: Croissant and CKAN
+
+Under **Training data → Remote datasets → Open data sources**, enter a public
+HTTPS [Croissant manifest](https://docs.mlcommons.org/croissant/docs/croissant-spec-1.1.html)
+or a [CKAN Action API](https://docs.ckan.org/en/latest/api/) catalogue URL.
+Use the CKAN search field, open a dataset, then select eligible files. Add
+multiple datasets, set their relative weights and an optional language filter,
+choose the acquisition worker and byte budgets, and **Prepare selected sources**.
+A completed build must be activated explicitly before training. The Hub is
+optional under the legacy registry section; an open catalogue needs no token.
+The bundled Gutenberg starter Croissant manifest reuses the nine existing
+public-domain-original mirror references with their checked sizes and hashes.
+It is for a small smoke test, not a 100M model corpus. The declared
+`application/vnd.tensornets.gutenberg-text` encoding strips book wrappers.
+
+The portable subset supports Croissant 1.0/1.1 FileObject HTTPS text, CSV,
+JSONL and Parquet resources and checksummed plain/gzip path-list FileSets using
+the declarative readLines transform. For the latter, URLs must be absolute or
+relative to the path index directory and match its declared includes/excludes;
+the first 256 matching files are selected by default (max_files in the
+descriptor is adjustable up to 8192, subject to the global plan cap). Archive
+member extraction, arbitrary JSON-LD context resolution and executable
+transforms are not supported. For structured resources explicitly set the text
+column. CKAN package_search/package_show metadata uses the same normalized
+file selection. For arbitrary JSON/CSV indices the existing Advanced mapping
+remains available.
+
+Only declared supported open licences are eligible. A catalogue-level claim is
+not proof that every document is redistributable. Common Crawl's December 2026
+Croissant descriptor can be inspected, but its terms are not a blanket open
+licence to the crawled pages, so the raw WET collection is not selectable for
+training. Use appropriately licensed and curated sources. Publisher SHA-256
+is verified where available; otherwise the observed content hash and metadata
+pin are recorded separately. No source token is sent to workers. Download
+hosts are explicitly approved by the operator, and local/private addresses
+are rejected. Files with unknown lengths remain subject to the raw byte cap.
+
+Normal CLI and the approval-aware agent harness share the discovery API:
+
+```bash
+tns corpus inspect https://demo.ckan.org --query corpus
+tns corpus inspect 'https://example.org/croissant.json' --text-field text
+```
+
+Choose the returned eligible resource IDs and pins (the inspected text field
+must match). The JSON used by `tns corpus build --sources-json` can contain
+several open sources and Wikimedia sources:
+
+```json
+[{"kind":"open","index_url":"https://example.org/croissant.json",
+  "selection":{"text-file":"<64-character pin returned by inspect>"},
+  "download_hosts":["files.example.org"],"text_field":"text","weight":1}]
+```
+
+Open builds preserve source proportions and reuse the existing distributed
+CAS/peer/token-shard pipeline. After activation, `tns corpus prepare` can
+re-prepare the saved selection; changed metadata requires a new inspection.
+The acquisition protocol is version 3 for open catalogues; update participating
+nodes before building. Legacy prepared and Hub jobs remain compatible.
 
 ### Corpus Builder: arbitrary catalogue indices and Wikimedia
 

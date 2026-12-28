@@ -2673,7 +2673,78 @@ setTimeout(()=>{
 
 
 // ---- Corpus Builder ----
-let cbBusy=false,cbSelected=null;
+let cbBusy=false,cbSelected=null,ocBusy=false,ocReport=null,ocMix=[];
+function renderOpenMix(){
+  const box=$('oc-mix');box.replaceChildren();
+  if(!ocMix.length){box.textContent='No new sources selected.';}
+  ocMix.forEach((entry,i)=>{
+    const row=document.createElement('div');row.className='controls';
+    const name=document.createElement('span');name.textContent=entry.title+' · '+(entry.spec.download_hosts||['dumps.wikimedia.org']).join(', ');name.style.flex='1';row.append(name);
+    const weight=document.createElement('input');weight.type='number';weight.min='0.001';weight.max='1000';weight.step='any';weight.value=entry.spec.weight;weight.style.width='90px';weight.setAttribute('aria-label','Weight for '+entry.title);
+    weight.onchange=()=>{entry.spec.weight=Number(weight.value)};row.append(weight);
+    const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.onclick=()=>{ocMix.splice(i,1);renderOpenMix()};row.append(remove);box.append(row);
+  });
+  $('oc-build').disabled=ocBusy||!ocMix.length||!!cbSelected&&cbSelected.status==='running';
+}
+async function inspectOpen(url){
+  if(ocBusy)return;
+  ocBusy=true;$('oc-inspect').disabled=true;$('oc-status').textContent='Reading public catalogue metadata…';
+  $('oc-results').replaceChildren();ocReport=null;
+  try{
+    const r=await api('/api/data/builder',{action:'inspect',url,query:$('oc-query').value.trim(),text_field:$('oc-field').value.trim()||'text'});
+    ocReport=r;const box=$('oc-results');
+    if(r.kind==='ckan-search'){
+      $('oc-status').textContent=(r.count||0)+' matches · choose a dataset ('+r.datasets.length+' on this page)';
+      for(const d of r.datasets){
+        const bt=document.createElement('button');bt.type='button';bt.textContent=d.title+' · '+d.license;bt.style.display='block';bt.style.margin='6px 0';
+        bt.onclick=()=>{$('oc-url').value=d.index_url;inspectOpen(d.index_url)};box.append(bt);
+      }
+      for(const [label,url] of [['Previous page',r.previous_url],['Next page',r.next_url]]){
+        if(!url)continue;
+        const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>inspectOpen(url);box.append(b);
+      }
+    }else{
+      $('oc-status').textContent=r.title+' · '+r.eligible_count+' eligible resources'+(r.truncated?' · showing first '+r.files.length:'');
+      for(const f of r.files){
+        const label=document.createElement('label');label.className='controls';label.style.margin='6px 0';
+        const chk=document.createElement('input');chk.type='checkbox';chk.value=f.id;chk.disabled=!f.eligible;chk.setAttribute('data-resource','1');label.append(chk);
+        const info=document.createElement('span');info.textContent=[f.title,f.format,f.license,f.language||"language unspecified",f.host,f.size_bytes!=null?cbGB(f.size_bytes):'size unknown',f.reason].filter(Boolean).join(' · ');
+        label.append(info);box.append(label);
+      }
+      const add=document.createElement('button');add.type='button';add.textContent='Add checked resources to mix';add.disabled=!r.eligible_count;
+      add.onclick=()=>{
+        const ids=new Set([...box.querySelectorAll('input[data-resource]:checked')].map(e=>e.value));
+        const picked=r.files.filter(f=>f.eligible&&ids.has(f.id));
+        if(!picked.length){$('oc-status').textContent='Select at least one eligible resource.';return;}
+        const spec={kind:'open',index_url:r.index_url,selection:Object.fromEntries(picked.map(f=>[f.id,f.pin])),text_field:picked[0].item.text_field,download_hosts:[...new Set(picked.map(f=>f.host))],weight:1};
+        if(spec.download_hosts.length>24||ocMix.length>=32){$('oc-status').textContent='Too many hosts or sources; narrow the selection.';return;}
+        ocMix.push({title:r.title+' ('+picked.length+' files)',spec});renderOpenMix();
+        $('oc-status').textContent='Source added. Prepare the mix when ready.';
+      };box.append(add);
+    }
+  }catch(e){$('oc-status').textContent=e.message}
+  finally{ocBusy=false;$('oc-inspect').disabled=false;renderOpenMix()}
+}
+$('oc-inspect').onclick=()=>inspectOpen($('oc-url').value.trim());
+$('oc-gutenberg').onclick=()=>{$('oc-url').value='https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/gutenberg.croissant.json';$('oc-query').value='';inspectOpen($('oc-url').value)};
+$('oc-commoncrawl').onclick=()=>{$('oc-url').value='https://data.commoncrawl.org/crawl-data/CC-MAIN-2026-51/croissant.json';$('oc-query').value='';inspectOpen($('oc-url').value)};
+$('oc-wiki').onclick=()=>{
+  const wiki=$('cb-wiki').value.trim()||'dewiki',language=$('cb-language').value.trim()||'de';
+  if(ocMix.length>=32)return;
+  ocMix.push({title:'Wikimedia '+wiki,spec:{kind:'wikimedia',wiki,language,date:$('cb-date').value.trim()||'latest',weight:1}});renderOpenMix()
+};
+$('oc-build').onclick=()=>{
+  try{
+    if(!ocMix.length)return;
+    const tokens=Math.round(Number($('hf-budget-m').value)*1e6);
+    const target=$('cb-target').value?Math.round(Number($('cb-target').value)*1e9):Math.min(64e9,Math.max(4e6,tokens*8));
+    const max=$('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.min(64*1024**3,Math.max(512*1024**2,target*8));
+    const sources=ocMix.map(entry=>entry.spec);
+    if(sources.some(s=>!Number.isFinite(s.weight)||s.weight<=0||s.weight>1000))throw Error('Invalid source weights.');
+    corpusAction('start',{spec:{target_bytes:target,max_download_bytes:max,language:$('oc-language').value.trim(),worker:$('cb-worker').value||null,preserve_mix:true,sources}});
+  }catch(e){$('oc-status').textContent=e.message}
+};
+renderOpenMix();
 const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
 function cbSpec(){
   const target=Number($('cb-target').value||4);
@@ -2705,6 +2776,7 @@ function renderCorpusBuilds(rows){
   cbSelected=rows.find(r=>r.id===job.value)||null;
   const s=cbSelected,running=rows.some(r=>r.status==='running');
   $('cb-start').disabled=running;
+  $('oc-build').disabled=running||ocBusy||!ocMix.length;
   $('cb-prepare').disabled=running;
   $('cb-cancel').disabled=!s||s.status!=='running';
   $('cb-resume').disabled=!s||running||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');

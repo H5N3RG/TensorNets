@@ -186,10 +186,11 @@ def _finish(jid,job):
                     if group_tiles:
                         mix.append({**report["source"],"config":f"mix-{idx}","weight":src["weight"],
                                     "partition":"document","tiles":group_tiles,
-                                    "origin_repo":src.get("repo_id") or src.get("wiki") or src.get("index_url"),
+                                    "origin_repo":(src.get("repo_id") or src.get("wiki") or src.get("index_url") or "")[:160],
                                     "origin_config":src.get("config") or ""})
                 report["prepared_mix"]=mix
                 report["source_spec"]=job["spec"]["sources"]
+                report["source_language"]=job["spec"]["language"]
                 job["state"]["source_mix"]=[{k:v for k,v in src.items() if k in ("kind","repo_id","config","weight","language","wiki","date")} for src in report["source_spec"]]
                 report["downloaded_bytes"]=sum(r.get("downloaded_bytes",0) for r in reports)
             try:
@@ -292,28 +293,31 @@ def start(raw):
 
 
 def prepare_configured(target_bytes=None, max_download_bytes=None, worker=None):
-    """Prepare the saved HF source mix as an independent leased corpus job."""
+    """Prepare the saved source mix as an independent leased corpus job."""
     with server_state.lock:
         t=copy.deepcopy(server_state.settings["training"])
     if t["data_provider"]!="huggingface":raise ValueError("Select and save a remote dataset mix first")
     hf=t["hf_dataset"]
-    srcs=[]
+    srcs=[];languages=set()
     for src in hf["sources"]:
         if str(src.get("repo_id","")).startswith("tns/prepared-corpus-") and src.get("partition")=="document":
             jid=src["repo_id"].split("tns/prepared-",1)[1]
-            raw=result(jid).get("source_spec",[])
+            saved=result(jid);raw=saved.get("source_spec",[])
+            languages.add(saved.get("source_language",""))
             match=re.fullmatch(r"mix-(\d+)",src.get("config",""))
             if not match or int(match.group(1))>=len(raw):raise ValueError("Prepared source definition missing")
             srcs.append({**raw[int(match.group(1))],"weight":src["weight"]})
-        else:srcs.append(src)
-    if not srcs or any(src.get("provider","huggingface")!="huggingface" or src.get("kind","huggingface")!="huggingface" for src in srcs):
-        raise ValueError("Prepare expects a Hub dataset mix; already prepared/imported tiles need no Hub download")
+        elif src.get("provider","huggingface")=="huggingface":
+            srcs.append({**src,"kind":"huggingface"});languages.add("")
+        else:raise ValueError("Imported bulk tiles are already prepared; no new origin acquisition is needed")
+    if not srcs:raise ValueError("Select a source mix or prepare a public catalogue first")
+    if len(languages)>1:raise ValueError("Saved source mixes have different language filters; inspect and build a new mix")
     # Generous sampling headroom, separately configurable. Actual token quotas
     # are enforced after BPE; clean bytes are not presented as token counts.
     target=target_bytes if target_bytes is not None else min(64_000_000_000,max(4_000_000,hf["token_budget"]*8))
     limit=max_download_bytes if max_download_bytes is not None else min(builder.MAX_RAW,max(512*builder.CHUNK,target*8))
-    return start({"language":"","target_bytes":target,"max_download_bytes":limit,"preserve_mix":True,
-                  "sources":[{**src,"kind":"huggingface"} for src in srcs],"worker":worker})
+    return start({"language":next(iter(languages),""),"target_bytes":target,"max_download_bytes":limit,"preserve_mix":True,
+                  "sources":srcs,"worker":worker})
 
 
 def resume(jid):
@@ -384,6 +388,7 @@ def poll(name,peer_id="",protocol=1):
             if job["spec"].get("worker") not in (None,name):continue
             if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
             pending=[t for t in job["tasks"] if t["state"]=="pending"
+                     and (protocol>=3 or not any(src["kind"]=="open" for src in t["spec"]["sources"]))
                      and (protocol>=2 or not (t["spec"].get("preserve_mix") or
                           any(src["kind"]=="huggingface" for src in t["spec"]["sources"]) or
                           "max_download_bytes" in t["spec"]))]

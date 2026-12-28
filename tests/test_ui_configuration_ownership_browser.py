@@ -79,6 +79,13 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                 if path == "/api/state":
                     return send(route, snapshot())
                 if path == "/api/data/builder":
+                    if route.request.method=="POST":
+                        payload=route.request.post_data_json
+                        requests.append((path,copy.deepcopy(payload)))
+                        if payload.get("action")=="inspect":
+                            r=client.post(path,headers=hdr,json=payload)
+                            return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
+                        return send(route,{"id":"corpus-browser"})
                     return send(route, {"builds": []})
                 if path in {"/api/training", "/api/presets", "/api/schema", "/api/arch",
                             "/api/start", "/api/data/hf/presets", "/api/data/hf/manifest"}:
@@ -108,6 +115,27 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
 
             page.locator("#dp-tab-hf").click()
             assert page.locator("#corpus-builder-card").is_visible()
+            # New anonymous catalogue controls use the real inspect endpoint.
+            import open_catalog
+            from test_open_catalog import fixture, URL
+            from test_corpus_builder import factory
+            origin,_,_=fixture()
+            real_preview=open_catalog.preview
+            monkeypatch.setattr(open_catalog,"preview",lambda url,query="",text_field="text":real_preview(url,query,text_field,fetcher=factory(origin)({"catalog.example.org"})))
+            page.locator("#oc-url").fill(URL)
+            page.locator("#oc-field").fill("body")
+            page.locator("#oc-inspect").click()
+            page.wait_for_function("document.getElementById('oc-status').textContent.includes('1 eligible')")
+            assert page.locator("#oc-results input[disabled]").count()==3
+            page.locator("#oc-results input[value=text]").check()
+            page.get_by_role("button",name="Add checked resources to mix").click()
+            page.locator("#cb-target").fill("0.001")
+            page.locator("#oc-build").click()
+            page.wait_for_function("document.getElementById('cb-details').textContent !== 'Submitting start…'")
+            spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
+            assert spec["preserve_mix"] and spec["sources"][0]["kind"]=="open"
+            assert spec["sources"][0]["text_field"]=="body" and spec["sources"][0]["download_hosts"]==["catalog.example.org"]
+            assert "auth_env" not in spec["sources"][0]
             page.locator("#hf-budget-m").fill("2")
             page.locator("#hf-val-ratio").fill("0.15")
             page.locator("#hf-seed").fill("1337")

@@ -348,11 +348,28 @@
 <div id="data-panel-hf" hidden>
 <div class="card" id="corpus-builder-card" style="margin-bottom:16px">
   <h2>Prepare training data</h2>
-  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training. Prepare the saved Hub mix or import another catalogue in Advanced. Activate the completed build before training.</p>
+  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training. Choose an open catalogue or manifest without an API token. Activate the completed build before training.</p>
   <div class="grid">
     <label class="field">Clean text target (GB, optional)<input id="cb-target" type="number" min="0.001" max="64" step="any" placeholder="Auto from token budget"></label>
     <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
     <label class="field">Max download payload (GB, optional)<input id="cb-download" type="number" min="0.002" max="64" step="any" placeholder="Auto"></label>
+  </div>
+  <div style="margin-top:16px">
+    <h3>Open data sources</h3>
+    <p class="small muted">Paste a Croissant JSON-LD manifest or a public CKAN catalogue/API URL. Metadata discovery is anonymous; only selected, licensed text files are acquired by workers.</p>
+    <div class="grid">
+      <label class="field">Catalogue or manifest URL<input id="oc-url" type="url" placeholder="https://catalog.example.org/api/3/action/package_search"></label>
+      <label class="field">Search (CKAN, optional)<input id="oc-query" type="search" placeholder="German text corpus"></label>
+      <label class="field">Text column (JSONL, CSV or Parquet)<input id="oc-field" value="text" maxlength="256"></label>
+      <label class="field">Language metadata filter (empty = all)<input id="oc-language" placeholder="de"></label>
+    </div>
+    <div class="controls"><button type="button" class="primary" id="oc-inspect">Inspect source</button><button type="button" id="oc-wiki">Add Wikimedia dump (project in Advanced)</button><button type="button" id="oc-gutenberg">Inspect Gutenberg starter manifest</button><button type="button" id="oc-commoncrawl">Inspect Common Crawl example (Dec 2026)</button></div>
+    <p id="oc-status" class="small status-text" role="status"></p>
+    <div id="oc-results"></div>
+    <h3 style="margin-top:16px">New source mix</h3>
+    <div id="oc-mix" class="hf-mix-list"></div>
+    <div class="controls"><button type="button" class="primary" id="oc-build" disabled>Prepare selected sources</button></div>
+    <p class="small muted">Choose files and set relative weights. Hosts shown on each selected source become the explicit download allowlist. FileSet path lists use at most the first 256 matching files by default. Unknown rights, unsupported formats and metadata changes are rejected. Activation replaces the previous mix; no training starts.</p>
   </div>
   <details style="margin-top:12px"><summary>Advanced catalogue / Wikimedia import</summary>
   <div class="grid">
@@ -366,7 +383,7 @@
     <div class="controls"><button type="button" id="cb-template">Insert JSON example</button><button type="button" id="cb-default">Use Wikimedia default</button><button type="button" id="cb-start">Build catalogue</button></div>
   </div></details>
   <div class="controls" style="margin-top:12px">
-    <button class="primary" type="button" id="cb-prepare">Prepare saved mix</button>
+    <button type="button" id="cb-prepare">Re-prepare saved mix (including legacy Hub)</button>
     <select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
     <button type="button" id="cb-refresh">Refresh</button>
     <button type="button" id="cb-resume" disabled>Resume</button>
@@ -380,8 +397,8 @@
 
 <div class="card-grid" data-grid-id="data-hf">
   <div class="card collapsible-card" data-collapsible="hf-browser">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Dataset source registry</h2></div><div class="card-header-meta"><span class="small muted">Public sources &amp; Hub search</span></div></div>
-    <div class="card-body">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Optional legacy Hub / bulk registry</h2></div><div class="card-header-meta"><span class="small muted">Optional · public sources &amp; Hub search</span></div></div>
+    <div class="card-body"><details><summary>Open optional legacy Hub search and bulk import</summary>
     <div class="controls">
       <input id="hf-search-input" type="search" placeholder="Search Hugging Face datasets..." style="flex:1;min-width:220px">
       <button type="button" id="hf-search-btn" class="primary">Search Hub</button>
@@ -394,11 +411,11 @@
     <p class="small muted">JSON source with HTTPS URLs, SHA-256, byte sizes, text/JSONL format and declared license. The worker verifies every tile before using it.</p>
     <div class="controls"><input id="bulk-manifest-file" type="file" accept=".json,application/json"><button type="button" id="bulk-manifest-add">Add manifest</button></div>
     <p id="bulk-manifest-status" role="status" class="small status-text"></p>
-    </div>
+    </details></div>
   </div>
 
   <div class="card collapsible-card" data-collapsible="hf-mixer">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Corpus mixer</h2></div><div class="card-header-meta"><span class="small muted" id="hf-mixer-summary">No datasets selected</span></div></div>
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Active / saved corpus mix</h2></div><div class="card-header-meta"><span class="small muted" id="hf-mixer-summary">No datasets selected</span></div></div>
     <div class="card-body">
     <div id="hf-mix-bar" class="hf-mix-bar" aria-label="Normalized dataset mix"></div>
     <div id="hf-mix-list" class="hf-mix-list"></div>
@@ -409,11 +426,11 @@
   <div class="card collapsible-card" data-collapsible="hf-budget">
     <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Preparation settings</h2></div></div>
     <div class="card-body">
-    <div class="grid">
-      <label class="field">Optional token env var (never raw secret)
+    <details><summary>Optional legacy Hub authentication</summary><div class="grid">
+      <label class="field">Legacy Hub only: optional token env var (never raw secret)
         <input id="hf-token-env" type="text" value="HF_TOKEN" placeholder="HF_TOKEN">
       </label>
-    </div>
+    </div></details>
     <p class="small muted">Prepare the configured source mix before training. Prepared text tiles are immutable, shared between workers and reused across runs. Legacy direct streaming runs remain readable.</p>
     </div>
   </div>

@@ -1426,6 +1426,11 @@ def _tns_files_delete(args):
     return {"ok": True, "deleted": f"upload:{uid}"}
 
 
+def _tns_corpus_inspect(args):
+    a=args or {}
+    return _internal_api("POST","/api/data/builder",{"action":"inspect","url":a.get("catalog_url",""),"query":a.get("query",""),"text_field":a.get("text_field","text")})
+
+
 def _tns_corpus_build(args):
     a=args or {}
     target=float(a.get("target_gb",4))
@@ -1435,7 +1440,7 @@ def _tns_corpus_build(args):
     sources=json.loads(a["sources_json"]) if a.get("sources_json") else [{"kind":"wikimedia","wiki":a.get("wiki","dewiki"),"date":a.get("date","latest"),"language":lang}]
     target_bytes=round(target*1e9)
     limit=round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else min(64*1024**3,max(512*1024**2,target_bytes*8))
-    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"target_bytes":target_bytes,"max_download_bytes":limit,"language":lang,"sources":sources,"worker":a.get("worker")}})
+    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"target_bytes":target_bytes,"max_download_bytes":limit,"language":lang,"sources":sources,"worker":a.get("worker"),"preserve_mix":a.get("preserve_mix",False) or any(isinstance(x,dict) and x.get("kind")=="open" for x in sources)}})
 
 
 def _tns_corpus_prepare(args):
@@ -1503,6 +1508,7 @@ _TNS_HANDLERS = {
     "corpus use": _tns_corpus_use,
     "corpus status": _tns_corpus_status,
     "corpus build": _tns_corpus_build,
+    "corpus inspect": _tns_corpus_inspect,
     "corpus prepare": _tns_corpus_prepare,
     "corpus activate": lambda a:_internal_api("POST","/api/data/builder",{"action":"activate","id":a["id"],"token_budget":a.get("budget"),"allow_partial":a.get("allow_partial",False)}),
     "corpus resume": lambda a:_internal_api("POST","/api/data/builder",{"action":"resume","id":a["id"]}),

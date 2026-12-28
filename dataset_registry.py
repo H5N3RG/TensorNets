@@ -181,6 +181,16 @@ def retry_delay(headers, attempt, *, max_wait=60):
         if not math.isfinite(requested) or requested > max_wait:
             return None
         delay = max(delay, requested)
+    # Hugging Face and compatible HTTP origins can report reset time via
+    # RateLimit instead of Retry-After. Never hammer an exhausted bucket.
+    rate=headers.get("RateLimit","") if headers is not None else ""
+    for bucket in str(rate).split(","):
+        remaining=re.search(r"(?:^|;)\s*r=(\d+)",bucket)
+        reset=re.search(r"(?:^|;)\s*t=(\d+)",bucket)
+        if remaining and reset and int(remaining[1])==0:
+            wait=int(reset[1])
+            if wait>max_wait:return None
+            delay=max(delay,wait)
     return max(0, delay)
 
 

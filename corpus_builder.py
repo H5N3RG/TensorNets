@@ -32,7 +32,7 @@ import dataset_registry as registry
 import eventlog
 
 WIKI_ROOT = "https://dumps.wikimedia.org/other/mediawiki_content_current/"
-FORMATS = {"text", "text.gz", "text.bz2", "jsonl", "jsonl.gz", "jsonl.bz2", "parquet", "wiki-xml.bz2", "gutenberg"}
+FORMATS = {"text", "text.gz", "text.bz2", "jsonl", "jsonl.gz", "jsonl.bz2", "parquet", "csv", "csv.gz", "wiki-xml.bz2", "gutenberg"}
 OPEN_LICENSES = {"cc0", "cc0-1.0", "public-domain", "public-domain-original", "pdm-1.0",
                  "cc-by-4.0", "cc-by-sa-4.0", "cc-by-sa-3.0", "odc-by-1.0", "mit", "apache-2.0"}
 MAX_RAW = 64 * 1024**3
@@ -133,8 +133,24 @@ def validate_spec(raw):
                 raise ValueError("Set the wiki's language explicitly")
             clean.append({"kind":kind,"wiki":wiki,"date":date,"language":lang,"weight":weight})
             continue
+        if kind == "open":
+            index=source.get("index_url")
+            host=url_host(index)
+            hosts=source.get("download_hosts",source.get("hosts",[]))
+            if not isinstance(hosts,list) or len(hosts)>24 or any(not isinstance(h,str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}",h) for h in hosts):
+                raise ValueError("Explicit catalogue download hosts required")
+            selected=source.get("selection")
+            if not isinstance(selected,dict) or not 1<=len(selected)<=256 or any(not isinstance(k,str) or not k or len(k)>300 or not isinstance(v,str) or not re.fullmatch(r"[a-f0-9]{64}",v) for k,v in selected.items()):
+                raise ValueError("Select 1–256 pinned resources from an inspected catalogue")
+            field=source.get("text_field","text")
+            if not isinstance(field,str) or not field or len(field)>256:raise ValueError("Invalid text field")
+            max_files=source.get("max_files",256)
+            if type(max_files) is not int or not 1<=max_files<=8192:raise ValueError("FileSet limit must be 1–8192 files")
+            clean.append({"kind":"open","index_url":index,"hosts":sorted({host,*[h.lower() for h in hosts]}),
+                          "selection":selected,"text_field":field,"max_files":max_files,"weight":weight})
+            continue
         if kind not in ("json","csv","direct"):
-            raise ValueError("Source kind must be json, csv, direct, or wikimedia")
+            raise ValueError("Source kind must be open, json, csv, direct, wikimedia, or huggingface")
         index = source.get("index_url",source.get("url"))
         host = url_host(index)
         hosts = source.get("download_hosts",source.get("hosts",[]))
@@ -350,6 +366,9 @@ def discover_source(source,fetcher):
     if source["kind"]=="huggingface":
         import hf_corpus
         return hf_corpus.discover(source,fetcher)
+    if source["kind"]=="open":
+        import open_catalog
+        return open_catalog.discover(source,fetcher)
     return discover_catalog(source,fetcher)
 
 
@@ -362,21 +381,32 @@ def hash_file(path):
     return h.hexdigest(),size
 
 
-def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda:False):
+class DownloadBudgetExceeded(ValueError):
+    def __init__(self,message,consumed=0):
+        super().__init__(message)
+        self.consumed=consumed
+
+
+def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda:False, *, max_bytes=None):
     """Resumable raw cache. Only complete verified files become parser inputs."""
     raw_dir=Path(raw_dir)
     raw_dir.mkdir(parents=True,exist_ok=True)
-    key=hashlib.sha256(json.dumps([item["url"],item.get("sha256"),item.get("size_bytes")]).encode()).hexdigest()
+    identity=[item["url"],item.get("sha256"),item.get("size_bytes")]
+    if item.get("snapshot") and not item.get("sha256"):identity.append(item["snapshot"])
+    key=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     dest=raw_dir/key
     meta=raw_dir/(key+".json")
     part=raw_dir/(key+".part")
     pmeta=raw_dir/(key+".part.json")
     expected=item.get("sha256") or ""
     size=item.get("size_bytes")
+    cap=min(MAX_RAW,max_bytes) if max_bytes is not None else MAX_RAW
+    if cap<=0 or (size is not None and size>cap):raise DownloadBudgetExceeded("Origin exceeds remaining download budget")
     if dest.is_file() and meta.is_file():
         saved=json.loads(meta.read_text())
         digest,n=hash_file(dest)
         if saved.get("sha256")==digest and saved.get("size_bytes")==n and (not expected or expected==digest) and (size is None or n==size):
+            if n>cap:raise DownloadBudgetExceeded("Cached origin exceeds remaining download budget")
             progress(phase="raw_cache",url=item["url"],downloaded_bytes=n)
             return dest,digest
     if size is not None and shutil.disk_usage(raw_dir).free < max(0,size-(part.stat().st_size if part.exists() else 0))+64*CHUNK:
@@ -384,6 +414,7 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
     for attempt in range(5):
         if cancelled(): raise InterruptedError("Corpus build cancelled")
         offset=part.stat().st_size if part.exists() else 0
+        if offset>cap:raise DownloadBudgetExceeded("Partial origin exceeds remaining download budget")
         old=json.loads(pmeta.read_text()) if pmeta.is_file() else {}
         validator=old.get("etag") or old.get("last_modified")
         if offset and not (expected or validator):
@@ -396,6 +427,10 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
         try:
             with fetcher.open(item["url"],headers) as response:
                 status=getattr(response,"status",200)
+                # A catalogue entry can link to a landing or authentication
+                # page rather than the claimed data. Never train on its HTML.
+                if str(response.headers.get("Content-Type","")).lower().split(";")[0].strip() in ("text/html","application/xhtml+xml"):
+                    raise ValueError("Origin returned an HTML landing/login page, not the selected text artifact")
                 if status==206:
                     match=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",response.headers.get("Content-Range",""))
                     if not match or int(match.group(1))!=offset or (size is not None and int(match.group(3))!=size):
@@ -408,16 +443,22 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
                     raise ValueError(f"Unexpected origin status {status}")
                 if size is not None and total is not None and total!=size:
                     raise ValueError("Origin length differs from catalog")
-                if total is not None and total>MAX_RAW: raise ValueError("Origin exceeds raw file cap")
+                if total is not None and total>cap:raise DownloadBudgetExceeded("Origin exceeds remaining download budget")
                 atomic_json(pmeta,{"etag":response.headers.get("ETag"),"last_modified":response.headers.get("Last-Modified")})
                 count=offset;last=0
                 with part.open("ab" if offset else "wb") as out:
                     while True:
                         if cancelled(): raise InterruptedError("Corpus build cancelled")
-                        chunk=response.read(CHUNK)
+                        if count>=cap:
+                            if total is not None and count==total:break
+                            # Unknown-length responses cannot be probed beyond
+                            # the budget; conservatively stop at its boundary.
+                            raise DownloadBudgetExceeded("Origin reached remaining download budget",count)
+                        chunk=response.read(min(CHUNK,cap-count))
                         if not chunk:break
                         count+=len(chunk)
-                        if count>MAX_RAW or (total is not None and count>total): raise ValueError("Raw file exceeded expected size")
+                        if count>cap:raise DownloadBudgetExceeded("Origin exceeded remaining download budget",count)
+                        if total is not None and count>total: raise ValueError("Raw file exceeded expected size")
                         out.write(chunk)
                         if time.monotonic()-last>=2:
                             progress(phase="download",url=item["url"],downloaded_bytes=count,download_total=total,download_rate=round((count-offset)/max(.001,time.monotonic()-started)))
@@ -520,7 +561,12 @@ def records(path,item):
         return
     opener=gzip.open if fmt.endswith(".gz") else bz2.open if fmt.endswith(".bz2") else open
     with opener(path,"rt",encoding="utf-8-sig",errors="replace") as f:
-        if fmt.startswith("jsonl"):
+        if fmt.startswith("csv"):
+            reader=csv.DictReader(f)
+            if item["text_field"] not in (reader.fieldnames or []):raise ValueError("CSV text column missing")
+            for row in reader:
+                if isinstance(row.get(item["text_field"]),str):yield {**row,"text":row[item["text_field"]]}
+        elif fmt.startswith("jsonl"):
             while True:
                 line=f.readline(MAX_RECORD+1)
                 if not line:break
@@ -585,7 +631,7 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
         doc={"text":body,"id":rowid,"document_id":rowid,"language":lang or "unknown","license":license_,
              "source_url":provenance_url(row.get("source_url") or row.get("url") or item["url"],item["url"]),
              "source_sha256":raw_sha,"title":str(row.get("title",""))[:300],"revision":str(row.get("revision",""))[:100],
-             "origin_verification":row.get("origin_verification","full-file")}
+             "origin_verification":row.get("origin_verification","full-file"),"attribution":str(row.get("attribution") or item.get("attribution",""))[:300]}
         return digest,n,(license_,lang or "unknown"),doc
     def write_candidate(c):
         nonlocal fh,raw_fh,tmp,file_bytes,encoded_bytes,tile_docs,group,total,docs,dup
@@ -670,13 +716,21 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                     flush_pending()
                     if raw_used>=limit:break
                     continue
-                if raw_limit is not None and (item.get("size_bytes") is None or item["size_bytes"]>raw_limit-raw_used):
+                if raw_limit is not None and (item.get("size_bytes") is not None and item["size_bytes"]>raw_limit-raw_used):
                     progress(phase="download_limit",message="Origin file exceeds remaining download budget")
                     continue
-                raw,sha=download(item,raw_dir,fetcher,progress,cancelled)
+                try:
+                    raw,sha=download(item,raw_dir,fetcher,progress,cancelled,max_bytes=None if raw_limit is None else raw_limit-raw_used)
+                except DownloadBudgetExceeded as ex:
+                    raw_used+=ex.consumed
+                    progress(phase="download_limit",message=str(ex),downloaded_bytes=raw_used)
+                    if ex.consumed:break
+                    # Header/cache size rejected before a data transfer. Another
+                    # smaller selected resource may still fit the budget.
+                    continue
                 raw_used+=raw.stat().st_size
                 origin.append({"url":item["url"],"sha256":sha,"publisher_verified":bool(item.get("sha256")),
-                               "size_bytes":raw.stat().st_size,"license":item["license"],"snapshot":item.get("snapshot")})
+                               "size_bytes":raw.stat().st_size,"license":item["license"],"snapshot":item.get("snapshot"),"index_sha256":item.get("index_sha256"),"attribution":item.get("attribution","")})
                 progress(phase="clean",clean_bytes=total,url=item["url"],documents=docs)
                 for row in records(raw,item):
                     if cancelled():raise InterruptedError("Corpus build cancelled")

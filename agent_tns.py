@@ -229,11 +229,14 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     },
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect actual clean corpus size and background acquisition progress."},
+    {"id":"corpus inspect","mode":"write","external":True,"topic":"corpus","aliases":(),
+     "usage":"tns corpus inspect <public HTTPS catalogue or manifest URL> [--query <query>] [--text-field <column>]",
+     "summary":"Inspect anonymous Croissant/CKAN metadata. Select eligible resources by id and pin; explicit download hosts. No file acquisition."},
     {"id":"corpus prepare","mode":"write","external":True,"topic":"corpus","aliases":(),
      "usage":"tns corpus prepare [--target-gb <clean GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
-     "summary":"Prepare the saved Hub source mix through distributed revision-pinned Parquet range acquisition. Wait for completion, then activate. No training starts."},
+     "summary":"Prepare the saved source mix through distributed pinned acquisition (including optional legacy Hub). Wait for completion, then activate. No training starts."},
     {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus build [--target-gb <GB>] [--download-gb <maximum raw GB>] [--worker <name>] [--language <code>] [--wiki <wiki>] [--date <latest|YYYY-MM-DD>] [--sources-json <JSON>]",
+     "usage":"tns corpus build [--target-gb <GB>] [--download-gb <maximum raw GB>] [--worker <name>] [--language <code>] [--wiki <wiki>] [--date <latest|YYYY-MM-DD>] [--sources-json <JSON>] [--preserve-mix]",
      "summary":"Pin a source manifest and dispatch resumable corpus preparation to enabled updated workers; does not activate data or start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
@@ -697,6 +700,10 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--limit", type=int, default=12)
     elif cmd_id == "corpus status":
         p.add_argument("--id",default="")
+    elif cmd_id == "corpus inspect":
+        p.add_argument("catalog_url")
+        p.add_argument("--query",default="")
+        p.add_argument("--text-field",default="text")
     elif cmd_id == "corpus prepare":
         p.add_argument("--target-gb",type=float,default=None)
         p.add_argument("--download-gb",type=float,default=None)
@@ -709,6 +716,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--wiki",default="dewiki")
         p.add_argument("--date",default="latest")
         p.add_argument("--sources-json",default="")
+        p.add_argument("--preserve-mix",action="store_true",default=False)
     elif cmd_id in ("corpus activate","corpus resume","corpus cancel"):
         p.add_argument("id")
         if cmd_id=="corpus activate":

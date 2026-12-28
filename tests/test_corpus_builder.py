@@ -114,7 +114,8 @@ def test_wikimedia_v2_discovers_completed_snapshot_and_strips_wikitext(tmp_path)
     assert out[0]["source_url"]=="https://de.wikipedia.org/w/index.php?oldid=42"
 
 
-def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch):
+@pytest.mark.parametrize("open_source",[False,True])
+def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch,open_source):
     import time
     import config
     import core
@@ -143,10 +144,18 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(server_state,"settings",cfg)
     monkeypatch.setattr(server_state,"active",{})
     monkeypatch.setattr(server_state,"jobs",{})
-    monkeypatch.setattr(server_state,"nodes",{"worker":{"seen":time.time(),"protocol":3,"device":"cpu"}})
+    monkeypatch.setattr(server_state,"nodes",{"worker":{"seen":time.time(),"protocol":5 if open_source else 3,"device":"cpu"}})
     monkeypatch.setattr(server_state,"active_run_id",None)
     monkeypatch.setattr(server_state,"merge_running",False)
     origin,src,_=make_origin()
+    if open_source:
+        import open_catalog
+        root="https://catalog.example.org"
+        raw=origin.objects[root+"/data.jsonl.gz"]
+        desc={"@context":{},"name":"Fixture","inLanguage":"de","license":"cc0","distribution":[{"@type":"cr:FileObject","@id":"data","contentUrl":root+"/data.jsonl.gz","sha256":hashlib.sha256(raw).hexdigest(),"contentSize":len(raw)}]}
+        url=root+"/croissant.json";origin.objects[url]=json.dumps(desc).encode()
+        f=open_catalog.preview(url,fetcher=factory(origin)({"catalog.example.org"}))["files"][0]
+        src={"kind":"open","index_url":url,"selection":{"data":f["pin"]},"download_hosts":["catalog.example.org"]}
     import prepared_peer, corpus_worker
     real_plan=server_corpus.discover_plan
     monkeypatch.setattr(server_corpus,"discover_plan",lambda spec,**kw:real_plan(spec,fetcher_factory=factory(origin),**kw))
@@ -154,7 +163,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"builder-worker"/".tensornets")
     client=server.app.test_client();headers={"X-Token":server_state.TOKEN}
     assert client.post("/api/data/builder",json={"action":"start"}).status_code==403
-    response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":{"target_bytes":2_000_000,"tile_bytes":1024*1024,"language":"de","sources":[src]}})
+    response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":{"target_bytes":2_000_000,"tile_bytes":1024*1024,"language":"de","sources":[src],**({"preserve_mix":True,"max_download_bytes":1024**2} if open_source else {})}})
     assert response.status_code==200,response.data
     jid=response.json["id"]
     deadline=time.monotonic()+15
@@ -164,7 +173,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
             assert response.status_code==200,response.data
             return response.data
     while time.monotonic()<deadline:
-        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":3,"device":"cpu","corpus_protocol":1,"corpus_peer":peer.advertise()}))
+        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":5 if open_source else 3,"device":"cpu","corpus_protocol":3 if open_source else 1,"corpus_peer":peer.advertise()}))
         if poll.get("corpus_job"):
             corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
         state_now=client.get("/api/data/builder?id="+jid,headers=headers).json
@@ -184,6 +193,11 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     assert response.status_code==200,response.data
     assert server_training.corpus_ready()
     training=server_state.settings["training"]
+    if open_source:
+        with monkeypatch.context() as m:
+            m.setattr(server_corpus,"start",lambda spec:spec)
+            rep=server_corpus.prepare_configured(target_bytes=2_000_000,max_download_bytes=1024**2)
+            assert rep["sources"][0]["kind"]=="open" and rep["sources"][0]["selection"]==src["selection"]
     assert training["hf_dataset"]["val_ratio"]==0.1 and training["hf_dataset"]["seed"]==27
     token=tokenizer.ByteTokenizer()
     manifest=data_providers.build_dataset_manifest(training,token.sha256(),0,2)
@@ -193,7 +207,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     rid=result["run_id"]
     assert (run/rid/"tokenizer.json").is_file()
     assert json.loads((run/rid/"run.json").read_text())["tokenizer_source"]=="prepared-corpus-sample"
-    job=client.post("/api/poll",json={"name":"worker","protocol":3,"device":"cpu"},headers=headers).json["job"]
+    job=client.post("/api/poll",json={"name":"worker","protocol":5 if open_source else 3,"device":"cpu"},headers=headers).json["job"]
     digest=manifest["sources"][0]["tiles"][0]["sha256"]
     path=f"/api/runs/{rid}/prepared/{digest}"
     assert client.get(path).status_code==403
@@ -228,7 +242,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     core.verify_checkpoint_arch(core.inspect_checkpoint_file(checkpoint)[0],training)
     assert any((worker/".tensornets"/"dataset_cache").iterdir())
     # Prepared provenance contains original publisher record ID/hash.
-    ledgers=list((worker/"run"/rid/"hf_cache").rglob("provenance.jsonl"))
+    ledgers=list((worker/"run"/rid/"dataset_provenance").glob("*.provenance.jsonl")) if open_source else list((worker/"run"/rid/"hf_cache").rglob("provenance.jsonl"))
     assert ledgers and "source_sha256" in ledgers[0].read_text()
 
 

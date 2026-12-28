@@ -548,7 +548,7 @@ def main():
                 pending_done = None
             if a.stop_file and Path(a.stop_file).exists():
                 break
-            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":2 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
+            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":3 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
             assignment = data.get("assignment")
             if assignment != last_assignment:
                 print("Panel assignment:", assignment, flush=True)

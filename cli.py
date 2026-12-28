@@ -1095,11 +1095,13 @@ def cmd_corpus(args):
         out=_cli_coord_request(url,config.token(),"GET","/api/data/builder"+("?id="+quote(args.id,safe="") if args.id else ""))
     else:
         payload={"action":"start" if act=="build" else act}
-        if act=="build":
+        if act=="inspect":
+            payload.update(url=args.catalog_url,query=args.query,text_field=args.text_field)
+        elif act=="build":
             sources=json.loads(args.sources_json) if args.sources_json else [{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}]
             target=round(args.target_gb*1e9)
             limit=round(args.download_gb*1e9) if args.download_gb is not None else min(64*1024**3,max(512*1024**2,target*8))
-            payload["spec"]={"target_bytes":target,"max_download_bytes":limit,"language":args.language,"sources":sources,"worker":args.worker}
+            payload["spec"]={"target_bytes":target,"max_download_bytes":limit,"language":args.language,"sources":sources,"worker":args.worker,"preserve_mix":args.preserve_mix or any(isinstance(x,dict) and x.get("kind")=="open" for x in sources)}
         elif act=="prepare":
             if args.worker:payload["worker"]=args.worker
             if args.target_gb is not None:payload["target_bytes"]=round(args.target_gb*1e9)
@@ -1852,12 +1854,18 @@ def build_parser():
     cb.add_argument("--wiki",default="dewiki")
     cb.add_argument("--date",default="latest")
     cb.add_argument("--sources-json",default="")
+    cb.add_argument("--preserve-mix",action="store_true")
     cb.set_defaults(func=cmd_corpus)
     cp=corpus_sub.add_parser("prepare",help="Prepare the saved remote dataset mix")
     cp.add_argument("--target-gb",type=float,default=None)
     cp.add_argument("--download-gb",type=float,default=None)
     cp.add_argument("--worker",default=None)
     cp.set_defaults(func=cmd_corpus)
+    ci=corpus_sub.add_parser("inspect",help="Inspect anonymous Croissant/CKAN public metadata")
+    ci.add_argument("catalog_url")
+    ci.add_argument("--query",default="")
+    ci.add_argument("--text-field",default="text")
+    ci.set_defaults(func=cmd_corpus)
     cs=corpus_sub.add_parser("status")
     cs.add_argument("--id",default="")
     cs.set_defaults(func=cmd_corpus)
