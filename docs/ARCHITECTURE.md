@@ -250,8 +250,24 @@ config file  ->  CLI flags  ->  HTTP API  ->  Web UI
 
 - `GET /api/schema` returns the field list with type, range, default, preset values and a short
   help text. The UI builds its forms from it, so a new field appears in the UI without hand-written HTML.
-- `GET/PUT /api/training` reads and writes the resolved training config (rejected with `409`
-  while a run is active, unless the change only affects a future run).
+- `GET /api/training` returns the resolved config, the server-computed
+  architecture hash and manifest, and whether the current training recipe differs
+  from an existing run's pinned recipe.
+- `POST/PUT /api/training` accepts existing partial/full training patches for
+  CLI, Harness, MCP and Data; the unified editor submits one transaction:
+  `{"architecture": <ArchitectureSpec>, "training": {"hyperparameters": {...},
+  "model": {"grad_checkpointing": true}, "preset": "custom"}}`.
+  This validates backend compatibility and the architecture manifest before
+  writing either part. The preset field is a label, not a destructive legacy
+  preset application. A compatible tokenizer file and the data-owned split
+  remain unchanged; architecture changes that invalidate the tokenizer type or
+  vocabulary clear its old file. The editor never writes hardware or data.
+- `/api/arch use`, explicit `/api/presets/apply` and wizard preset application
+  reuse the same validation/persistence transaction. Configuration mutations
+  are rejected while jobs, the pipeline, merge or inference are active. An
+  architecture or effective dataset change detaches (but never deletes) the
+  previous run; recipe changes apply to the next run and detach empty runs.
+  An already trained run retains its pinned recipe on resume.
 - CLI mirrors the same keys: `tensornets config show`, `tensornets config set training.model.n_layers 6`,
   `tensornets config preset laptop-cpu`, plus flags such as `--preset`, `--steps`, `--seed`,
   `--device`. A CLI module (`cli.py`) is new; `server.py` and `node.py` keep their current flags.

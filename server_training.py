@@ -385,6 +385,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
             raise ValueError(
                 f"Cannot resume run {rid}: arch_hash {meta['arch_hash'][:12]} does not match the current architecture {ah[:12]}"
             )
+        _assert_run_corpus_unchanged(rid, meta["training"])
         rdir = run_dir_for(rid)
         if rid != "legacy":
             rdir.mkdir(parents=True, exist_ok=True)
@@ -771,6 +772,20 @@ def _run_metrics_payload(run_id):
 # Unified job queueing & end-to-end training pipeline controller
 # ---------------------------------------------------------------------------
 
+def _assert_run_corpus_unchanged(run_id, training):
+    """Refuse to mix checkpoints with a replaced local corpus.
+
+    The explicit resume path uses the run's pinned training settings, not the
+    newly selected data provider. Legacy runs have no pinned corpus digest.
+    HF runs already pin their remote source manifests separately.
+    """
+    if run_id == "legacy" or is_hf_provider(training):
+        return
+    original = load_run_meta(run_id).get("corpus_sha256")
+    if original and corpus_sha256(training) != original:
+        raise ValueError(f"Run {run_id} has a different pinned corpus. Restore the original data or start a new run.")
+
+
 def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     """Validate and queue a trunk, expert, baseline, or merge job.
 
@@ -801,6 +816,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             if server_state.merge_running or server_state.active or server_state.jobs or server_state.inference_lock.locked():
                 return {"error": "Wait for running jobs to finish"}, 409
             rid = server_state.active_run_id
+            _assert_run_corpus_unchanged(rid, load_run_meta(rid)["training"])
             event_id = job_events.begin("merge", run_id=rid, type="merge")
             server_state.merge_running = True
             server_state.merge_event_id = event_id
@@ -845,13 +861,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         label = f"expert{slot}" if typ == "expert" else typ
         if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
             return {"error": "This part of the model is already training"}, 409
-        default_steps = {
-            "trunk": t["hyperparameters"]["steps"]["trunk"],
-            "expert": t["hyperparameters"]["steps"]["expert"],
-            "baseline": config.baseline_steps(t),
-        }[typ]
-        steps = d.get("steps", default_steps)
-        if type(steps) is not int or not 1 <= steps <= 500_000:
+        explicit_steps = d.get("steps")
+        if "steps" in d and (type(explicit_steps) is not int or not 1 <= explicit_steps <= 500_000):
             raise ValueError("Steps: 1–500000")
         resume_flag = d.get("resume", False)
         resume_run_id = d.get("resume_run_id")
@@ -892,6 +903,16 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             else:
                 rid, rdir_active, run_training = ensure_active_run()
                 resumed = run_has_artifacts(rdir_active)
+        if (resumed or resume_flag) and not resume_run_id:
+            _assert_run_corpus_unchanged(rid, run_training)
+        default_steps = {
+            "trunk": run_training["hyperparameters"]["steps"]["trunk"],
+            "expert": run_training["hyperparameters"]["steps"]["expert"],
+            "baseline": config.baseline_steps(run_training),
+        }[typ]
+        steps = explicit_steps if "steps" in d else default_steps
+        if type(steps) is not int or not 1 <= steps <= 500_000:
+            raise ValueError("Steps: 1–500000")
         start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot}
         record_run_corpus_ref(rdir_active)
         run_training_copy = copy.deepcopy(run_training)
@@ -986,6 +1007,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     if dataset_manifest is not None:
         job_payload["dataset_manifest"] = dataset_manifest
     with server_state.lock:
+        if server_state.active_run_id != rid or server_state.settings["training"] != t:
+            return {"error": "Configuration changed during job preparation; review and start again"}, 409
         import server_corpus
         if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
             return {"error": "Worker or merge is busy"}, 409
@@ -1781,6 +1804,10 @@ def record_run_corpus_ref(rdir):
         active = active_managed_corpus()
         data = json.loads(meta_file.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
+            return
+        # Never overwrite the provenance of a frozen run on explicit resume
+        # merely because a different corpus is selected in the editor now.
+        if not active or (data.get("corpus_sha256") and active.get("sha256") != data["corpus_sha256"]):
             return
         before = json.dumps(data, sort_keys=True)
         ref = active.get("ref") if active else ""

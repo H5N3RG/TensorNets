@@ -466,7 +466,7 @@ def result(job_id):
     path=job_dir(job_id)/"result.json"
     if not path.is_file():raise ValueError("Build has no completed manifest")
     return _read(path)
-def activate(job_id,budget=None,allow_partial=False):
+def activate(job_id,budget=None,allow_partial=False, *, val_ratio=None, seed=None, tokenizer_path=None):
     st=status(job_id)
     if st["status"] not in ("complete","underfilled"):
         raise ValueError("Wait for the corpus builder to finish")
@@ -479,22 +479,20 @@ def activate(job_id,budget=None,allow_partial=False):
         if not registry._verify_file(path,tile) and not locations(tile):
             raise ValueError("Prepared corpus tile unavailable; reconnect its owner worker")
     with server_state.lock:
-        if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
-            raise ValueError("Cannot activate a corpus while training or merge is active")
+        import server_training_config
+        server_training_config.guard_locked()
         training=copy.deepcopy(server_state.settings["training"])
         if len(source["tiles"])<len(training["experts"]):
             raise ValueError("Prepared corpus has fewer tiles than expert slots; use a larger corpus or smaller tiles")
         training["data_provider"]="huggingface"
         training["hf_dataset"]={**training["hf_dataset"],"sources":[source],"mode":"distributed"}
         if budget is not None:training["hf_dataset"]["token_budget"]=budget
+        if val_ratio is not None:training["hf_dataset"]["val_ratio"]=val_ratio
+        if seed is not None:training["hf_dataset"]["seed"]=seed
+        if tokenizer_path is not None:training["tokenizer"]["path"]=tokenizer_path
         training=config.validate_training(training)
-        config.save({**server_state.settings,"training":training})
-        server_state.settings["training"]=training
         # A new data selection must never silently attach experts to an old run.
-        server_state.active_run_id=None
-        server_state.curves.clear()
-        server_state.result.clear()
-        server_state.result["status"]="Not merged yet."
+        server_training_config.commit_locked({**server_state.settings,"training":training},reset_run=True)
     server_state.event("Corpus Builder",f"Prepared corpus {job_id} activated; start a fresh training run",category="dataset",code="corpus_activated")
     return {"id":job_id,"clean_bytes":report["clean_bytes"],"tiles":report["tiles"],"token_budget":training["hf_dataset"]["token_budget"]}
 

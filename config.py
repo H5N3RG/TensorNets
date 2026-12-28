@@ -1521,16 +1521,20 @@ def apply_preset(cfg, name):
         for k, v in rp['hardware'].items():
             hw[k] = v
         cfg['hardware'] = hw
-    n = len(cfg['training']['experts'])
-    workers = {}
-    for wn, pref in (cfg.get('workers') or {}).items():
+    cfg['workers'] = reconcile_worker_slots(cfg.get('workers', {}), len(cfg['training']['experts']))
+    return cfg
+
+
+def reconcile_worker_slots(workers, n):
+    """Copy worker preferences, disabling assignments outside the expert list."""
+    out = {}
+    for wn, pref in workers.items():
         wp = dict(pref)
         if wp.get('slot') is not None and wp['slot'] >= n:
             wp['slot'] = None
             wp['enabled'] = False
-        workers[wn] = wp
-    cfg['workers'] = workers
-    return cfg
+        out[wn] = wp
+    return out
 
 
 KEY_ALIASES = {

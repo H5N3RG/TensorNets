@@ -2288,41 +2288,9 @@ body.tile-dragging-resize * {
   margin: 14px 0;
 }
 
-.infer-model-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 185px;
-  overflow-y: auto;
-}
-
-.infer-model-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface2);
-  font-size: 12px;
-}
-
-.infer-model-row.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.infer-model-info {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.infer-model-info b {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+#infer-model-info {
+  overflow-wrap: anywhere;
+  margin: 8px 0;
 }
 
 .infer-param-label {
@@ -2556,8 +2524,8 @@ body.tile-dragging-resize * {
 .log-details { color:#92b3a5; font-size:11px; margin:2px 0 0 4px; }
 .log-line.DEBUG { border-color:#759782; }
 
-/* Architecture Studio: independent of draggable training cards. */
-#page-architecture {container-type:inline-size;container-name:architecture;}
+/* Unified Training Configuration, separate from runtime status and data. */
+#page-training {container-type:inline-size;container-name:architecture;}
 .arch-intro { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-start; justify-content:space-between; }
 .arch-intro > div:first-child { flex:1 1 400px; }
 .arch-intro h2 { margin:0; font-size:clamp(1.2rem,2.1vw,1.8rem); letter-spacing:-.03em; }
@@ -2608,3 +2576,16 @@ body.tile-dragging-resize * {
 @container architecture (max-width:960px){.arch-studio{grid-template-columns:minmax(160px,.62fr) minmax(260px,1.5fr);}.arch-results{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));}}
 @container architecture (max-width:580px){.arch-studio{grid-template-columns:minmax(0,1fr);}.arch-results{grid-column:auto;grid-template-columns:minmax(0,1fr);}.arch-expert-row{grid-template-columns:minmax(55px,1fr) minmax(55px,.7fr) auto;}}
 @supports not (container-type:inline-size){@media(max-width:1250px){.arch-studio{grid-template-columns:minmax(0,1fr);}.arch-results{grid-column:auto;grid-template-columns:minmax(0,1fr);}}}
+
+.arch-library hr {border:0;border-top:1px solid var(--line);margin:16px 0;}
+.arch-library h3, .training-applied h3 {margin:8px 0;font-size:13px;}
+.training-stage-fields {display:grid;gap:8px;margin:10px 0;}
+.training-stage {padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0;}
+.training-stage legend {font-size:12px;font-weight:600;color:var(--muted);}
+.training-stage .arch-field-grid {margin:0;}
+.training-applied {border-top:1px solid var(--line);margin-top:12px;padding-top:6px;overflow-wrap:anywhere;}
+#training-dirty {display:inline-flex;margin:10px 6px 6px 0;}
+#training-dirty[hidden] {display:none;}
+#training-recipe .field {gap:4px;}
+#training-recipe label:has(input[type="checkbox"]) {display:flex;flex-wrap:wrap;align-items:center;}
+#training-recipe input[type="checkbox"] {width:auto;}

@@ -347,14 +347,14 @@ class UiSanityTest(unittest.TestCase):
 
     def test_phase2_ui_elements_and_no_three_expert_hardcoding(self):
         for needle in (
-            'data-page="training"', 'id="page-training"', 'id="preset-cards"', 'id="training-advanced"',
-            'id="training-experts"', 'id="expert-add"', 'id="training-arch-hash"', 'id="training-save"',
+            'data-page="training"', 'id="page-training"', 'id="training-preset"', 'id="training-recipe"',
+            'id="arch-studio-experts"', 'id="arch-add-expert"', 'id="training-saved-hash"', 'id="arch-use"',
             'id="steps-override"', 'id="load-sample"', 'id="arch-experts"',
-            "/api/schema", "/api/presets", "/api/presets/apply", "/api/samples", "/api/corpus/sample",
+            "/api/schema", "/api/presets", "/api/training", "/api/arch", "/api/samples", "/api/corpus/sample",
             "Broker Index", "Load starter corpus",
         ):
             self.assertIn(needle, self.combined, needle)
-        for legacy in ("['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):
+        for legacy in ('id="page-architecture"', 'id="steps-override-workers"', 'id="training-experts"', "/api/presets/apply", "['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):
             self.assertNotIn(legacy, self.combined, legacy)
         markup = re.sub(r"<script[^>]*>.*?</script>", "", self.html, flags=re.S)
         ids = re.findall(r'\sid="([^"]+)"', markup)

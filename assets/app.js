@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={instance:'Instance roles',overview:'Overview',training:'Training',architecture:'Architecture Studio',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
+const titles={instance:'Instance roles',overview:'Overview',training:'Training Configuration',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
@@ -316,6 +316,7 @@ function setNetTab(target){
   else if(target==='address'||target==='security'||target==='bind')openNetDialog('address');
 }
 function page(p) {
+  if(p==='architecture')p='training'; // Legacy navigation alias, not a second editor.
   if(p==='federation') {
     page('network');
     return
@@ -331,8 +332,7 @@ function page(p) {
     loadFederation(false).catch(e=>{if($('fed-config-msg'))$('fed-config-msg').textContent=e.message});
     loadBrokerIndex().catch(()=>{});
   }
-if(p==='training')loadTraining(true).catch(e=>$('training-status').textContent=e.message);
-if(p==='architecture')loadArchitectureStudio().catch(e=>{$('arch-status').textContent=e.message});
+if(p==='training')loadTraining().catch(e=>archStatus(e.message,true));
 if(p==='data'){loadSamples().catch(()=>{});loadHfDataPanel().catch(()=>{});loadCorpusBuilds().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
@@ -495,6 +495,7 @@ $('private-swarm-form').onsubmit=async e=> {
   } catch(e) { $('private-swarm-status').textContent=e.message; }
 };
 $('upload-corpus').onclick=async()=> {
+  if(hfPanelState.dirty){$('sample-status').textContent='Save or discard data configuration before uploading.';return;}
   const f=$('corpus-file').files[0];
   if(!f)return alert('Select a file');
   if(lastState?.corpus_ready&&!confirm('Replace existing corpus?'))return;
@@ -504,36 +505,59 @@ $('upload-corpus').onclick=async()=> {
     if(!r.ok)throw Error(j.error);
     $('corpus-file').value='';
     if(j.upload_id&&$('sample-status'))$('sample-status').textContent=`Corpus uploaded (${Number(j.bytes||0).toLocaleString('en-US')} bytes, ${j.upload_id}).`;
-    tick()
+    await loadHfDataPanel(true);tick()
   }
   catch(e) {
     alert(e.message)
   }
 };
 function stepsOverride() {
-  const a=$('steps-override'),b=$('steps-override-workers');
-  const el=(b&&b.value.trim())?b:a;
+  const el=$('steps-override');
   const raw=el?el.value.trim():'';
   if(!raw)return null;
   const v=Number(raw);
-  if(!Number.isInteger(v)||v<1||v>1000000)throw Error('Steps override must be an integer between 1 and 1,000,000');
+  if(!Number.isInteger(v)||v<1||v>500000)throw Error('Steps override must be an integer between 1 and 500,000');
   return v
 }
+function renderRunControls(s){
+  const select=$('run-worker');
+  if(!select)return;
+  const previous=select.value;
+  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&v.slot!==null&&!v.busy&&!v.corpus_busy);
+  // Use registered names to identify queued work (not a worker-supplied label).
+  const available=workers.filter(([n])=>!s.queued[n]);
+  setHtmlIfChanged(select,available.length?available.map(([n,v])=>`<option value="${esc(n)}">${esc(workerLabel(n))} · slot ${esc(v.slot)}</option>`).join(''):'<option value="">No eligible worker</option>');
+  if(available.some(([n])=>n===previous))select.value=previous;
+  const active=!!(s.roles?.coordinator&&s.corpus_ready&&!s.merge_running&&s.pipeline?.status!=='running');
+  for(const btn of document.querySelectorAll('[data-training-stage]')){
+    const stage=btn.dataset.trainingStage;
+    btn.disabled=!active||!select.value||(stage==='expert'&&!s.files.includes('trunk'));
+  }
+  $('merge').disabled=!active||!s.files.includes('trunk')||Object.keys(s.queued).length>0||Object.values(s.nodes).some(v=>v.busy);
+  $('run-context').textContent=(s.run_id?'Active run: '+s.run_id:'No active run')+(s.corpus_ready?' · Data ready':' · Configure training data first')+(s.run_id&&recipeAppliesToNextRun?' · Updated recipe applies to the next new run.':'');
+}
 async function start(type,node) {
+  const status=$('run-status');
   try {
-    const body={type,node
-  };
-  const steps=stepsOverride();
-  if(steps!==null)body.steps=steps;
-  const resumeBox=$('resume-active-run');
-  if(resumeBox&&resumeBox.checked)body.resume=true;
-  await api('/api/start',body);
-  tick()
+    if((typeof trainingDirty!=='undefined'&&trainingDirty)||(typeof archStudio!=='undefined'&&archStudio.busy))
+      throw Error('Apply or discard your training configuration changes before launching a job.');
+    if(hfPanelState.dirty)throw Error('Save or discard your data configuration changes before launching a job.');
+    const body={type};
+    if(type!=='merge'){
+      if(!node)throw Error('Select an available worker.');
+      body.node=node;
+      const steps=stepsOverride();
+      if(steps!==null)body.steps=steps;
+      if($('resume-active-run').checked)body.resume=true;
+    }
+    const result=await api('/api/start',body);
+    status.textContent='Submitted '+type+(result.run_id?' · '+result.run_id:'')+'.';
+    tick()
+  }catch(e){status.textContent=e.message}
 }
-catch(e) {
-  alert(e.message)
-}
-} $('merge').onclick=()=>start('merge');
+$('merge').onclick=()=>start('merge');
+$('run-worker').onchange=()=>{if(lastState)renderRunControls(lastState)};
+document.querySelectorAll('[data-training-stage]').forEach(btn=>btn.onclick=()=>start(btn.dataset.trainingStage,$('run-worker').value));
 $('nodes').onchange=e=> {
   const row=e.target.closest('.worker');
   if(!row)return;
@@ -541,7 +565,6 @@ $('nodes').onchange=e=> {
 };
 $('nodes').onclick=async e=> {
   const d=e.target.dataset;
-  if(d.t)start(d.t,d.n);
   if(d.save!==undefined) {
     const row=e.target.closest('.worker'),name=row.dataset.name,p=drafts.get(name)||{slot:row.querySelector('select').value===''?null:Number(row.querySelector('select').value),enabled:row.querySelector('input').checked
   };
@@ -558,145 +581,167 @@ $('nodes').onclick=async e=> {
 let inferChatHistory = [];
 let inferOpenaiModels = [];
 let inferFederatedModels = [];
-let inferModelsLoaded = false;
+let inferCatalog = [];
 
 function inferParams() {
   return {
     temperature: Number($('infer-temp').value),
-    max_bytes: Number($('infer-length').value),
+    max_tokens: Number($('infer-length').value),
     top_k: Number($('infer-topk').value),
-    top_p: Number($('infer-topp').value),
     seed: Number($('infer-seed').value),
     system: ($('infer-system').value || '').trim(),
   };
 }
 
-function inferValues() {
-  const p = inferParams();
-  return { prompt: $('infer-prompt').value, temperature: p.temperature, max_bytes: p.max_bytes, top_k: p.top_k, seed: p.seed };
+function inferGenerationOptions(params) {
+  const {temperature, max_tokens, top_k, seed} = params;
+  return {temperature, max_tokens, top_k, seed};
+}
+
+function selectedInferModel() {
+  return inferCatalog.find(m => m.id === $('infer-model').value);
+}
+
+function shellQuote(value) {
+  return "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
 }
 
 function updateInferConfigSummary() {
   const p = inferParams();
-  const model = $('infer-model').value || 'No model';
-  const shortModel = model.includes(':') ? model.split(':').pop() : model;
-  $('infer-cfg-pill').textContent = shortModel + ' · T=' + p.temperature.toFixed(1) + ' · max ' + p.max_bytes;
+  const model = selectedInferModel();
+  const shortModel = model?.variant || 'No model';
+  $('infer-cfg-pill').textContent = shortModel + ' · T=' + p.temperature.toFixed(1) + ' · max ' + p.max_tokens;
   $('infer-temp-val').textContent = p.temperature.toFixed(1);
-  $('infer-length-val').textContent = String(p.max_bytes);
-  const origin = window.location.origin;
-  $('infer-api-url').textContent = origin + '/v1/chat/completions';
-  const apiModel = model && model !== 'No model' ? (model.includes(':') ? model : 'tensornets:' + model) : 'tensornets:merged';
+  $('infer-length-val').textContent = String(p.max_tokens);
+  const remote = model?.source === 'federated';
+  const endpoint = remote ? model.base_url + '/chat/completions' : window.location.origin + '/v1/chat/completions';
+  $('infer-api-url').textContent = endpoint;
+  $('infer-api-note').textContent = remote
+    ? 'Discovered remote Coordinator. Connect directly using its own token. The local playground and local token are not forwarded.'
+    : 'Connect an OpenAI-compatible client (Open WebUI, curl, Python SDK) to this Coordinator using its server token.';
   $('infer-api-curl').textContent = [
-    'curl -s ' + origin + '/v1/chat/completions \\',
-    '  -H "Authorization: Bearer $TENSORNETS_TOKEN" \\',
+    'curl -s ' + shellQuote(endpoint) + ' \\',
+    '  -H "Authorization: Bearer $' + (remote ? 'REMOTE_TENSORNETS_TOKEN' : 'TENSORNETS_TOKEN') + '" \\',
     '  -H "Content-Type: application/json" \\',
-    '  -d ' + JSON.stringify(JSON.stringify({
-      model: apiModel,
+    '  -d ' + shellQuote(JSON.stringify({
+      model: model?.apiModel || 'tensornets:merged',
       messages: [
         ...(p.system ? [{ role: 'system', content: p.system }] : []),
         { role: 'user', content: 'Once upon a time' }
       ],
-      temperature: p.temperature,
-      max_tokens: p.max_bytes,
-      top_k: p.top_k,
-      seed: p.seed,
+      ...inferGenerationOptions(p),
     }))
   ].join('\n');
 }
 
+// Active variants and the historical /v1 catalogue share one selection list.
+// The active alias is never duplicated beside its run-qualified model ID.
 function buildInferCatalog(s) {
-  const localModels = (s && s.inference_models) || [];
   const selectedRun = $('infer-run-select').value || 'active';
+  const activeRun = s?.run_id;
   const items = [];
   const seen = new Set();
+  const add = m => {
+    if (!m.id || seen.has(m.id)) return;
+    seen.add(m.id);
+    items.push(m);
+  };
 
-  if (selectedRun === 'active' || !inferOpenaiModels.length) {
-    for (const m of localModels) {
-      if (seen.has(m.id)) continue;
-      seen.add(m.id);
-      items.push({
-        id: m.id,
-        label: m.label || m.id,
-        run_id: (s && s.run_id) || 'active',
+  if (selectedRun === 'active' || selectedRun === 'all' || selectedRun === activeRun) {
+    for (const m of s?.inference_models || []) {
+      const qualified = activeRun ? activeRun + ':' + m.id : 'tensornets:' + m.id;
+      const shape = s?.training?.model;
+      add({
+        id: qualified,
+        apiModel: qualified,
+        label: (m.label || m.id) + ' · active',
+        run_id: activeRun || 'active',
         variant: m.id,
         source: 'local',
-        arch: (s && s.training) ? (s.training.d_model + 'd · ' + s.training.layers + 'L · ' + (s.training.experts || []).length + ' exp') : 'Local run',
+        arch: shape ? shape.d_model + 'd · ' + shape.n_layers + 'L · ' + (s.training.experts || []).length + ' exp' : 'Local run',
       });
     }
   }
 
   for (const m of inferOpenaiModels) {
+    // /v1/models advertises an alias and a concrete ID for each active model.
+    // Use the concrete ID only, including when there is currently no active run.
+    if (!m.run_id || m.id !== m.run_id + ':' + m.variant) continue;
+    if (selectedRun === 'active' && m.run_id !== activeRun) continue;
     if (selectedRun !== 'active' && selectedRun !== 'all' && m.run_id !== selectedRun) continue;
-    if (selectedRun === 'active' && m.id.startsWith('tensornets:') && seen.has(m.variant)) continue;
-    if (seen.has(m.id)) continue;
-    seen.add(m.id);
-    items.push({
+    add({
       id: m.id,
-      label: m.run_id ? (m.variant + ' (' + m.run_id + ')') : m.id,
-      run_id: m.run_id || '',
-      variant: m.variant || m.id,
+      apiModel: m.id,
+      label: m.variant + ' (' + m.run_id + ')',
+      run_id: m.run_id,
+      variant: m.variant,
       source: 'checkpoint',
       arch: m.arch_hash ? ('arch ' + String(m.arch_hash).slice(0, 8)) : 'Saved checkpoint',
     });
   }
 
-  for (const fm of inferFederatedModels) {
-    const fid = fm.id || fm.model || '';
-    if (!fid || seen.has(fid)) continue;
-    seen.add(fid);
-    items.push({
-      id: fid,
-      label: fid + (fm.peer ? (' · ' + fm.peer) : ' (federated)'),
-      run_id: fm.run_id || '',
-      variant: fm.variant || fid,
-      source: 'federated',
-      arch: fm.peer || 'Federated peer',
-    });
-  }
+  for (const m of inferFederatedModels) add(m);
   return items;
 }
 
-function renderInferModelCards(items, activeId) {
-  const box = $('infer-model-cards');
-  if (!items.length) {
-    setHtmlIfChanged(box, '<div class="small muted">No trained model variants detected yet. Train a run to unlock inference.</div>');
-    return;
+function readFederatedCatalog(response) {
+  const entries = [];
+  for (const net of Array.isArray(response?.networks) ? response.networks : []) {
+    let endpoint;
+    try {
+      const url = new URL(net.base_url);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) continue;
+      endpoint = url.href.replace(/\/+$/, '');
+      if (!endpoint.endsWith('/v1') || endpoint === window.location.origin + '/v1') continue;
+    } catch { continue; }
+    for (const model of Array.isArray(net.models) ? net.models : []) {
+      const modelId = typeof model === 'string' ? model : model?.id;
+      if (!modelId || typeof modelId !== 'string') continue;
+      entries.push({
+        id: 'remote:' + JSON.stringify([net.network_id || endpoint, modelId]),
+        apiModel: modelId,
+        label: modelId + ' · ' + (net.network_name || net.network_id || endpoint) + ' (remote)',
+        run_id: model?.run_id || '',
+        variant: model?.variant || modelId,
+        source: 'federated',
+        arch: net.network_name || net.network_id || endpoint,
+        base_url: endpoint,
+      });
+    }
   }
-  const html = items.map(m => {
-    const active = m.id === activeId;
-    return '<div class="infer-model-row' + (active ? ' is-active' : '') + '">'
-      + '<div class="infer-model-info">'
-      + '<b>' + esc(m.label) + '</b>'
-      + '<span class="small muted">' + esc(m.source) + ' · ' + esc(m.arch) + '</span>'
-      + '</div>'
-      + '<button type="button" class="' + (active ? 'primary' : 'subtle') + ' infer-use-model" data-model-id="' + esc(m.id) + '">' + (active ? 'Active' : 'Use') + '</button>'
-      + '</div>';
-  }).join('');
-  setHtmlIfChanged(box, html);
-}
-
-function setActiveInferModel(id) {
-  if ($('infer-model').value !== id) $('infer-model').value = id;
-  if ($('infer-play-model').value !== id) $('infer-play-model').value = id;
-  updateInferConfigSummary();
-  renderInferModelCards(buildInferCatalog(lastState), id);
+  return entries;
 }
 
 async function loadInferenceCatalog(silent) {
   try {
     const [mRes, fRes] = await Promise.all([
       api('/v1/models').catch(() => ({ data: [] })),
-      api('/api/federation/models').catch(() => ({ models: [] })),
+      api('/api/federation/inference/models').catch(() => ({ networks: [] })),
     ]);
     inferOpenaiModels = Array.isArray(mRes.data) ? mRes.data : [];
-    const fList = Array.isArray(fRes.models) ? fRes.models : (Array.isArray(fRes) ? fRes : []);
-    inferFederatedModels = fList;
-    inferModelsLoaded = true;
-    modelKey = '';
+    inferFederatedModels = readFederatedCatalog(fRes);
     if (lastState) modelControls(lastState);
   } catch (e) {
     if (!silent) $('infer-status').textContent = e.message;
   }
+}
+
+function updateInferSelection(s) {
+  const allowed = !!s?.roles?.coordinator && !s.merge_running;
+  const localModels = s?.inference_models || [];
+  const has = id => localModels.some(m => m.id === id);
+  const model = selectedInferModel();
+  const remote = model?.source === 'federated';
+  $('infer-model').disabled = inferRunning || !inferCatalog.length;
+  $('infer-run-select').disabled = inferRunning;
+  $('infer-button').disabled = inferRunning || !model || remote || !allowed;
+  $('compare-button').disabled = inferRunning || !allowed || !has('trunk') || !has('merged');
+  $('download-model').disabled = !allowed || !has('merged');
+  $('infer-play-pill').textContent = inferRunning ? 'Generating…' : (remote ? 'Remote API only' : (model ? (allowed ? 'Ready' : 'Coordinator busy') : 'No model'));
+  $('infer-model-info').textContent = !model ? 'No model in this view. Check saved runs or train a run.' :
+    (remote ? model.label + ' · ' + model.base_url + ' · use the API example below.' :
+      model.label + ' · run ' + model.run_id + ' · ' + model.arch);
+  updateInferConfigSummary();
 }
 
 function modelControls(s) {
@@ -704,7 +749,7 @@ function modelControls(s) {
   const runSel = $('infer-run-select');
   const prevRun = runSel.value || 'active';
   const runOpts = ['<option value="active">Active run' + (s.run_id ? ' (' + esc(s.run_id) + ')' : '') + '</option>'];
-  if (runs.length > 1) runOpts.push('<option value="all">All saved runs (' + runs.length + ')</option>');
+  if (runs.length) runOpts.push('<option value="all">All saved runs (' + runs.length + ')</option>');
   for (const r of runs) {
     const rid = r.run_id || '';
     if (!rid) continue;
@@ -717,29 +762,16 @@ function modelControls(s) {
     if (Array.from(runSel.options).some(o => o.value === prevRun)) runSel.value = prevRun;
   }
 
-  const catalog = buildInferCatalog(s);
-  const key = JSON.stringify(catalog.map(m => [m.id, m.label]));
+  inferCatalog = buildInferCatalog(s);
+  const key = JSON.stringify(inferCatalog.map(m => [m.id, m.label]));
+  const selector = $('infer-model');
   if (key !== modelKey) {
-    const previous = $('infer-model').value || $('infer-play-model').value;
-    const html = catalog.map(m => '<option value="' + esc(m.id) + '">' + esc(m.label) + '</option>').join('') || '<option value="">No model trained yet</option>';
-    $('infer-model').innerHTML = html;
-    $('infer-play-model').innerHTML = html;
-    if (catalog.some(m => m.id === previous)) {
-      $('infer-model').value = previous;
-      $('infer-play-model').value = previous;
-    }
+    const previous = selector.value;
+    selector.innerHTML = inferCatalog.map(m => '<option value="' + esc(m.id) + '">' + esc(m.label) + '</option>').join('') || '<option value="">No model available</option>';
+    if (inferCatalog.some(m => m.id === previous)) selector.value = previous;
     modelKey = key;
   }
-
-  const allowed = !!s.roles?.coordinator && !s.merge_running;
-  const localModels = s.inference_models || [];
-  const has = id => localModels.some(m => m.id === id);
-  $('infer-button').disabled = inferRunning || !catalog.length || !allowed;
-  $('compare-button').disabled = inferRunning || !allowed || !has('trunk') || !has('merged');
-  $('download-model').disabled = !allowed || !has('merged');
-  $('infer-play-pill').textContent = inferRunning ? 'Generating…' : (catalog.length ? (allowed ? 'Ready' : 'Coordinator busy') : 'No model');
-  renderInferModelCards(catalog, $('infer-model').value);
-  updateInferConfigSummary();
+  updateInferSelection(s);
 }
 
 function renderInferChat() {
@@ -747,7 +779,7 @@ function renderInferChat() {
   if (!inferChatHistory.length) {
     box.innerHTML = '<div class="infer-empty-state">'
       + '<h3>Inference Playground</h3>'
-      + '<p class="small">Send a prompt to test your trained TensorNets model interactively. Adjust temperature, token limit, seed, and model variant in the Configuration card.</p>'
+      + '<p class="small">Send a prompt to test your trained TensorNets model interactively. Select a model above, and adjust generation settings in the Configuration card.</p>'
       + '<div class="infer-quick-chips">'
       + '<button type="button" class="infer-chip" data-infer-prompt="Once upon a time ">Once upon a time</button>'
       + '<button type="button" class="infer-chip" data-infer-prompt="The future of distributed AI is ">Distributed AI</button>'
@@ -835,7 +867,7 @@ async function runInference(models) {
   try {
     for (const id of targets) {
       const t0 = performance.now();
-      const label = (buildInferCatalog(lastState).find(m => m.id === id)?.label) || id;
+      const label = inferCatalog.find(m => m.apiModel === id)?.label || id;
       let replyText = '';
       let metaText = '';
 
@@ -843,15 +875,13 @@ async function runInference(models) {
         const r = await api('/api/infer', {
           prompt: promptText,
           model: id,
-          temperature: p.temperature,
-          max_bytes: p.max_bytes,
-          top_k: p.top_k,
-          seed: p.seed,
+          ...inferGenerationOptions(p),
         });
         const sec = Number(r.seconds) || Math.max(0.001, (performance.now() - t0) / 1000);
-        const speed = (r.generated_bytes / sec).toFixed(1);
+        const generated = r.generated_tokens ?? r.generated_bytes;
+        const speed = (generated / sec).toFixed(1);
         replyText = r.continuation || '';
-        metaText = r.generated_bytes + ' bytes · ' + sec.toFixed(2) + ' s (' + speed + ' B/s) · seed ' + r.seed
+        metaText = generated + ' tokens · ' + sec.toFixed(2) + ' s (' + speed + ' tok/s) · seed ' + r.seed
           + (r.expert_slots && r.expert_slots.length ? ' · experts ' + r.expert_slots.join(', ') : '')
           + (r.prompt_truncated ? ' · prompt truncated to ' + r.context_bytes + ' B' : '');
       } else {
@@ -865,10 +895,7 @@ async function runInference(models) {
         const r = await api('/v1/chat/completions', {
           model: id,
           messages: msgs,
-          max_tokens: p.max_bytes,
-          temperature: p.temperature,
-          top_k: p.top_k,
-          seed: p.seed,
+          ...inferGenerationOptions(p),
         });
         const sec = Math.max(0.001, (performance.now() - t0) / 1000);
         const choice = r.choices && r.choices[0];
@@ -892,15 +919,21 @@ async function runInference(models) {
   }
 }
 
+function submitInference() {
+  const model = selectedInferModel();
+  if (!model || model.source === 'federated' || $('infer-button').disabled) return;
+  runInference([model.apiModel]);
+}
+
 $('infer-form').onsubmit = e => {
   e.preventDefault();
-  runInference([$('infer-model').value || $('infer-play-model').value]);
+  submitInference();
 };
 $('compare-button').onclick = () => runInference(['trunk', 'merged']);
 $('infer-prompt').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
-    runInference([$('infer-model').value || $('infer-play-model').value]);
+    submitInference();
   }
 });
 $('infer-chat-clear').onclick = () => {
@@ -914,18 +947,12 @@ $('infer-chat-messages').addEventListener('click', e => {
   $('infer-prompt').value = chip.dataset.inferPrompt;
   $('infer-prompt').focus();
 });
-$('infer-model').onchange = () => setActiveInferModel($('infer-model').value);
-$('infer-play-model').onchange = () => setActiveInferModel($('infer-play-model').value);
+$('infer-model').onchange = () => updateInferSelection(lastState);
 $('infer-run-select').onchange = () => {
   modelKey = '';
   if (lastState) modelControls(lastState);
 };
 $('infer-models-refresh').onclick = () => loadInferenceCatalog(false);
-$('infer-model-cards').addEventListener('click', e => {
-  const btn = e.target.closest('.infer-use-model');
-  if (!btn) return;
-  setActiveInferModel(btn.dataset.modelId);
-});
 
 $('infer-temp-range').oninput = () => {
   $('infer-temp').value = $('infer-temp-range').value;
@@ -943,7 +970,7 @@ $('infer-length').oninput = () => {
   $('infer-length-range').value = $('infer-length').value;
   updateInferConfigSummary();
 };
-['infer-topk', 'infer-topp', 'infer-seed', 'infer-system'].forEach(id => {
+['infer-topk', 'infer-seed', 'infer-system'].forEach(id => {
   $(id).oninput = () => updateInferConfigSummary();
 });
 $('infer-seed-rand').onclick = () => {
@@ -956,7 +983,6 @@ $('infer-cfg-reset').onclick = () => {
   $('infer-length').value = '128';
   $('infer-length-range').value = '128';
   $('infer-topk').value = '40';
-  $('infer-topp').value = '1.0';
   $('infer-seed').value = '42';
   $('infer-system').value = '';
   updateInferConfigSummary();
@@ -1215,8 +1241,9 @@ function render(s) {
     }
     if(wasHidden!==roleBanner.hidden) requestAnimationFrame(refreshVisibleTileGrids);
   }
-  if($('upload-corpus'))$('upload-corpus').disabled=!s.roles?.coordinator;
-  if($('load-sample'))$('load-sample').disabled=!s.roles?.coordinator;
+  const localData=s.roles?.coordinator&&(s.training?.data_provider||'local')==='local';
+  if($('upload-corpus'))$('upload-corpus').disabled=!localData;
+  if($('load-sample'))$('load-sample').disabled=!localData||!!(samplesInfo&&!samplesInfo.samples?.[0]?.usable);
   $('metric-online').textContent=list.filter(([,v])=>v.online).length;
   $('metric-total').textContent=list.length+' registered';
   $('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;
@@ -1224,12 +1251,12 @@ function render(s) {
   $('metric-corpus').textContent=s.corpus_ready?'Ready':'Missing';
   $('corpus-info').textContent=s.corpus_ready?'Training data ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB or switch to Hugging Face Hub.';
   $('worker-count').textContent=list.length+' workers';
-  $('merge').disabled=!s.roles?.coordinator||!s.corpus_ready||!s.files.includes('trunk')||s.merge_running||Object.keys(s.queued).length>0||list.some(([,v])=>v.busy);
+  renderRunControls(s);
   renderArchitecture(s);
   trainingFromState(s);
   draw(s.curves);
 setHtmlIfChanged($('quick-workers'),list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.');
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const allowed=s.roles?.coordinator&&v.enabled&&v.slot!==null&&v.online&&!busy&&s.corpus_ready&&!s.merge_running;const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button></div><div class="worker-actions">${[['trunk','Trunk'],['expert','Expert'],['baseline','Baseline']].map(([t,l])=>`<button data-t="${t}" data-n="${esc(n)}" ${allowed&&(t!=='expert'||s.files.includes('trunk'))?'':'disabled'}>Train ${l}</button>`).join('')}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button></div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
 const r=s.result;
 setHtmlIfChanged($('res'),(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.');
   const onlineCount=list.filter(([,v])=>v.online).length;
@@ -1253,8 +1280,9 @@ function workerPhase(v){
 function workerHardware(v){const c=v&&v.capabilities;if(!c)return `<span class="small muted">Hardware: ${esc(v&&v.device||'not reported')}</span>`;
 const mem=[c.vram_gb!=null?`VRAM ${esc(c.vram_gb)} GB`:null,c.ram_gb!=null?`RAM ${esc(c.ram_gb)} GB`:null].filter(Boolean).join(' · ');
 return `<span class="pill hw-backend" title="Backend">${esc(String(c.backend||'?').toUpperCase())}</span> <span class="small">${esc(c.device_name||c.device||'')}</span>${mem?` <span class="small muted">· ${mem}</span>`:''}${(c.precision_supported||[]).length?` <span class="small muted">· ${esc(c.precision_supported.join('/'))}</span>`:''}`}
-// ---- Phase 2: schema-driven training configuration, presets, dynamic experts, starter corpus ----
-let schema=null,presetsList=[],trainingSaved=null,trainingDraft=null,trainingDirty=false,trainingLoading=false,samplesInfo=null;
+// ---- Applied training state and starter corpus ----
+let schema=null,presetsList=[],trainingSaved=null,trainingRecipe=null,trainingDirty=false,trainingLoading=false,draftPreset=null,samplesInfo=null;
+let recipeAppliesToNextRun=false;
 const clone=o=>JSON.parse(JSON.stringify(o));
 function slotOptions(s,selected) {
   const ex=(s.training&&s.training.experts)||(trainingSaved&&trainingSaved.training.experts)||[];
@@ -1277,153 +1305,121 @@ if(s.training) {
   $('arch-summary').textContent=`Preset ${s.training.preset} · d_model ${m.d_model} · ${m.n_layers} layers · ${n} expert${n===1?'':'s'} · arch ${String(s.arch_hash||'').slice(0,12)}`
 }
 }
-function trainingFromState(s){if(!trainingSaved&&s.training){trainingSaved={training:clone(s.training),arch_hash:s.arch_hash};if(!trainingDirty){trainingDraft=clone(s.training)}}
-if(trainingSaved&&s.arch_hash&&trainingSaved.arch_hash!==s.arch_hash&&!trainingDirty&&!trainingLoading){loadTraining(false).catch(()=>{})}}
-function fieldByKey(k){return schema?schema.fields.find(f=>f.key===k):null}
-function getPath(o,k){return k.replace(/^training\./,'').split('.').reduce((a,p)=>a==null?undefined:a[p],o)}
-function setPath(o,k,v){const ps=k.replace(/^training\./,'').split('.');let c=o;ps.slice(0,-1).forEach(p=>{if(typeof c[p]!=='object'||c[p]===null)c[p]={};c=c[p]});c[ps.at(-1)]=v}
-function inputFor(f,value){const id='tf-'+f.key.replace(/\./g,'-');const dis=f.readonly?' disabled':'';const title=esc(f.help||'');
-let ctl;
-if(f.type==='choice'){ctl=`<select id="${id}" data-key="${esc(f.key)}"${dis}>${f.choices.map(c=>`<option value="${esc(c)}" ${c===value?'selected':''}>${esc(c)}</option>`).join('')}</select>`}
-else if(f.type==='integer'||f.type==='number'){const attrs=[f.min!==undefined?`min="${f.min}"`:'',f.max!==undefined?`max="${f.max}"`:''].join(' ');
-ctl=`<input id="${id}" data-key="${esc(f.key)}" type="number" ${attrs} step="${f.type==='integer'?'1':'any'}" value="${value===null||value===undefined?'':esc(value)}"${f.nullable?' placeholder="auto"':''}${dis}>`}
-else{ctl=`<input id="${id}" data-key="${esc(f.key)}" type="text" value="${esc(value??'')}"${f.max_length?` maxlength="${f.max_length}"`:''}${dis}>`}
-return `<label class="field" title="${title}">${esc(f.label)}${ctl}<span class="small muted">${title}</span></label>`}
-function renderTrainingForm(){if(!schema||!trainingDraft)return;const fields=schema.fields.filter(f=>f.key.startsWith('training.')&&f.type!=='expert_list'&&f.key!=='training.preset');
-const beginner=fields.filter(f=>f.group==='beginner');
-$('training-beginner').innerHTML=beginner.map(f=>inputFor(f,getPath(trainingDraft,f.key))).join('')+`<label class="field">Architecture hash (saved)<span class="hash" style="padding:10px 0">${esc(trainingSaved?trainingSaved.arch_hash:'–')}</span><span class="small muted">Changes when model dimensions or experts change.</span></label>`;
-for(const [sec,id] of [['model','training-model'],['hyperparameters','training-hyper'],['corpus','training-corpus']]) {
-  $(id).innerHTML=fields.filter(f=>f.section===sec&&f.group!=='beginner').map(f=>inputFor(f,getPath(trainingDraft,f.key))).join('')
+function trainingSpec(t){
+  return structuralSpec({schema_version:1,backend:'tns-native',topology:'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
 }
-renderExperts();updateTrainingMeta()}
-function renderExperts(){const ex=trainingDraft.experts||[];const f=fieldByKey('training.experts');const w=(f&&f.item&&f.item.width)||{min:4,max:65536};
-$('training-experts').innerHTML=ex.map((e,i)=>`<div class="expert-row" data-index="${i}"><span class="pill">Slot ${i}</span><input data-expert="name" aria-label="Expert ${i} name" maxlength="40" value="${esc(e.name)}"><input data-expert="width" aria-label="Expert ${i} width" type="number" min="${w.min}" max="${w.max}" step="1" value="${esc(e.width)}"><button type="button" data-expert-remove="${i}" ${ex.length<=1?'disabled':''}>Remove</button></div>`).join('');
-$('expert-add').disabled=ex.length>=((f&&f.max_items)||64)}
-function stableStringify(v) {
-  if(Array.isArray(v))return '['+v.map(stableStringify).join(',')+']';
-  if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stableStringify(v[k])).join(',')+'}';
-  if(typeof v==='string')return JSON.stringify(v).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
-  return JSON.stringify(v)
+function recipeFromTraining(t){
+  const hyperparameters=clone(t.hyperparameters||{});
+  // Dataset ownership: an architecture or training preset cannot replace split.
+  delete hyperparameters.train_val_split;
+  return {hyperparameters,model:{grad_checkpointing:!!t.model?.grad_checkpointing}}
 }
-function sha256Hex(text) {
-  const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
-let H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];const bytes=new TextEncoder().encode(text);const l=bytes.length;const bitLen=l*8;
-const withPad=new Uint8Array(((l+9+63)>>6)<<6);
-withPad.set(bytes);
-withPad[l]=0x80;
-const dv=new DataView(withPad.buffer);
-dv.setUint32(withPad.length-4,bitLen>>>0);
-dv.setUint32(withPad.length-8,Math.floor(bitLen/4294967296));
-const W=new Uint32Array(64);const rotr=(x,n)=>(x>>>n)|(x<<(32-n));
-for(let off=0;off<withPad.length;off+=64) {
-  for(let i=0;i<16;i++)W[i]=dv.getUint32(off+i*4);
-  for(let i=16;i<64;i++) {
-    const s0=rotr(W[i-15],7)^rotr(W[i-15],18)^(W[i-15]>>>3);
-    const s1=rotr(W[i-2],17)^rotr(W[i-2],19)^(W[i-2]>>>10);
-    W[i]=(W[i-16]+s0+W[i-7]+s1)>>>0
+function trainingFingerprint(t){return JSON.stringify([trainingSpec(t),recipeFromTraining(t),t.preset])}
+function renderTrainingSavedSummary(){
+  const t=trainingSaved?.training;
+  $('training-saved-hash').textContent=trainingSaved?.arch_hash?.slice(0,12)||'–';
+  const binding=t?.tokenizer?.path?' · Tokenizer file selected':' · Automatic tokenizer';
+  $('training-data-summary').textContent=t?('Data: '+(t.data_provider==='huggingface'?'Remote datasets':(t.corpus?.source||'Local'))+binding+(lastState?(lastState.corpus_ready?' · Ready':' · Not ready'):'')):'Loading data binding…';
+  $('training-dirty').hidden=!trainingDirty;
+}
+function trainingFromState(s){
+  if(!s.training)return;
+  const previous=trainingSaved?.training;
+  const modified=!previous||trainingFingerprint(previous)!==trainingFingerprint(s.training);
+  trainingSaved={training:clone(s.training),arch_hash:s.arch_hash};
+  renderTrainingSavedSummary();
+  if(modified&&archStudio.draft&&!trainingDirty&&!trainingLoading&&!archStudio.busy)loadTraining().catch(()=>{});
+}
+function fieldByKey(k){return schema?.fields?.find(f=>f.key===k)}
+function recipePath(key){return key.replace(/^training\./,'')}
+function trainingInputFor(f,value,shortLabel){
+  const id='tf-'+f.key.replace(/\./g,'-'),title=esc(f.help||'');
+  let ctl;
+  if(f.type==='boolean')ctl=`<input id="${id}" data-key="${esc(f.key)}" type="checkbox" ${value?'checked':''}>`;
+  else if(f.type==='choice')ctl=`<select id="${id}" data-key="${esc(f.key)}">${f.choices.map(c=>`<option value="${esc(c)}" ${c===value?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
+  else{
+    const attrs=[f.min!==undefined?`min="${f.min}"`:'',f.max!==undefined?`max="${f.max}"`:''].join(' ');
+    ctl=`<input id="${id}" data-key="${esc(f.key)}" type="number" ${attrs} step="${f.type==='integer'?'1':'any'}" value="${value==null?'':esc(value)}" ${f.nullable?'placeholder="auto"':'required'}>`;
   }
-let [a,b,c,d,e,f,g,h]=H;
-for(let i=0;i<64;i++) {
-  const S1=rotr(e,6)^rotr(e,11)^rotr(e,25);
-  const ch=(e&f)^(~e&g);
-  const t1=(h+S1+ch+K[i]+W[i])>>>0;
-  const S0=rotr(a,2)^rotr(a,13)^rotr(a,22);
-  const maj=(a&b)^(a&c)^(b&c);
-  const t2=(S0+maj)>>>0;
-  h=g;
-  g=f;
-  f=e;
-  e=(d+t1)>>>0;
-  d=c;
-  c=b;
-  b=a;
-  a=(t1+t2)>>>0
+  return `<label class="field" title="${title}">${esc(shortLabel||f.label)}${ctl}<span class="small muted">${title}</span></label>`
 }
-H=H.map((x,i)=>(x+[a,b,c,d,e,f,g,h][i])>>>0)}
-return H.map(x=>x.toString(16).padStart(8,'0')).join('')}
-function draftArchHash() {
-  try {
-    const model={
-  };
-  Object.keys(trainingDraft.model).forEach(k=>model[k]=trainingDraft.model[k]);
-  return sha256Hex(stableStringify({model,experts:trainingDraft.experts.map(e=>({name:e.name,width:e.width}))}))
+function renderRecipe(){
+  if(!schema||!trainingRecipe)return;
+  const fields=(schema.fields||[]).filter(f=>(f.section==='hyperparameters'&&f.key!=='training.hyperparameters.train_val_split')||f.key==='training.model.grad_checkpointing');
+  const stages=['trunk','expert','router','baseline'];
+  const stageKeys=new Set();
+  $('training-stage-fields').innerHTML=stages.map(stage=>{
+    const row=['steps','lr','batch_size'].map(key=>{
+      const f=fieldByKey('training.hyperparameters.'+key+'.'+stage);
+      if(!f)return '';
+      stageKeys.add(f.key);return trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)),{steps:'Steps',lr:'Learning rate',batch_size:'Batch size'}[key])
+    }).join('');
+    return `<fieldset class="training-stage"><legend>${stage[0].toUpperCase()+stage.slice(1)}</legend><div class="arch-field-grid">${row}</div></fieldset>`
+  }).join('');
+  $('training-hyper').innerHTML=fields.filter(f=>!stageKeys.has(f.key)).map(f=>trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)))).join('');
+  archRenderButtons()
 }
-catch(e) {
-  return ''
+function renderPresets(){
+  const sel=$('training-preset'),selection=draftPreset||'';
+  sel.replaceChildren(new Option('Select a preset…',''));
+  for(const p of presetsList){
+    const option=new Option(p.name+(p.valid?'':' (invalid)'),p.name);
+    option.disabled=!p.valid;sel.append(option);
+  }
+  sel.value=selection;
+  const preset=presetsList.find(p=>p.name===selection);
+  $('training-preset-info').textContent=preset?.description||'A preset fills the architecture and learning parameters in the draft; data and hardware settings stay unchanged.';
 }
+function markTrainingDirty(){
+  trainingDirty=true;renderTrainingSavedSummary();if(archStudio.analysis)$('arch-draft-pill').textContent='Analyzed draft';archRenderButtons();
 }
-function updateTrainingMeta(){if(!trainingDraft)return;const h=draftArchHash();const saved=trainingSaved?trainingSaved.arch_hash:'';
-$('training-arch-hash').textContent=h?(h===saved?h:h+' (unsaved, saved '+String(saved).slice(0,12)+'…)'):'–';
-const m=trainingDraft.model,ex=trainingDraft.experts||[];
-$('training-arch-summary').textContent=`d_model ${m.d_model} · ${m.n_layers} layers · ${ex.length} expert${ex.length===1?'':'s'} [${ex.map(e=>e.width).join(', ')}]`;
-$('training-preset-pill').textContent=trainingDraft.preset||'custom';$('training-dirty').hidden=!trainingDirty;
-document.querySelectorAll('#preset-cards .preset-card').forEach(b=>b.classList.toggle('active',b.dataset.preset===trainingDraft.preset))}
-function markDirty(){trainingDirty=true;updateTrainingMeta()}
-function readField(el){const f=fieldByKey(el.dataset.key);const raw=el.value.trim();
-if(f&&(f.type==='integer'||f.type==='number')){if(raw==='')return f.nullable?null:NaN;const v=Number(raw);return f.type==='integer'&&!Number.isInteger(v)?NaN:v}return el.value}
-function onTrainingInput(e){const el=e.target;if(!trainingDraft)return;
-if(el.dataset.key){setPath(trainingDraft,el.dataset.key,readField(el));markDirty()}
-else if(el.dataset.expert) {
-  const row=el.closest('.expert-row');
-  const i=Number(row.dataset.index);
-  if(el.dataset.expert==='width')trainingDraft.experts[i].width=el.value.trim()===''?NaN:Number(el.value);
-  else trainingDraft.experts[i].name=el.value;
-  markDirty()
-}
-}
-function validateDraft() {
-  const bad=[];
-  document.querySelectorAll('#training-form [data-key]').forEach(el=>{const v=getPath(trainingDraft,el.dataset.key);if(typeof v==='number'&&Number.isNaN(v))bad.push(fieldByKey(el.dataset.key)?.label||el.dataset.key)});
-(trainingDraft.experts||[]).forEach((e,i)=>{if(!Number.isInteger(e.width))bad.push('Expert '+i+' width')});return bad}
-async function loadTraining(force){if(trainingLoading)return;trainingLoading=true;try{
-if(!schema)schema=await api('/api/schema');
-const [t,p]=await Promise.all([api('/api/training'),api('/api/presets')]);
-presetsList=p.presets||[];trainingSaved={training:clone(t.training),arch_hash:t.arch_hash};
-if(force||!trainingDirty||!trainingDraft){trainingDraft=clone(t.training);trainingDirty=false;renderPresets();renderTrainingForm()}else updateTrainingMeta();
-}finally{trainingLoading=false}}
-function renderPresets() {
-  $('preset-cards').innerHTML=presetsList.map(p=>{if(!p.valid)return `<button type="button" class="preset-card" disabled><b>${esc(p.name)}</b><span class="small">Invalid preset: ${esc(p.error||'')}</span></button>`;
-const sm=p.summary;
-return `<button type="button" class="preset-card" data-preset="${esc(p.name)}"><b>${esc(p.name)}${p.builtin?'':' <span class="pill">custom</span>'}</b><span class="small">${esc(p.description)}</span><span class="small">${sm.n_layers} layers · d_model ${sm.d_model} · ${sm.experts} expert${sm.experts===1?'':'s'} [${sm.expert_widths.join(', ')}]</span><span class="small">${sm.steps_trunk} trunk / ${sm.steps_expert} expert steps${sm.corpus_source==='bundled'?' · starter corpus':''}</span></button>`}).join('')||'<span class="muted">No presets available.</span>'}
-$('preset-cards').onclick=async e=>{const b=e.target.closest('[data-preset]');if(!b)return;const name=b.dataset.preset;
-if(trainingDirty&&!confirm('Discard unsaved training changes and apply preset '+name+'?'))return;
-try{const r=await api('/api/presets/apply',{name});trainingDirty=false;$('training-status').textContent='Applied preset '+name+'.';await loadTraining(true);tick();
-if(r.training?.corpus?.source==='bundled'&&lastState&&!lastState.corpus_ready)$('training-status').textContent='Applied preset '+name+'. Load the starter corpus under Training data to begin.'}catch(err) {
-  $('training-status').textContent=err.message
-}
+$('training-recipe').onsubmit=e=>e.preventDefault();
+$('training-recipe').addEventListener('input',e=>{
+  const el=e.target,f=fieldByKey(el.dataset.key);if(!f||!trainingRecipe)return;
+  const value=el.type==='checkbox'?el.checked:el.value.trim()===''?(f.nullable?null:NaN):Number(el.value);
+  archSet(trainingRecipe,recipePath(f.key),value);markTrainingDirty();
+});
+$('training-preset').onchange=()=>{
+  const preset=presetsList.find(p=>p.name===$('training-preset').value&&p.valid&&p.training);
+  if(!preset){renderPresets();return}
+  if(trainingDirty&&!confirm('Replace the unapplied architecture and training parameters with '+preset.name+'?')){renderPresets();return}
+  archRun(async()=>{
+    const spec=trainingSpec(preset.training);
+    const detail=await archRequest('validate',{spec});
+    draftPreset=preset.name;trainingRecipe=recipeFromTraining(preset.training);renderRecipe();
+    archStudio.selected=null;archStudio.revision=null;$('arch-save-id').value='';
+    markTrainingDirty();archAcceptAnalysis(detail,{apply:true,dirty:false});archRenderRegistry();renderPresets();
+    archStatus('Loaded '+preset.name+' into the draft. Apply to confirm.')
+  })
 };
-$('training-form').addEventListener('input',onTrainingInput);$('training-form').addEventListener('change',onTrainingInput);
-$('expert-add').onclick=()=>{if(!trainingDraft)return;const ex=trainingDraft.experts;const last=ex.at(-1);ex.push({name:'expert'+ex.length,width:last?Math.min(65536,last.width*2):128});renderExperts();markDirty()};
-$('training-experts').onclick=e=> {
-  const b=e.target.closest('[data-expert-remove]');
-  if(!b||!trainingDraft)return;
-  if(trainingDraft.experts.length<=1)return;
-  trainingDraft.experts.splice(Number(b.dataset.expertRemove),1);
-  renderExperts();
-  markDirty()
-};
-$('training-form').onsubmit=async e=>{e.preventDefault();if(!trainingDraft)return;const bad=validateDraft();if(bad.length){$('training-status').textContent='Invalid value: '+bad.join(', ');return}
-try {
-  const r=await api('/api/training',{training:trainingDraft});
-  trainingDirty=false;
-  trainingSaved={training:clone(r.training),arch_hash:r.arch_hash
-};
-trainingDraft=clone(r.training);
-renderTrainingForm();
-$('training-status').textContent='Saved · arch '+r.arch_hash.slice(0,12);
-tick()}catch(err) {
-  $('training-status').textContent=err.message
+async function loadTraining(force=false,discard=false){
+  if(trainingLoading||archStudio.busy)return;
+  trainingLoading=true;archStudio.busy=true;archRenderButtons();
+  try{
+    if(!schema||force)schema=await api('/api/schema');
+    const [current,presets]=await Promise.all([api('/api/training'),api('/api/presets')]);
+    trainingSaved={training:clone(current.training),arch_hash:current.arch_hash};recipeAppliesToNextRun=!!current.recipe_applies_to_next_run;presetsList=presets.presets||[];
+    if(!archStudio.registry||force)await archRefreshList();
+    // Never discard a dirty draft because the user navigated, the data panel saved,
+    // or a background refresh noticed a changed server configuration.
+    if(discard||!trainingDirty||!trainingRecipe){
+      trainingRecipe=recipeFromTraining(current.training);trainingDirty=false;draftPreset=null;
+      archStudio.selected=null;archStudio.revision=null;$('arch-save-id').value='';
+      const detail=await archRequest('validate',{spec:trainingSpec(current.training)});
+      archAcceptAnalysis(detail,{apply:true,dirty:false});archRenderRegistry();renderRecipe();
+      archStatus(discard?'Draft discarded. Loaded active configuration.':'Training configuration loaded.');
+    }
+    renderPresets();renderTrainingSavedSummary();
+  }finally{trainingLoading=false;archStudio.busy=false;archRenderButtons()}
 }
-};
-$('training-reset').onclick=()=>{if(!trainingSaved)return;trainingDraft=clone(trainingSaved.training);trainingDirty=false;renderTrainingForm();$('training-status').textContent='Changes discarded.'};
 async function loadSamples(){samplesInfo=await api('/api/samples');const sm=(samplesInfo.samples||[])[0];
 $('sample-info').textContent=sm?`Starter corpus: ${sm.file} · ${sm.bytes.toLocaleString('en-US')} bytes · ${sm.license}. ${sm.description}`:'No bundled sample corpus found.';
-$('load-sample').disabled=!sm||!sm.usable}
-$('load-sample').onclick=async()=>{const sm=samplesInfo?.samples?.[0];const replace=!!lastState?.corpus_ready;if(replace&&!confirm('Replace existing corpus with the starter corpus?'))return;
+$('load-sample').disabled=!sm||!sm.usable||(lastState?.training?.data_provider||'local')!=='local'}
+$('load-sample').onclick=async()=>{if(hfPanelState.dirty){$('sample-status').textContent='Save or discard data configuration before loading a sample.';return;}const sm=samplesInfo?.samples?.[0];const replace=!!lastState?.corpus_ready;if(replace&&!confirm('Replace existing corpus with the starter corpus?'))return;
 try {
   const r=await api('/api/corpus/sample'+(replace?'?replace=yes':''),{id:sm?sm.id:'starter_corpus',replace});
   $('sample-status').textContent=`Starter corpus loaded (${r.bytes.toLocaleString('en-US')} bytes).`;
-  tick()
+  await loadHfDataPanel(true);tick()
 }
 catch(e) {
   $('sample-status').textContent=e.message
@@ -2722,7 +2718,7 @@ async function corpusAction(action,extra={}){
     const response=await api('/api/data/builder',{action,...extra});
     await loadCorpusBuilds();
     if(response.id&&action==='start'){$('cb-jobs').value=response.id;await loadCorpusBuilds();}
-    if(action==='activate'){await loadHfDataPanel();$('cb-details').textContent='Prepared corpus activated. Start a new training run when ready.';}
+    if(action==='activate'){await loadHfDataPanel(true);$('cb-details').textContent='Prepared corpus activated. Start a new training run when ready.';}
   }catch(e){$('cb-details').textContent=e.message}
 }
 $('cb-start').onclick=()=>{try{corpusAction('start',{spec:cbSpec()})}catch(e){$('cb-details').textContent=e.message}};
@@ -2732,9 +2728,9 @@ $('cb-partial').onchange=loadCorpusBuilds;
 $('cb-resume').onclick=()=>corpusAction('resume',{id:$('cb-jobs').value});
 $('cb-cancel').onclick=()=>corpusAction('cancel',{id:$('cb-jobs').value});
 $('cb-activate').onclick=()=>{
-  const budget=Math.round(Number($('cb-budget').value)*1e6);
+  const budget=Math.round(Number($('hf-budget-m').value)*1e6);
   if(!Number.isSafeInteger(budget)||budget<1024){$('cb-details').textContent='Invalid token budget';return;}
-  corpusAction('activate',{id:$('cb-jobs').value,token_budget:budget,allow_partial:$('cb-partial').checked})
+  try{const data=readDataConfig(); if(!confirm('Activate this prepared corpus and replace the remote dataset mix?'))return; corpusAction('activate',{id:$('cb-jobs').value,token_budget:budget,val_ratio:data.hf_dataset.val_ratio,seed:data.hf_dataset.seed,tokenizer_path:data.tokenizer.path,allow_partial:$('cb-partial').checked})}catch(e){$('cb-details').textContent=e.message}
 };
 $('cb-default').onclick=()=>{$('cb-sources').value=''};
 $('cb-template').onclick=()=>{$('cb-sources').value=JSON.stringify([{kind:'json',index_url:'https://example.org/catalog.json',items_path:'/items',next_path:'/next',fields:{url:'url',size_bytes:'size',sha256:'sha256',license:'license',language:'language',id:'id'},defaults:{format:'jsonl.gz',text_field:'text'},download_hosts:[],weight:1}],null,2)};
@@ -2750,6 +2746,7 @@ let hfPanelState={
   modelParams:0,
   hf:{mode:'distributed',token_budget:80000000,seed:42,val_ratio:0.05,hf_token_env:'HF_TOKEN',sources:[]},
   lastManifest:null,
+  localCorpus:null,localValRatio:0.05,tokenizerPath:'',tokenizerType:'byte',saved:null,dirty:false,
 };
 
 function setDataProviderTab(dp){
@@ -2758,6 +2755,10 @@ function setDataProviderTab(dp){
   const isHf=active==='huggingface';
   if($('data-panel-local'))$('data-panel-local').hidden=isHf;
   if($('data-panel-hf'))$('data-panel-hf').hidden=!isHf;
+  $('data-remote-budget').hidden=!isHf;
+  $('hf-val-ratio').max=isHf?'0.20':'0.95';
+  $('hf-val-ratio').value=isHf?hfPanelState.hf.val_ratio:hfPanelState.localValRatio;
+  $('data-split-hint').textContent=isHf?'Remote dataset manifest split (0.01–0.20).':'Local corpus split (0.01–0.95).';
   if($('dp-active-pill'))$('dp-active-pill').textContent=isHf?'Remote datasets':'Local';
   if($('dp-tab-local'))$('dp-tab-local').setAttribute('aria-selected',isHf?'false':'true');
   if($('dp-tab-hf'))$('dp-tab-hf').setAttribute('aria-selected',isHf?'true':'false');
@@ -2774,7 +2775,8 @@ function fmtUint32Size(tokens){
 function updateHfBudgetEstimate(){
   const el=$('hf-budget-estimate');
   if(!el)return;
-  const tok=Math.max(1024,Math.round((Number($('hf-budget-m')?.value)||0)*1e6));
+  const tok=Math.round(Number($('hf-budget-m')?.value)*1e6);
+  if(!Number.isSafeInteger(tok)||tok<1024||tok>10000000000000){el.textContent='Token budget must be 1,024–10 trillion tokens.';return;}
   hfPanelState.hf.token_budget=tok;
   const rec=hfPanelState.recommendation;
   const recTxt=rec?(' · Auto 20× recommendation for '+hfPanelState.modelParams.toLocaleString('en-US')+' params: '+(rec.recommended_tokens/1e6).toFixed(2)+'M tokens ('+fmtUint32Size(rec.recommended_tokens)+')'):'';
@@ -2856,6 +2858,7 @@ function addHfSource(src){
     $('hf-save-status').textContent=src.repo_id+' is already in the corpus mix.';
     return;
   }
+  markDataDirty();
   hfPanelState.hf.sources.push({
     repo_id:src.repo_id,
     config:src.config||'default',
@@ -2893,27 +2896,72 @@ async function refreshHfManifest(){
   }
 }
 
-async function loadHfDataPanel(){
-  const r=await api('/api/data/hf/presets');
+async function loadHfDataPanel(force=false){
+  if(hfPanelState.dirty&&!force)return;
+  const [r,t]=await Promise.all([api('/api/data/hf/presets'),api('/api/training')]);
+  const tr=t.training;
   hfPanelState.presets=r.presets||[];
   hfPanelState.recommendation=r.token_budget_recommendation||null;
   hfPanelState.modelParams=r.model_params||0;
-  hfPanelState.hf=clone(r.hf_dataset||r.default_hf_dataset);
+  hfPanelState.hf=clone(tr.hf_dataset||r.hf_dataset||r.default_hf_dataset);
+  hfPanelState.localCorpus=clone(tr.corpus);
+  hfPanelState.localValRatio=Number((1-tr.hyperparameters.train_val_split).toFixed(8));
+  hfPanelState.tokenizerPath=tr.tokenizer.path||'';
+  hfPanelState.tokenizerType=tr.tokenizer.type;
   hfPanelState.loaded=true;
-  setDataProviderTab(r.data_provider||'local');
-  if($('hf-budget-m'))$('hf-budget-m').value=Math.max(0.01,Number(((hfPanelState.hf.token_budget||80000000)/1e6).toFixed(3)));
-  if($('hf-val-ratio'))$('hf-val-ratio').value=hfPanelState.hf.val_ratio||0.05;
-  if($('hf-seed'))$('hf-seed').value=hfPanelState.hf.seed??42;
-  if($('hf-token-env'))$('hf-token-env').value=hfPanelState.hf.hf_token_env??'HF_TOKEN';
+  hfPanelState.dirty=false;
+  setDataProviderTab(tr.data_provider||'local');
+  $('hf-budget-m').value=hfPanelState.hf.token_budget/1e6;
+  $('hf-seed').value=hfPanelState.hf.seed??42;
+  $('hf-token-env').value=hfPanelState.hf.hf_token_env??'HF_TOKEN';
+  $('data-tokenizer-path').value=hfPanelState.tokenizerPath;
+  $('data-tokenizer-path').disabled=tr.tokenizer.type!=='bpe';
+  $('data-tokenizer-hint').textContent=tr.tokenizer.type==='bpe'?'Coordinator path to tokenizer.json; leave blank to resolve or train automatically.':'Byte tokenizer is built in; change type under Training Configuration.';
+  $('data-corpus-source').value=tr.corpus.source;
+  $('data-corpus-path').value=tr.corpus.path;
+  $('data-shards-dir').value=tr.corpus.shards_dir;
+  $('data-min-bytes').value=tr.corpus.min_bytes;
+  $('data-max-bytes').value=tr.corpus.max_bytes;
   document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{el.checked=(el.value===(hfPanelState.hf.mode||'distributed'));});
-  renderHfPresets();
-  updateHfBudgetEstimate();
-  await refreshHfManifest();
+  hfPanelState.saved=clone({data_provider:tr.data_provider, hf_dataset:hfPanelState.hf,corpus:tr.corpus,tokenizer:{path:tr.tokenizer.path},hyperparameters:{train_val_split:tr.hyperparameters.train_val_split}});
+  renderHfPresets();updateHfBudgetEstimate();await refreshHfManifest();
 }
-
-if($('dp-tab-local'))$('dp-tab-local').onclick=()=>{setDataProviderTab('local');};
-if($('dp-tab-hf'))$('dp-tab-hf').onclick=()=>{setDataProviderTab('huggingface');if(!hfPanelState.loaded)loadHfDataPanel().catch(()=>{});};
-
+function markDataDirty(){if(hfPanelState.loaded)hfPanelState.dirty=true}
+function readDataConfig(){
+  const local=hfPanelState.dataProvider==='local';
+  const ratio=Number($('hf-val-ratio').value);
+  if(!Number.isFinite(ratio)||ratio<0.01||ratio>(local?0.95:0.20))throw Error('Invalid validation split.');
+  const path=$('data-tokenizer-path').value.trim();
+  const data={data_provider:hfPanelState.dataProvider,tokenizer:{path: hfPanelState.tokenizerType==='bpe'?path:hfPanelState.tokenizerPath}};
+  if(local){
+    data.corpus={source:$('data-corpus-source').value,path:$('data-corpus-path').value.trim(),shards_dir:$('data-shards-dir').value.trim(),min_bytes:Number($('data-min-bytes').value),max_bytes:Number($('data-max-bytes').value)};
+    if(!Number.isSafeInteger(data.corpus.min_bytes)||!Number.isSafeInteger(data.corpus.max_bytes)||data.corpus.min_bytes<64||data.corpus.max_bytes<data.corpus.min_bytes)throw Error('Invalid local corpus limits.');
+    data.hyperparameters={train_val_split:Number((1-ratio).toFixed(8))};
+  }else{
+    const budget=Math.round(Number($('hf-budget-m').value)*1e6),seed=Number($('hf-seed').value);
+    if(!Number.isSafeInteger(budget)||budget<1024||budget>10000000000000)throw Error('Invalid token budget.');
+    if(!Number.isSafeInteger(seed)||seed<0||seed>2147483647)throw Error('Invalid dataset seed.');
+    data.hf_dataset={...clone(hfPanelState.hf),token_budget:budget,val_ratio:ratio,seed,hf_token_env:$('hf-token-env').value.trim()};
+  }
+  return data;
+}
+function dataPatch(next,saved){
+  const patch={};
+  for(const [k,v] of Object.entries(next)){
+    if(v&&typeof v==='object'&&!Array.isArray(v)){
+      const child=dataPatch(v,saved?.[k]);if(Object.keys(child).length)patch[k]=child;
+    }else if(JSON.stringify(v)!==JSON.stringify(saved?.[k]))patch[k]=v;
+  }
+  return patch
+}
+function chooseDataProvider(dp){
+  if(!hfPanelState.loaded)return;
+  setDataProviderTab(dp);markDataDirty()
+}
+$('dp-tab-local').onclick=()=>chooseDataProvider('local');
+$('dp-tab-hf').onclick=()=>chooseDataProvider('huggingface');
+$('data-discard').onclick=()=>loadHfDataPanel(true).then(()=>$('hf-save-status').textContent='Data draft discarded.').catch(e=>$('hf-save-status').textContent=e.message);
+$('page-data').addEventListener('input',e=>{if(e.target.matches('input,select,textarea')&&!e.target.closest('#corpus-builder-card')&&e.target.type!=='file'&&e.target.type!=='search')markDataDirty()});
 if($('hf-presets'))$('hf-presets').onclick=e=>{
   const btn=e.target.closest('[data-hf-add-preset]');
   if(!btn)return;
@@ -2952,7 +3000,7 @@ if($('hf-mix-list')){
   $('hf-mix-list').onclick=e=>{
     const btn=e.target.closest('[data-hf-remove]');
     if(!btn)return;
-    hfPanelState.hf.sources.splice(Number(btn.dataset.hfRemove),1);
+    markDataDirty();hfPanelState.hf.sources.splice(Number(btn.dataset.hfRemove),1);
     renderHfMixer();
     refreshHfManifest().catch(()=>{});
   };
@@ -2960,7 +3008,8 @@ if($('hf-mix-list')){
 
 if($('hf-budget-m'))$('hf-budget-m').addEventListener('input',updateHfBudgetEstimate);
 if($('hf-budget-m'))$('hf-budget-m').addEventListener('change',()=>refreshHfManifest().catch(()=>{}));
-if($('hf-val-ratio'))$('hf-val-ratio').addEventListener('change',()=>{hfPanelState.hf.val_ratio=Number($('hf-val-ratio').value)||0.05;refreshHfManifest().catch(()=>{});});
+if($('hf-val-ratio'))$('hf-val-ratio').addEventListener('input',()=>{const v=Number($('hf-val-ratio').value);if(hfPanelState.dataProvider==='local')hfPanelState.localValRatio=v;else hfPanelState.hf.val_ratio=v;});
+$('hf-val-ratio').addEventListener('change',()=>{if(hfPanelState.dataProvider==='huggingface')refreshHfManifest().catch(()=>{})});
 if($('hf-seed'))$('hf-seed').addEventListener('change',()=>{hfPanelState.hf.seed=Math.max(0,Math.round(Number($('hf-seed').value)||0));refreshHfManifest().catch(()=>{});});
 if($('hf-token-env'))$('hf-token-env').addEventListener('change',()=>{hfPanelState.hf.hf_token_env=$('hf-token-env').value.trim();});
 document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{
@@ -2970,7 +3019,7 @@ document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{
 if($('hf-budget-auto'))$('hf-budget-auto').onclick=()=>{
   const rec=hfPanelState.recommendation;
   if(!rec)return;
-  const m=Math.max(0.01,Number((rec.recommended_tokens/1e6).toFixed(3)));
+  const m=rec.recommended_tokens/1e6;markDataDirty();
   if($('hf-budget-m'))$('hf-budget-m').value=m;
   hfPanelState.hf.token_budget=rec.recommended_tokens;
   updateHfBudgetEstimate();
@@ -3057,14 +3106,13 @@ if($('hf-save-btn'))$('hf-save-btn').onclick=async()=>{
   const st=$('hf-save-status');
   if(st)st.textContent='Saving data provider…';
   try{
-    const cur=await api('/api/training');
-    const next=clone(cur.training);
-    next.data_provider=hfPanelState.dataProvider;
-    next.hf_dataset=clone(hfPanelState.hf);
-    const saved=await api('/api/training',{training:next});
-    if(typeof loadTraining==='function')await loadTraining(true);
+    if(!hfPanelState.loaded)throw Error('Data configuration is not loaded.');
+    const next=readDataConfig(),patch=dataPatch(next,hfPanelState.saved);
+    if(Object.keys(patch).length)await api('/api/training',{training:patch});
+    await loadHfDataPanel(true);
+    if(typeof loadTraining==='function')await loadTraining(false);
     if(typeof tick==='function')tick();
-    if(st)st.textContent='Saved data provider ('+saved.training.data_provider+').';
+    if(st)st.textContent='Saved data configuration ('+next.data_provider+').';
   }catch(err){
     if(st)st.textContent='Save failed: '+err.message;
   }
@@ -3877,9 +3925,9 @@ function initWorkspaceDrawers(){
 }
 initWorkspaceDrawers();
 
-// ---- Architecture Studio: server-owned resolver, local draft editor ----
+// ---- Training Configuration: server-owned resolver, one structural draft ----
 // Editing fields does not validate or estimate a model locally. Every analysis,
-// registry operation, and application goes through the same /api/arch contract.
+// registry operation goes through /api/arch; unified Apply uses /api/training.
 const archStudio={draft:null,selected:null,revision:null,registry:null,analysis:null,analyzed:null,busy:false,dirty:false};
 const archComponents=[
   ['normalization','Normalization',['layernorm','rmsnorm']],
@@ -3912,16 +3960,24 @@ function archSet(obj,path,value){
 function archStatus(text,error=false){
   const p=$('arch-status');p.textContent=text;p.classList.toggle('error',error);
 }
+function structuralSpec(value){
+  const spec=structuredClone(value);
+  // Exclude non-architecture binding/runtime settings even when old exported JSON
+  // contains them. Architecture hashes and manifests already exclude them.
+  if(spec.model&&typeof spec.model==='object')delete spec.model.grad_checkpointing;
+  if(spec.tokenizer&&typeof spec.tokenizer==='object')delete spec.tokenizer.path;
+  return spec
+}
 function archReadDraft(){
   let value;
   try{value=JSON.parse($('arch-json').value)}catch(e){throw Error('Invalid JSON: '+e.message)}
   if(!value||Array.isArray(value)||typeof value!=='object')throw Error('Specification must be a JSON object.');
-  return value;
+  return structuralSpec(value);
 }
-function archWriteDraft(value){archStudio.draft=structuredClone(value);$('arch-json').value=JSON.stringify(value,null,2);archRenderFields()}
+function archWriteDraft(value){archStudio.draft=structuralSpec(value);$('arch-json').value=JSON.stringify(archStudio.draft,null,2);archRenderFields()}
 function archDraftFingerprint(value){return JSON.stringify(value)}
 function archSetDraftDirty(){
-  archStudio.dirty=true;archStudio.analysis=null;archStudio.analyzed=null;archRenderAnalysis();
+  archStudio.dirty=true;archStudio.analysis=null;archStudio.analyzed=null;markTrainingDirty();archRenderAnalysis();
 }
 function archCurrentSaved(){
   const target=$('arch-save-id').value.trim();
@@ -3931,23 +3987,25 @@ function archRenderButtons(){
   const draft=Boolean(archStudio.draft),saving=Boolean($('arch-save-id').value.trim()),saved=Boolean(archCurrentSaved());
   const current=archStudio.analysis&&archStudio.analyzed===archDraftFingerprint(archStudio.draft);
   for(const id of ['arch-load-active','arch-refresh-registry'])$(id).disabled=archStudio.busy;
-  for(const id of ['arch-analyze','arch-resolve','arch-export','arch-read-json','arch-import-file'])$(id).disabled=archStudio.busy||!draft;
-  for(const id of ['arch-create','arch-import'])$(id).disabled=archStudio.busy||!draft||!saving||saved;
+  for(const id of ['arch-analyze','arch-export','arch-read-json','arch-import-file'])$(id).disabled=archStudio.busy||!draft;
+  $('arch-create').disabled=archStudio.busy||!draft||!saving||saved;
   $('arch-edit').disabled=archStudio.busy||!draft||!saving||!saved;
-  $('arch-use').disabled=archStudio.busy||!current||archStudio.analysis?.valid!==true||archStudio.analysis?.plan?.trainable!==true;
-  $('arch-add-expert').disabled=archStudio.busy||!draft||archStudio.draft?.backend!=='tns-native';
-  $('arch-save-info').textContent=saved?'Saved profile '+saved.id+(saved.revision!=null?' · revision '+saved.revision:'')+'. Save new revision to preserve past versions.':'Choose an unused registry ID to create or import a saved architecture. This does not start training.';
+  $('arch-use').disabled=archStudio.busy||!trainingRecipe||!current||archStudio.analysis?.valid!==true||archStudio.analysis?.plan?.trainable!==true;
+  $('arch-add-expert').disabled=archStudio.busy||!draft||archStudio.draft?.backend!=='tns-native'||(archStudio.draft.experts?.length||0)>=64;
+  $('training-preset').disabled=archStudio.busy;
+  $('training-recipe').querySelectorAll('input,select').forEach(el=>el.disabled=archStudio.busy||!trainingRecipe);
+  $('arch-save-info').textContent=saved?'Saved profile '+saved.id+(saved.revision!=null?' · revision '+saved.revision:'')+'. Save new revision to preserve past versions.':'Choose an unused registry ID to save an architecture (including an imported JSON draft). This does not apply the configuration.';
   $('arch-registry').querySelectorAll('button').forEach(b=>b.disabled=archStudio.busy);
   $('arch-load-revision').disabled=archStudio.busy;
-  $('page-architecture').querySelectorAll('[data-arch-path]').forEach(el=>{
+  $('page-training').querySelectorAll('[data-arch-path]').forEach(el=>{
     const native=archStudio.draft?.backend==='tns-native';
     const custom=archStudio.draft?.model?.arch_type==='custom';
     const component=el.dataset.archPath.startsWith('model.components.');
-    el.disabled=archStudio.busy||!draft||(el.dataset.archPath.startsWith('model.')&&!native)||(component&&!custom);
+    el.disabled=archStudio.busy||!draft||((el.dataset.archPath.startsWith('model.')||el.dataset.archPath.startsWith('tokenizer.'))&&!native)||(component&&!custom)||(el.dataset.archPath==='tokenizer.vocab_size'&&archStudio.draft?.tokenizer?.type==='byte');
   });
   $('arch-json').disabled=archStudio.busy;
   $('arch-save-id').disabled=archStudio.busy;
-  $('arch-studio-experts').querySelectorAll('input,button').forEach(el=>el.disabled=archStudio.busy||archStudio.draft?.backend!=='tns-native');
+  $('arch-studio-experts').querySelectorAll('input,button').forEach(el=>el.disabled=archStudio.busy||archStudio.draft?.backend!=='tns-native'||(el.tagName==='BUTTON'&&archStudio.draft?.topology==='trunk-expert'&&archStudio.draft?.experts?.length<=1));
 }
 function archRenderCatalog(){
   const container=$('arch-catalog-body');container.replaceChildren();
@@ -3985,7 +4043,7 @@ function archRenderRegistry(){
 }
 function archRenderFields(){
   if(!archStudio.draft)return;
-  for(const el of $('page-architecture').querySelectorAll('[data-arch-path]')){
+  for(const el of $('page-training').querySelectorAll('[data-arch-path]')){
     const value=archGet(archStudio.draft,el.dataset.archPath);
     if(el.type==='checkbox')el.checked=value===true;
     else if(el.tagName==='SELECT'){
@@ -4057,7 +4115,7 @@ function archRenderTopology(plan){
 function archRenderAnalysis(){
   const result=archStudio.analysis,estimate=result?.estimate||{},plan=result?.plan||{},manifest=result?.manifest||{};
   const pill=$('arch-draft-pill'),compatible=$('arch-compatible');
-  pill.textContent=result?(archStudio.dirty?'Analyzed draft':'Resolved specification'):(archStudio.dirty?'Unsaved · not analyzed':'Not analyzed');
+  pill.textContent=result?(trainingDirty?'Analyzed draft':'Resolved specification'):(trainingDirty?'Unapplied · not analyzed':'Not analyzed');
   pill.className='pill '+(result?'good':'warn');
   compatible.textContent=result?(plan.trainable===true?'Trainable':plan.trainable===false?'Preview only':'Not evaluated'):'Not analyzed';
   compatible.className='pill '+(result&&plan.trainable===true?'good':'warn');
@@ -4099,22 +4157,18 @@ async function archRefreshList(){
   }
   archRenderComponentControls();archRenderFields();archRenderRegistry()
 }
-async function loadArchitectureStudio(){
-  if(archStudio.registry)return;
-  await archRun(async()=>{
-    await archRefreshList();
-    const detail=await archRequest('inspect');archAcceptAnalysis(detail,{apply:true,dirty:false});
-    archStatus('Architecture registry loaded.')
-  })
-}
 async function archLoadProfile(id){
-  if(archStudio.dirty&&!confirm('Discard the current unsaved specification?'))return;
+  if(!id){
+    if(trainingDirty&&!confirm('Discard all unapplied training configuration changes?'))return;
+    return loadTraining(true,true).catch(e=>archStatus(e.message,true));
+  }
+  if(archStudio.dirty&&!confirm('Replace the current unapplied architecture? Training parameters stay unchanged.'))return;
   await archRun(async()=>{
-    const detail=await archRequest('inspect',id?{id}:{});
-    const profile=id?.split('@')[0]||null;archStudio.selected=profile;archStudio.revision=detail.revision??null;
-    archAcceptAnalysis(detail,{apply:true,dirty:false});
+    const detail=await archRequest('inspect',{id});
+    const profile=id.split('@')[0];archStudio.selected=profile;archStudio.revision=detail.revision??null;
+    markTrainingDirty();archAcceptAnalysis(detail,{apply:true,dirty:false});
     $('arch-save-id').value=(archStudio.registry?.saved||[]).some(e=>e.id===profile)?profile:'';
-    archRenderRegistry();archStatus(id?'Loaded '+id+'.':'Loaded active training architecture.')
+    archRenderRegistry();archStatus('Loaded '+id+'.')
   })
 }
 function archRenderComponentControls(){
@@ -4144,7 +4198,7 @@ function archRenderComponentControls(){
   }
 }
 archRenderComponentControls();
-$('page-architecture').addEventListener('change',e=>{
+$('page-training').addEventListener('change',e=>{
   const el=e.target.closest('[data-arch-path]');if(!el)return;
   try{
     const draft=archReadDraft(),path=el.dataset.archPath,old=archGet(draft,path);
@@ -4168,6 +4222,11 @@ $('page-architecture').addEventListener('change',e=>{
       }else if(value!=='custom')archSet(draft,'model.components',undefined);
     }
     archSet(draft,path,value);
+    // One vocabulary control drives both tokenizer and embedding dimensions.
+    if(path==='tokenizer.type'){
+      const vocab=value==='byte'?256:((draft.tokenizer?.vocab_size||0)>=258?draft.tokenizer.vocab_size:32000);
+      archSet(draft,'tokenizer.vocab_size',vocab);archSet(draft,'model.vocab_size',vocab);
+    }else if(path==='tokenizer.vocab_size'){archSet(draft,'model.vocab_size',value)}
     archWriteDraft(draft);archSetDraftDirty();archStatus('Specification changed. Analyze to validate.')
   }catch(err){archStatus(err.message,true)}
 });
@@ -4185,7 +4244,7 @@ $('arch-import-file').onchange=async e=>{
     if(file.size>1_000_000)throw Error('JSON file exceeds the 1 MB import limit.');
     const data=JSON.parse(await file.text());
     if(!data||typeof data!=='object'||Array.isArray(data))throw Error('JSON must contain an object.');
-    archWriteDraft(data);archStudio.selected=null;archSetDraftDirty();$('arch-json-details').open=true;archStatus('Local JSON loaded. Enter a registry ID and choose Import under ID.')
+    archWriteDraft(data);archStudio.selected=null;archSetDraftDirty();$('arch-json-details').open=true;archStatus('Local JSON loaded. Enter a registry ID and choose Save new profile.')
   }catch(err){archStatus(err.message,true)}
 };
 $('arch-add-expert').onclick=()=>{
@@ -4199,12 +4258,9 @@ $('arch-analyze').onclick=()=>archRun(async()=>{
   const spec=archReadDraft();archStudio.draft=spec;
   archStudio.analysis=null;archStudio.analyzed=null;archRenderAnalysis();
   const detail=await archRequest('validate',{spec});
-  archAcceptAnalysis(detail);archRenderFields();archStatus(detail?.plan?.trainable?'Architecture valid and trainable.':'Architecture resolved for inspection only; review planner compatibility.')
+  archAcceptAnalysis(detail,{apply:true});archRenderFields();archStatus(detail?.plan?.trainable?'Architecture valid and trainable.':'Architecture resolved for inspection only; review planner compatibility.')
 });
-$('arch-resolve').onclick=()=>archRun(async()=>{
-  const detail=await archRequest('resolve',{spec:archReadDraft()});archAcceptAnalysis(detail,{apply:true,dirty:true});archStatus('Defaults resolved. Review and save the specification.')
-});
-for(const [id,action] of [['arch-create','create'],['arch-import','import'],['arch-edit','edit']]){
+for(const [id,action] of [['arch-create','create'],['arch-edit','edit']]){
   $(id).onclick=()=>archRun(async()=>{
     const profile=$('arch-save-id').value.trim(),detail=await archRequest(action,{id:profile,spec:archReadDraft()});
     archStudio.selected=profile;archStudio.revision=detail.revision??null;archAcceptAnalysis(detail,{apply:true,dirty:false});
@@ -4214,14 +4270,31 @@ for(const [id,action] of [['arch-create','create'],['arch-import','import'],['ar
 $('arch-export').onclick=()=>archRun(async()=>{
   const detail=await archRequest('export',{spec:archReadDraft()});
   if(!detail.spec)throw Error('Server did not return an exportable specification.');
-  const url=URL.createObjectURL(new Blob([JSON.stringify(detail.spec,null,2)+'\n'],{type:'application/json'}));
+  const url=URL.createObjectURL(new Blob([JSON.stringify(structuralSpec(detail.spec),null,2)+'\n'],{type:'application/json'}));
   const a=archNode('a');a.href=url;a.download=($('arch-save-id').value.trim()||'architecture').replace(/[^a-zA-Z0-9._-]/g,'_')+'.json';
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);archStatus('Architecture JSON exported.')
 });
-$('arch-use').onclick=()=>archRun(async()=>{
-  const detail=await archRequest('use',{spec:archReadDraft()});
-  archAcceptAnalysis(detail,{apply:true,dirty:false});archStatus('Architecture applied to training configuration. No job started.');
-  if(typeof loadTraining==='function')loadTraining(true).catch(()=>{});
-  if(typeof tick==='function')tick().catch(()=>{});
-});
+$('arch-use').onclick=()=>{
+  // Report required or out-of-range numeric fields before making the request. The
+  // coordinator is still the authoritative validator for both contracts.
+  const invalid=$('training-recipe').querySelector(':invalid');
+  if(invalid){const details=invalid.closest('details');if(details)details.open=true;}
+  if(!$('training-recipe').reportValidity()){archStatus('Review the training parameter values.',true);return}
+  return archRun(async()=>{
+    const spec=archReadDraft(),training=structuredClone(trainingRecipe);
+    if(draftPreset)training.preset=draftPreset;
+    const current=await api('/api/training',{architecture:spec,training});
+    trainingSaved={training:clone(current.training),arch_hash:current.arch_hash};
+    recipeAppliesToNextRun=!!current.recipe_applies_to_next_run;
+    trainingRecipe=recipeFromTraining(current.training);
+    // Keep the architecture registry selection and analysis, but synchronize the
+    // displayed draft to the server-normalized applied training configuration.
+    archWriteDraft(trainingSpec(current.training));
+    if(current.architecture_manifest&&archStudio.analysis)archStudio.analysis={...archStudio.analysis,manifest:current.architecture_manifest};
+    archStudio.analyzed=archDraftFingerprint(archStudio.draft);
+    trainingDirty=false;archStudio.dirty=false;renderRecipe();renderTrainingSavedSummary();archRenderAnalysis();
+    archStatus('Configuration applied. No job started.'+(recipeAppliesToNextRun?' Existing run retains its pinned recipe; changes apply to the next new run.':''));
+    if(typeof tick==='function')tick().catch(()=>{});
+  })
+};
 archRenderButtons();

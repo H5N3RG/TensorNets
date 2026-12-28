@@ -10,6 +10,7 @@ import config
 import corpus_builder
 import server_auth
 import server_state
+import server_training_config
 
 _lock=threading.RLock()
 ID=re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -92,20 +93,10 @@ def dispatch(payload):
     if action=="use":
         if not id and spec is None:raise ValueError("Select an architecture ID or specification")
         info=_get(id,spec)
-        if not info["plan"]["trainable"]:raise ValueError(info["plan"]["reason"])
-        s=info["spec"]
+        # Existing CLI/Harness callers still use this architecture-only route.
+        # Apply through the same configuration transaction as the editor.
         with server_state.lock:
-            if server_state.jobs or server_state.active or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running" or server_state.inference_lock.locked():
-                raise ValueError("Wait until training, pipeline, merge and inference are idle")
-            t=config.validate_training({**server_state.settings["training"],"model":s["model"],"tokenizer":s["tokenizer"],"experts":s["experts"]})
-            if architecture.manifest_for_training(t)!=info["manifest"]:raise ValueError("Architecture activation would alter its manifest")
-            workers={}
-            for name,pref in server_state.settings["workers"].items():
-                slot=pref.get("slot")
-                workers[name]={**pref,**({"slot":None,"enabled":False} if slot is not None and slot>=len(t["experts"]) else {})}
-            config.save({**server_state.settings,"training":t,"workers":workers})
-            server_state.settings.update(training=t,workers=workers)
-            server_state.active_run_id=None;server_state.curves.clear();server_state.result.clear();server_state.result["status"]="Not merged yet."
+            server_training_config.apply_architecture_locked(info, legacy_runtime=spec if spec is not None else info["spec"])
         server_state.event("Architecture",f"Activated validated architecture {info['manifest']['architecture_hash'][:12]}")
         return {**info,"activated":True}
     raise ValueError("Unknown architecture action")

@@ -24,6 +24,7 @@ import radar
 import server_auth
 import server_state
 import server_training
+import server_training_config
 import server_uploads
 import server_workers
 import tokenizer
@@ -129,7 +130,7 @@ class H:
                 if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
                 if action=="resume":return s.send(server_corpus.resume(d["id"]))
-                if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False)))
+                if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False),val_ratio=d.get("val_ratio"),seed=d.get("seed"),tokenizer_path=d.get("tokenizer_path")))
                 return s.send({"error":"Unknown corpus builder action"},code=400)
             except (ValueError,KeyError,TypeError) as ex:
                 return s.send({"error":str(ex)},code=400)
@@ -454,29 +455,15 @@ class H:
                 if not isinstance(name, str) or not name.strip():
                     raise ValueError("Preset name is required")
                 with server_state.lock:
-                    if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
-                        return s.send({"error": "Cannot change training configuration while jobs or merge are active"}, code=409)
-                    updated = {**server_state.settings, "hardware": dict(server_state.settings["hardware"]), "workers": dict(server_state.settings["workers"])}
-                    old_hash = config.arch_hash(server_state.settings["training"])
-                    config.apply_preset(updated, name.strip())
-                    config.save(updated)
-                    server_state.settings["training"] = updated["training"]
-                    server_state.settings["hardware"] = updated["hardware"]
-                    server_state.settings["workers"] = updated["workers"]
-                    new_hash = config.arch_hash(server_state.settings["training"])
-                    if new_hash != old_hash:
-                        server_state.active_run_id = None
-                        server_state.curves.clear()
-                        server_state.result.clear()
-                        server_state.result["status"] = "Not merged yet."
-                    server_state.event("Coordinator", f"Preset applied: {name.strip()} ({config.arch_summary(server_state.settings['training'])})")
-                    t = server_state.settings["training"]
+                    try:
+                        updated = server_training_config.prepare_preset_locked(server_state.settings, name.strip())
+                    except server_training_config.ConfigBusy as ex:
+                        return s.send({"error": str(ex)}, code=409)
+                    t = server_training_config.commit_locked(updated)
+                    server_state.event("Coordinator", f"Preset applied: {name.strip()} ({config.arch_summary(t)})")
                     return s.send({
-                        "training": t,
-                        "arch_hash": new_hash,
+                        **server_training_config.training_response_locked(),
                         "hardware": server_state.settings["hardware"],
-                        "presets": config.list_presets(),
-                        "active_run_id": server_state.active_run_id,
                         "summary": config.preset_summary(t),
                     })
             if u.path == "/api/samples":
@@ -530,47 +517,14 @@ class H:
                 server_state.event("Coordinator", f"Starter corpus loaded: {sample_id} ({len(data):,} Bytes)")
                 return s.send({"bytes": len(data), "sample": sample_id, "corpus_ready": server_training.corpus_ready(), "sha256": server_training.corpus_sha256()})
             if u.path == "/api/training":
-                if request.method in ("POST", "PUT"):
-                    d = json.loads(raw)
-                    if not isinstance(d, dict):
-                        raise ValueError("Training update must be a JSON object")
-                    with server_state.lock:
-                        if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
-                            return s.send({"error": "Cannot change training configuration while jobs or merge are active"}, code=409)
-                        preset_name = d.get("preset")
-                        overrides = d.get("training") if isinstance(d.get("training"), dict) else {k: v for k, v in d.items() if k != "preset"}
-                        if preset_name is not None and preset_name != server_state.settings["training"].get("preset"):
-                            new_training = config.resolve_training(preset=preset_name, api_overrides=overrides or None)
-                        else:
-                            new_training = config.resolve_training(base=server_state.settings["training"], api_overrides=overrides or None)
-                        old_hash = config.arch_hash(server_state.settings["training"])
-                        new_hash = config.arch_hash(new_training)
-                        new_n = len(new_training["experts"])
-                        updated_workers = {}
-                        for wn, wpref in server_state.settings["workers"].items():
-                            wp = dict(wpref)
-                            if wp.get("slot") is not None and wp["slot"] >= new_n:
-                                wp["slot"] = None
-                                wp["enabled"] = False
-                            updated_workers[wn] = wp
-                        updated = {**server_state.settings, "training": new_training, "workers": updated_workers}
-                        config.save(updated)
-                        server_state.settings["training"] = new_training
-                        server_state.settings["workers"] = updated_workers
-                        if new_hash != old_hash:
-                            server_state.active_run_id = None
-                            server_state.curves.clear()
-                            server_state.result.clear()
-                            server_state.result["status"] = "Not merged yet."
-                        server_state.event("Coordinator", f"Training config updated: {config.arch_summary(new_training)} (preset={new_training['preset']})")
                 with server_state.lock:
-                    t = server_state.settings["training"]
-                    return s.send({
-                        "training": t,
-                        "arch_hash": config.arch_hash(t),
-                        "presets": config.list_presets(),
-                        "active_run_id": server_state.active_run_id,
-                    })
+                    if request.method in ("POST", "PUT"):
+                        try:
+                            t = server_training_config.apply_training_locked(json.loads(raw))
+                        except server_training_config.ConfigBusy as ex:
+                            return s.send({"error": str(ex)}, code=409)
+                        server_state.event("Coordinator", f"Training config updated: {config.arch_summary(t)} (preset={t['preset']})")
+                    return s.send(server_training_config.training_response_locked())
             if u.path == "/api/state":
                 server_workers._sync_all_approved_radar_workers()
                 now = time.time()
@@ -1357,12 +1311,12 @@ def api_wizard_complete():
                         updated["roles"] = {"coordinator": False, "worker": False, "broker": True, "worker_target": "local"}
                     else:
                         raise ValueError("role must be one of: coordinator, worker, broker")
-                # 3. Preset
-                old_hash = config.arch_hash(server_state.settings["training"])
+                # 3. Preset: the same explicit legacy preset path as the CLI.
                 if isinstance(d.get("preset"), str) and d["preset"].strip():
-                    if server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running":
-                        return H().send({"error": "Cannot change preset while training or merge is active"}, code=409)
-                    config.apply_preset(updated, d["preset"].strip())
+                    try:
+                        updated = server_training_config.prepare_preset_locked(updated, d["preset"].strip())
+                    except server_training_config.ConfigBusy as ex:
+                        return H().send({"error": str(ex)}, code=409)
                 # 4. Hardware
                 hw_patch = {}
                 for k in ("device", "precision", "merge_device"):
@@ -1396,15 +1350,7 @@ def api_wizard_complete():
                         updated["agent"]["autonomy_mode"] = ag_in["autonomy_mode"]
 
             updated["setup_completed"] = True
-            config.save(updated)
-            server_state.settings.clear()
-            server_state.settings.update(updated)
-            new_hash = config.arch_hash(server_state.settings["training"])
-            if not d.get("skip") and new_hash != old_hash:
-                server_state.active_run_id = None
-                server_state.curves.clear()
-                server_state.result.clear()
-                server_state.result["status"] = "Not merged yet."
+            server_training_config.commit_locked(updated)
             server_state.event("Wizard", "First-run setup skipped" if d.get("skip") else f"First-run setup completed (instance={server_state.settings['instance']['name']}, preset={server_state.settings['training']['preset']})")
             resp_payload = {
                 "ok": True,

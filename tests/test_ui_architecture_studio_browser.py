@@ -1,4 +1,4 @@
-"""Browser regression for the Architecture Studio's shared API contract."""
+"""Browser regression for unified Training Configuration and its shared APIs."""
 import copy
 import json
 import os
@@ -13,6 +13,7 @@ pytestmark = pytest.mark.skipif(not BROWSER, reason="Set TNS_UI_BROWSER to a com
 
 def test_studio_profiles_components_validation_registry_and_preview_only():
     playwright = pytest.importorskip("playwright.sync_api")
+    import config
     spec = {
         "schema_version": 1, "backend": "tns-native", "topology": "trunk-expert",
         "model": {"arch_type": "classic", "d_model": 128, "n_layers": 2, "n_heads": 4,
@@ -37,7 +38,21 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
     saved = {}
     revisions = {}
     requests = []
+    applies = []
     errors = []
+    training = config.default_training()
+    for key in ("model", "tokenizer", "experts"):
+        training[key] = copy.deepcopy(spec[key])
+    training["tokenizer"]["path"] = "active-tokenizer.json"
+    training["hyperparameters"]["train_val_split"] = .73
+    preset = copy.deepcopy(training)
+    preset["hyperparameters"]["steps"]["trunk"] = 17
+    preset["hyperparameters"]["train_val_split"] = .95
+    preset["model"]["grad_checkpointing"] = True
+    preset["tokenizer"]["path"] = "preset-tokenizer.json"
+    preset["corpus"]["source"] = "bundled"
+    preset["preset"] = "sample-preset"
+    preset_registry = [{"name": "sample-preset", "valid": True, "description": "Mock training preset", "training": preset}]
 
     def result(draft):
         trainable = draft.get("backend") == "tns-native" and draft.get("topology") == "trunk-expert"
@@ -73,6 +88,24 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
                 if path.startswith("/assets/") and (ROOT / path.lstrip("/")).is_file():
                     mime = "text/css" if path.endswith(".css") else "application/javascript"
                     return route.fulfill(status=200, content_type=mime, body=(ROOT / path.lstrip("/")).read_bytes())
+                if path == "/api/schema":
+                    return send(route, config.schema_descriptor())
+                if path == "/api/presets":
+                    return send(route, {"presets": preset_registry})
+                if path == "/api/training":
+                    if route.request.method != "GET":
+                        payload = route.request.post_data_json
+                        applies.append(copy.deepcopy(payload))
+                        for part in ("model", "tokenizer", "experts"):
+                            if part == "experts":
+                                training[part] = copy.deepcopy(payload["architecture"][part])
+                            else:
+                                training[part].update(payload["architecture"][part])
+                        training["model"].update(payload["training"]["model"])
+                        training["hyperparameters"].update(payload["training"]["hyperparameters"])
+                        if "preset" in payload["training"]:
+                            training["preset"] = payload["training"]["preset"]
+                    return send(route, {"training": training, "arch_hash": "b" * 64})
                 if path != "/api/arch":
                     return send(route, {"error": "unrelated UI endpoint offline"}, 503)
                 data = route.request.post_data_json
@@ -100,7 +133,7 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
                 if action == "validate" and draft.get("model", {}).get("d_model") == 127:
                     return send(route, {"error": "Embedding dimension must divide attention heads"}, 400)
                 if action in ("create", "edit", "import"):
-                    if action == "import" and "model_type" in draft:
+                    if "model_type" in draft:
                         draft = hf
                     revisions.setdefault(identifier, []).append(copy.deepcopy(draft))
                     revision = len(revisions[identifier])
@@ -114,11 +147,32 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
 
             page.route("http://tns.test/**", serve)
             page.goto("http://tns.test/")
-            page.locator("nav [data-page=architecture]").click()
+            page.locator("nav [data-page=training]").click()
             page.wait_for_function("document.getElementById('arch-compatible').textContent === 'Trainable'")
             assert page.locator("#arch-estimates").get_by_text("103,256", exact=True).count() == 1
             assert "expert0 + expert1" in page.locator("#arch-topology-graph").inner_text()
             assert page.locator("#arch-use").is_enabled()
+            assert page.locator("nav [data-page=architecture]").count() == 0
+            assert page.locator("nav [data-page]").count() == 8
+            assert page.locator('[data-arch-path="model.vocab_size"]').count() == 0
+            assert page.locator('[data-key="training.hyperparameters.train_val_split"]').count() == 0
+            assert page.locator('[data-arch-path="tokenizer.path"]').count() == 0
+            page.locator("#training-preset").select_option("sample-preset")
+            page.wait_for_function("document.getElementById('arch-status').textContent.includes('into the draft')")
+            assert page.locator("#training-dirty").is_visible()
+            assert page.locator('[data-key="training.hyperparameters.steps.trunk"]').input_value() == "17"
+            assert not applies
+            assert training["tokenizer"]["path"] == "active-tokenizer.json"
+            # One vocabulary editor keeps model and tokenizer dimensions synchronized.
+            page.locator('[data-arch-path="tokenizer.type"]').select_option("bpe")
+            vocab = page.locator('[data-arch-path="tokenizer.vocab_size"]')
+            vocab.fill("1024")
+            vocab.press("Tab")
+            draft = json.loads(page.locator("#arch-json").input_value())
+            assert draft["model"]["vocab_size"] == draft["tokenizer"]["vocab_size"] == 1024
+            page.locator('[data-arch-path="tokenizer.type"]').select_option("byte")
+            assert vocab.input_value() == "256"
+            assert vocab.is_disabled()
 
             # Invalid dimensions are rejected by the shared API, never guessed in JS.
             dimension = page.locator('[data-arch-path="model.d_model"]')
@@ -157,7 +211,15 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
             assert any(r.get("id") == "jan-model@1" for r in requests)
             page.locator("#arch-use").click()
             page.wait_for_function("document.getElementById('arch-status').textContent.includes('No job started')")
-            assert any(r["action"] == "use" for r in requests)
+            assert len(applies) == 1
+            assert applies[0]["training"]["hyperparameters"]["steps"]["trunk"] == 17
+            assert applies[0]["training"]["model"]["grad_checkpointing"] is True
+            assert "train_val_split" not in applies[0]["training"]["hyperparameters"]
+            assert "path" not in applies[0]["architecture"]["tokenizer"]
+            assert "grad_checkpointing" not in applies[0]["architecture"]["model"]
+            assert training["hyperparameters"]["train_val_split"] == .73
+            assert training["tokenizer"]["path"] == "active-tokenizer.json"
+            assert not page.locator("#training-dirty").is_visible()
             with page.expect_download() as downloaded:
                 page.locator("#arch-export").click()
             assert downloaded.value.suggested_filename == "jan-model.json"
@@ -168,8 +230,8 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
             assert "Not estimated" in page.locator("#arch-estimates").inner_text()
             assert "No compatible strategy registered" in page.locator("#arch-plan-reason").inner_text()
             assert "No executable stages" in page.locator("#arch-topology-graph").inner_text()
-            # Import an ordinary Hugging Face config via the server's import
-            # action; it remains preview-only in the UI.
+            # Import ordinary Hugging Face config JSON into the shared architecture
+            # draft, save using the same profile action; still preview-only.
             page.locator("#arch-json-details summary").click()
             page.locator("#arch-import-file").set_input_files({
                 "name": "config.json", "mimeType": "application/json",
@@ -177,16 +239,16 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
             })
             page.wait_for_function("document.getElementById('arch-status').textContent.includes('Local JSON loaded')")
             page.locator("#arch-save-id").fill("imported-llama")
-            page.locator("#arch-import").click()
+            page.locator("#arch-create").click()
             page.wait_for_function("document.getElementById('arch-status').textContent === 'Saved imported-llama.'")
             assert saved["imported-llama"]["spec"]["backend"] == "huggingface"
             assert page.locator("#arch-use").is_disabled()
             # Navigation does not discard draft or fake compatibility.
             page.locator("nav [data-page=overview]").click()
-            page.locator("nav [data-page=architecture]").click()
+            page.locator("nav [data-page=training]").click()
             assert page.locator("#arch-use").is_disabled()
             page.set_viewport_size({"width": 900, "height": 900})
-            page.wait_for_function("document.querySelector('.arch-studio').scrollWidth <= document.querySelector('#page-architecture').clientWidth + 2")
+            page.wait_for_function("document.querySelector('.arch-studio').scrollWidth <= document.querySelector('#page-training').clientWidth + 2")
             assert not errors, errors
         finally:
             browser.close()
@@ -199,6 +261,8 @@ def test_studio_actual_coordinator_api(tmp_path,monkeypatch):
     for k,v in {"ROOT":tmp_path,"STATE":state,"CONFIG":state/"config.json","CONFIG_V1_BAK":state/"config.json.v1.bak","PRESETS_DIR":state/"presets"}.items():
         monkeypatch.setattr(config,k,v)
     cfg=config.defaults();cfg["training"]["model"].update(d_model=32,n_layers=2,n_heads=4,ctx_len=32)
+    cfg["training"]["hyperparameters"]["train_val_split"]=.83
+    cfg["training"]["tokenizer"]["path"]="active-tokenizer.json"
     cfg["training"]=config.validate_training(cfg["training"])
     for k,v in {"ROOT":tmp_path,"RUN":tmp_path/"run","settings":cfg,"active":{},"jobs":{},"pipeline":None,"merge_running":False,"active_run_id":None}.items():
         monkeypatch.setattr(server_state,k,v)
@@ -218,12 +282,12 @@ def test_studio_actual_coordinator_api(tmp_path,monkeypatch):
                 if path.startswith("/assets/") and (ROOT/path.lstrip("/")).is_file():
                     mime="text/css" if path.endswith(".css") else "application/javascript" if path.endswith(".js") else "image/svg+xml"
                     return route.fulfill(status=200,content_type=mime,body=(ROOT/path.lstrip("/")).read_bytes())
-                if path=="/api/arch":
-                    reply=client.post(path,headers=hdr,json=route.request.post_data_json)
+                if path in ("/api/arch", "/api/training", "/api/presets", "/api/schema"):
+                    reply=client.get(path,headers=hdr) if route.request.method=="GET" else client.post(path,headers=hdr,json=route.request.post_data_json)
                     return route.fulfill(status=reply.status_code,content_type="application/json",body=reply.data)
                 return route.fulfill(status=503,content_type="application/json",body='{"error":"unrelated UI endpoint offline"}')
             page.route("http://tns.test/**",serve);page.goto("http://tns.test/")
-            page.locator("nav [data-page=architecture]").click()
+            page.locator("nav [data-page=training]").click()
             page.wait_for_function("document.getElementById('arch-compatible').textContent === 'Trainable'")
             page.locator("#arch-model-type").select_option("custom")
             page.wait_for_function("document.getElementById('arch-status').textContent.includes('components preserved')")
@@ -234,11 +298,21 @@ def test_studio_actual_coordinator_api(tmp_path,monkeypatch):
             page.locator("#arch-save-id").fill("real-browser-design")
             page.locator("#arch-create").click()
             page.wait_for_function("document.getElementById('arch-status').textContent === 'Saved real-browser-design.'")
+            page.locator('[data-key="training.hyperparameters.steps.trunk"]').fill("21")
+            page.locator("nav [data-page=data]").click()
+            page.locator("nav [data-page=training]").click()
+            page.wait_for_function("document.getElementById('arch-use').disabled === false")
+            assert page.locator('[data-key="training.hyperparameters.steps.trunk"]').input_value()=="21"
+            assert page.locator("#training-dirty").is_visible()
             page.locator("#arch-use").click()
             page.wait_for_function("document.getElementById('arch-status').textContent.includes('No job started')")
             actual=architecture.from_training(server_state.settings["training"])
             assert actual["model"]["arch_type"]=="custom"
             assert actual["model"]["components"]["activation"]=="swiglu"
-            assert client.post("/api/arch",headers=hdr,json={"action":"inspect","id":"real-browser-design@1"}).get_json()["spec"]==actual
+            assert server_state.settings["training"]["hyperparameters"]["steps"]["trunk"]==21
+            assert server_state.settings["training"]["hyperparameters"]["train_val_split"]==.83
+            assert server_state.settings["training"]["tokenizer"]["path"]=="active-tokenizer.json"
+            saved_spec=client.post("/api/arch",headers=hdr,json={"action":"inspect","id":"real-browser-design@1"}).get_json()["spec"]
+            assert architecture.manifest(saved_spec)==architecture.manifest(actual)
             assert not server_state.jobs and not errors
         finally:browser.close()

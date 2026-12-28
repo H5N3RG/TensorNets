@@ -180,10 +180,11 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     assert agent_tns.classify_tns_command("tns corpus status")["mode"]=="read"
     harness=server_agent._agent_tool_tns({"command":"tns corpus status --id "+jid})
     assert "complete" in json.dumps(harness)
-    response=client.post("/api/data/builder",json={"action":"activate","id":jid,"token_budget":8000},headers=headers)
+    response=client.post("/api/data/builder",json={"action":"activate","id":jid,"token_budget":8000,"val_ratio":0.1,"seed":27},headers=headers)
     assert response.status_code==200,response.data
     assert server_training.corpus_ready()
     training=server_state.settings["training"]
+    assert training["hf_dataset"]["val_ratio"]==0.1 and training["hf_dataset"]["seed"]==27
     token=tokenizer.ByteTokenizer()
     manifest=data_providers.build_dataset_manifest(training,token.sha256(),0,2)
     # Start/dispatch creates the canonical run manifest authorizing internal tile requests.

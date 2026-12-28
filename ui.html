@@ -29,14 +29,14 @@
     <use href="#monogram" fill="currentColor" stroke="none"/>
   </g>
 </svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
-<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training</button><button data-page="architecture">⌘ &nbsp; Architecture Studio</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
+<nav aria-label="Sidebar"><button data-page="instance">⚙ &nbsp; Instance roles</button><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training Configuration</button><button data-page="workers">⇄ &nbsp; Workers</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
 <div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><button data-page="instance" class="subtle">Edit roles</button></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="open-wizard-btn" class="subtle" style="width:100%;margin-top:10px">✦ Setup Wizard</button><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
 </aside><main><div class="workspace-dock" role="region" aria-label="Workspace tools"><div class="workspace-dock-left"><button id="agent-toggle" class="log-toggle dock-btn" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle dock-btn" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div><div class="workspace-dock-meta"><span class="eyebrow dock-eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><span class="muted small" id="status">Connecting …</span><span id="server-pill" class="pill">Coordinator</span></div></div><div class="workspace-body">
 <div id="role-mode-banner" class="role-mode-banner" hidden><div class="role-mode-text"><strong id="role-mode-title"></strong> <span id="role-mode-desc" class="small muted"></span></div><div class="role-mode-actions"><button type="button" class="subtle" data-page="instance">Instance roles</button><button type="button" class="subtle" id="role-mode-net-btn" data-page="network">Open Network</button></div></div>
 <section class="page" id="page-overview">
 <div class="metrics"><div class="metric"><div class="eyebrow">Workers online</div><strong id="metric-online">–</strong><span class="small muted" id="metric-total">– registered</span></div><div class="metric"><div class="eyebrow">Selected</div><strong id="metric-selected">–</strong><span class="small muted">Enabled workers</span></div><div class="metric"><div class="eyebrow">Jobs</div><strong id="metric-jobs">–</strong><span class="small muted">Queued / active</span></div><div class="metric"><div class="eyebrow">Corpus</div><strong id="metric-corpus">–</strong><span class="small muted">Training data</span></div></div>
 <div class="card-grid" data-grid-id="overview">
-<div class="card collapsible-card" data-collapsible="overview-arch"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Model architecture</h2></div><div class="card-header-meta"><span class="pill" id="model-count">– weights</span></div></div><div class="card-body"><svg id="arch-diagram" viewBox="0 0 400 196" aria-label="Trunk and experts"><path id="trunk" class="br" stroke-width="22" d="M200 176V112"/><g id="arch-experts"></g><text id="arch-trunk-label" x="200" y="192" fill="currentColor" font-size="11" text-anchor="middle">Trunk</text></svg><div class="controls"><button id="merge" class="primary">Evaluate &amp; merge experts</button><label class="inline-field" title="Off by default: a new trunk or baseline start creates a fresh run when the active run already has checkpoints, so earlier results are never overwritten."><input id="resume-active-run" type="checkbox"> Resume active run</label><label class="inline-field">Steps override<input id="steps-override" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label></div><p class="small muted" id="arch-summary"></p></div></div>
+<div class="card collapsible-card" data-collapsible="overview-arch"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Model architecture</h2></div><div class="card-header-meta"><span class="pill" id="model-count">– weights</span></div></div><div class="card-body"><svg id="arch-diagram" viewBox="0 0 400 196" aria-label="Trunk and experts"><path id="trunk" class="br" stroke-width="22" d="M200 176V112"/><g id="arch-experts"></g><text id="arch-trunk-label" x="200" y="192" fill="currentColor" font-size="11" text-anchor="middle">Trunk</text></svg><div class="controls"><button type="button" class="subtle" data-page="training">Open Training Configuration</button></div><p class="small muted" id="arch-summary"></p></div></div>
 <div class="card collapsible-card" data-collapsible="overview-loss"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training · Loss</h2></div><div class="card-header-meta"><span class="pill" id="overview-loss-pill">No curves</span></div></div><div class="card-body"><canvas id="c" width="800" height="240"></canvas><div id="leg" class="small muted"></div></div></div>
 <div class="card collapsible-card" data-collapsible="overview-results"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Results</h2></div><div class="card-header-meta"><span class="pill" id="overview-res-pill">Pending</span></div></div><div class="card-body"><div id="res" class="muted">Available after merging.</div></div></div>
 <div class="card collapsible-card" data-collapsible="overview-workers"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Worker overview</h2></div><div class="card-header-meta"><span class="pill" id="overview-workers-pill">0 online</span><button class="subtle" data-page="workers">All workers</button></div></div><div class="card-body"><div id="quick-workers" class="muted">No workers yet.</div></div></div>
@@ -49,7 +49,7 @@
 <div class="card collapsible-card" id="remote-coordinator-link-card" hidden data-collapsible="instance-remote"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Remote coordinator</h2></div></div><div class="card-body"><p id="remote-status" class="status-text">No coordinator selected</p><p class="small muted">Manage remote coordinator and broker connections under <b>Network → Outgoing connections</b>.</p><p><button type="button" class="primary" data-page="network">Open Network</button></p></div></div>
 </div>
 </section>
-<section class="page" id="page-workers" hidden><div class="card-grid" data-grid-id="workers"><div class="card collapsible-card" data-collapsible="workers-list"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Registered workers</h2></div><div class="card-header-meta"><span id="worker-count" class="pill">0 workers</span></div></div><div class="card-body"><p class="muted">The coordinator automatically appears as a local worker. Assign a slot and enable the worker before starting a training job.</p><label class="inline-field">Steps override<input id="steps-override-workers" type="number" min="1" max="1000000" step="1" placeholder="Config" title="Optional: overrides the configured step count for the next training job"></label><div id="nodes" class="worker-list"></div></div></div></div></section>
+<section class="page" id="page-workers" hidden><div class="card-grid" data-grid-id="workers"><div class="card collapsible-card" data-collapsible="workers-list"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Registered workers</h2></div><div class="card-header-meta"><span id="worker-count" class="pill">0 workers</span></div></div><div class="card-body"><p class="muted">The coordinator automatically appears as a local worker. Assign a slot and enable the worker before starting a training job.</p><p class="small muted">Launch jobs in <button type="button" class="subtle" data-page="training">Training Configuration</button>.</p><div id="nodes" class="worker-list"></div></div></div></div></section>
 <section class="page" id="page-network" hidden>
 <div class="net-split">
   <div class="net-col net-col-outgoing">
@@ -304,17 +304,56 @@
     <button type="button" class="dp-tab" id="dp-tab-local" data-dp="local" role="tab" aria-selected="true">Local Corpus / Shards</button>
     <button type="button" class="dp-tab" id="dp-tab-hf" data-dp="huggingface" role="tab" aria-selected="false">Remote datasets</button>
   </div>
+  <div class="grid" style="margin-top:12px">
+    <label class="field">Validation split (fraction)<input id="hf-val-ratio" type="number" step="any" min="0.01" max="0.95" value="0.05"><span class="small muted" id="data-split-hint">Fraction held out for validation.</span></label>
+    <label class="field">Tokenizer file (optional)<input id="data-tokenizer-path" type="text" maxlength="512" placeholder="Auto-train BPE from selected data"><span class="small muted" id="data-tokenizer-hint">Tokenizer type and vocabulary are set in Training Configuration.</span></label>
+  </div>
+  <div id="data-remote-budget" hidden>
+    <div class="grid">
+      <label class="field">Training token budget (millions)<div class="controls"><input id="hf-budget-m" type="number" min="0.001024" max="10000000" step="any" value="80"><button type="button" id="hf-budget-auto">Auto (20× params)</button></div></label>
+      <label class="field">Dataset split seed<input id="hf-seed" type="number" min="0" max="2147483647" step="1" value="42"></label>
+    </div>
+    <p id="hf-budget-estimate" class="small muted"></p>
+  </div>
+  <div class="controls"><button type="button" id="hf-save-btn" class="primary">Save data configuration</button><button type="button" id="data-discard">Discard draft</button><span id="hf-save-status" role="status" class="status-text"></span></div>
 </div>
 
+<div id="data-panel-local">
+<div class="card-grid" data-grid-id="data-local">
+  <div class="card collapsible-card" data-collapsible="data-local">
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training corpus</h2></div></div>
+    <div class="card-body">
+    <p id="corpus-info" class="muted"></p>
+    <details class="advanced"><summary>Local source and limits</summary>
+      <div class="grid">
+        <label class="field">Source<select id="data-corpus-source"><option value="upload">Uploaded corpus</option><option value="path">Coordinator file</option><option value="bundled">Bundled sample</option></select></label>
+        <label class="field">Corpus file path<input id="data-corpus-path" maxlength="512"></label>
+        <label class="field">Pre-tokenized shard directory<input id="data-shards-dir" maxlength="512"></label>
+        <label class="field">Minimum bytes<input type="number" id="data-min-bytes" min="64" max="500000000" step="1"></label>
+        <label class="field">Maximum bytes<input type="number" id="data-max-bytes" min="64" max="2000000000" step="1"></label>
+      </div>
+    </details>
+    <div class="controls">
+      <input id="corpus-file" type="file" accept=".txt,text/plain">
+      <button id="upload-corpus" class="primary">Upload corpus</button>
+      <button id="load-sample" type="button">Load starter corpus</button>
+    </div>
+    <p id="sample-info" class="small muted"></p>
+    <p id="sample-status" role="status" class="status-text"></p>
+    </div>
+  </div>
+</div>
+</div>
+
+<div id="data-panel-hf" hidden>
 <div class="card" id="corpus-builder-card" style="margin-bottom:16px">
   <h2>Corpus Builder</h2>
-  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training.</p>
+  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training. Activation replaces the remote mix with the prepared corpus and uses the token budget and split above.</p>
   <div class="grid">
     <label class="field">Clean corpus target (GB)<input id="cb-target" type="number" min="0.001" max="64" step="any" value="4"></label>
     <label class="field">Language (empty = any)<input id="cb-language" value="de" placeholder="de"></label>
     <label class="field">Wikimedia project<input id="cb-wiki" value="dewiki" placeholder="dewiki"></label>
     <label class="field">Snapshot<input id="cb-date" value="latest" placeholder="latest or YYYY-MM-DD"></label>
-    <label class="field">Training token budget (millions)<input id="cb-budget" type="number" min="0.001024" step="any" value="80"></label>
   </div>
   <details style="margin-top:12px"><summary>Custom source catalogue / mix (optional)</summary>
     <p class="small muted">Leave empty to use the Wikimedia project above. JSON or CSV discovery maps any public HTTPS index to URL, size, hash, language, licence and format; declare additional download hosts explicitly. Multiple sources can have weights. Use environment-variable names for authentication.</p>
@@ -334,25 +373,6 @@
   <div class="controls"><button class="primary" id="cb-activate" type="button" disabled>Activate prepared corpus</button><label class="small"><input id="cb-partial" type="checkbox"> Allow underfilled corpus</label></div>
 </div>
 
-<div id="data-panel-local">
-<div class="card-grid" data-grid-id="data-local">
-  <div class="card collapsible-card" data-collapsible="data-local">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training corpus</h2></div></div>
-    <div class="card-body">
-    <p id="corpus-info" class="muted"></p>
-    <div class="controls">
-      <input id="corpus-file" type="file" accept=".txt,text/plain">
-      <button id="upload-corpus" class="primary">Upload corpus</button>
-      <button id="load-sample" type="button">Load starter corpus</button>
-    </div>
-    <p id="sample-info" class="small muted"></p>
-    <p id="sample-status" role="status" class="status-text"></p>
-    </div>
-  </div>
-</div>
-</div>
-
-<div id="data-panel-hf" hidden>
 <div class="card-grid" data-grid-id="data-hf">
   <div class="card collapsible-card" data-collapsible="hf-browser">
     <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Dataset source registry</h2></div><div class="card-header-meta"><span class="small muted">Public sources &amp; Hub search</span></div></div>
@@ -382,26 +402,13 @@
   </div>
 
   <div class="card collapsible-card" data-collapsible="hf-budget">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Token budget &amp; acquisition mode</h2></div></div>
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Acquisition mode</h2></div></div>
     <div class="card-body">
     <div class="grid">
-      <label class="field">Global token budget (millions)
-        <div class="controls" style="margin-top:4px">
-          <input id="hf-budget-m" type="number" min="0.01" step="1" value="80" style="width:140px">
-          <button type="button" id="hf-budget-auto">Auto (20× params)</button>
-        </div>
-      </label>
-      <label class="field">Validation split ratio (0.01–0.20)
-        <input id="hf-val-ratio" type="number" min="0.01" max="0.20" step="0.01" value="0.05">
-      </label>
-      <label class="field">Deterministic seed
-        <input id="hf-seed" type="number" min="0" step="1" value="42">
-      </label>
       <label class="field">Optional token env var (never raw secret)
         <input id="hf-token-env" type="text" value="HF_TOKEN" placeholder="HF_TOKEN">
       </label>
     </div>
-    <p id="hf-budget-estimate" class="small muted" style="margin-top:10px"></p>
     <div class="hf-modes" role="radiogroup" aria-label="Data acquisition mode">
       <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="distributed" checked> <span><b>Distributed – Worker shards (Recommended)</b><br><span class="small muted">Experts consume their assigned remote shard; trunk and baseline consume all shards.</span></span></label>
       <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="stream"> <span><b>Streaming – On demand</b><br><span class="small muted">No persistent tokenized cache on workers; verified raw bulk tiles remain cached.</span></span></label>
@@ -411,51 +418,34 @@
   </div>
 
   <div class="card collapsible-card" data-collapsible="hf-manifest">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Dataset manifest preview</h2></div><div class="card-header-meta"><div class="controls"><button type="button" id="hf-manifest-refresh">Refresh preview</button><button type="button" id="hf-manifest-copy">Copy manifest</button><button type="button" id="hf-save-btn" class="primary">Save data provider</button></div></div></div>
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Dataset manifest preview</h2></div><div class="card-header-meta"><div class="controls"><button type="button" id="hf-manifest-refresh">Refresh preview</button><button type="button" id="hf-manifest-copy">Copy manifest</button></div></div></div>
     <div class="card-body">
     <pre id="hf-manifest-preview" class="join">Add at least one dataset source to generate a manifest.</pre>
-    <p id="hf-save-status" role="status" class="status-text"></p>
     </div>
   </div>
 </div>
 </div>
 </section>
 <section class="page" id="page-training" hidden>
-<div class="card-grid" data-grid-id="training">
-<div class="card collapsible-card" data-collapsible="training-presets"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training presets</h2></div><div class="card-header-meta"><span class="pill" id="training-preset-pill">default</span></div></div><div class="card-body">
-<p><button type="button" class="subtle" data-page="architecture">Open Architecture Studio</button></p><p class="muted">Pick a preset to fill in the architecture and hyperparameters. <b>default</b> matches the classic TensorNets setup; <b>laptop-cpu</b> is a quick first run for beginners. Fine-tune anything under Advanced.</p>
-<div id="preset-cards" class="preset-grid"><span class="muted">Loading presets …</span></div>
-<p class="small muted">Architecture hash <span class="hash" id="training-arch-hash">–</span> · <span id="training-arch-summary"></span></p></div></div>
-<div class="card collapsible-card" data-collapsible="training-config"><div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training configuration</h2></div><div class="card-header-meta"><span class="pill" id="training-dirty" hidden>Unsaved changes</span></div></div><div class="card-body">
-<form id="training-form">
-<div class="grid" id="training-beginner"></div>
-<details class="advanced" id="training-advanced"><summary>Advanced · model, experts and hyperparameters</summary>
-<h3>Model</h3><div class="grid" id="training-model"></div>
-<h3>Experts</h3><p class="small muted">Each expert is one slot. Add or remove experts and set their hidden width.</p><div id="training-experts"></div><button type="button" id="expert-add">+ Add expert</button>
-<h3>Hyperparameters</h3><div class="grid" id="training-hyper"></div>
-<h3>Corpus</h3><div class="grid" id="training-corpus"></div>
-</details>
-<p><button class="primary" type="submit" id="training-save">Save training configuration</button> <button type="button" id="training-reset">Discard changes</button> <span id="training-status" role="status" class="status-text"></span></p>
-<p class="small muted">Changes are rejected while jobs or a merge are running. Changing the architecture starts a new run under <span class="hash">run/&lt;run_id&gt;/</span>.</p>
-</form></div></div>
-</div>
-</section>
-<section class="page" id="page-architecture" hidden>
   <div class="arch-intro">
-    <div><h2>Design a model, not just its size.</h2><p class="muted">Profiles, components and training topology share the same versioned architecture contract as CLI, agent and coordinator. Experiments resolve and validate without allocating model weights.</p></div>
-    <div class="controls"><button type="button" id="arch-load-active">Load active architecture</button><button type="button" id="arch-refresh-registry" class="subtle">Refresh registry</button></div>
+    <div><h2>Configure your training run</h2><p class="muted">Choose an architecture, edit its training parameters and validate the draft before applying it. No training starts until you explicitly launch a job.</p></div>
+    <div class="controls"><button type="button" id="arch-load-active">Discard draft / reload active</button><button type="button" id="arch-refresh-registry" class="subtle">Refresh registry</button></div>
   </div>
-  <p id="arch-status" class="status-text" role="status" aria-live="polite">Loading Architecture Studio…</p>
+  <p id="arch-status" class="status-text" role="status" aria-live="polite">Loading training configuration…</p>
   <div class="arch-studio">
     <div class="card arch-library">
-      <h2>Architecture registry</h2>
-      <p class="small muted">Built-in profiles are immutable. Select one as a starting point or load a saved revision.</p>
+      <h2>Profiles</h2>
+      <label class="arch-id-label">Training preset<select id="training-preset"><option value="">Select a preset…</option></select></label>
+      <p class="small muted" id="training-preset-info">A preset fills the architecture and learning parameters in the draft; data and hardware settings stay unchanged.</p>
+      <hr>
+      <h3>Architecture registry</h3>
+      <p class="small muted">Architecture-only profiles are immutable. Load a built-in profile or saved revision without replacing the training parameters.</p>
       <div id="arch-registry-empty" class="small muted">Loading profiles…</div>
       <div id="arch-registry" class="arch-registry" aria-label="Architecture profiles"></div>
       <div id="arch-revision-panel" hidden><label class="arch-id-label">Load previous revision<input type="number" id="arch-revision" min="1" step="1"></label><button type="button" class="subtle" id="arch-load-revision">Load revision</button></div><details class="advanced" id="arch-catalog"><summary>Component catalog</summary><div id="arch-catalog-body" class="small muted"></div></details>
     </div>
     <div class="card arch-editor">
-      <div class="arch-title"><h2>Specification</h2><span id="arch-draft-pill" class="pill warn">Not analyzed</span></div>
+      <div class="arch-title"><h2>Architecture</h2><span id="arch-draft-pill" class="pill warn">Not analyzed</span></div>
       <div class="arch-field-grid">
         <label>Backend<select id="arch-backend" data-arch-path="backend"><option value="tns-native">TNS Native</option><option value="huggingface">Hugging Face</option></select></label>
         <label>Topology<select id="arch-topology" data-arch-path="topology"><option value="trunk-expert">Trunk → experts → router</option><option value="dense">Dense</option><option value="layer-moe">Layer MoE</option><option value="hybrid">Hybrid</option></select></label>
@@ -471,11 +461,8 @@
           <label>KV heads (optional)<input type="number" step="1" data-arch-path="model.n_kv_heads" placeholder="Auto"></label>
           <label>Context length<input type="number" step="1" data-arch-path="model.ctx_len"></label>
           <label>FFN multiplier<input type="number" step="any" data-arch-path="model.ffn_mult"></label>
-          <label>Vocabulary size<input type="number" step="1" data-arch-path="model.vocab_size"></label>
           <label>Tokenizer<select data-arch-path="tokenizer.type"><option value="byte">Byte</option><option value="bpe">BPE</option></select></label>
-          <label>Tokenizer vocabulary<input type="number" step="1" data-arch-path="tokenizer.vocab_size"></label>
-          <label class="arch-wide">Tokenizer path (optional)<input type="text" data-arch-path="tokenizer.path" placeholder="Use configured tokenizer"></label>
-          <label class="arch-check"><input type="checkbox" data-arch-path="model.grad_checkpointing"> Gradient checkpointing</label>
+          <label>Vocabulary size<input type="number" min="256" max="1000000" step="1" data-arch-path="tokenizer.vocab_size"></label>
         </div>
       </details>
       <details class="advanced" id="arch-component-details"><summary>Transformer &amp; expert components</summary>
@@ -488,19 +475,25 @@
       </details>
       <details class="advanced" id="arch-json-details">
         <summary>Source JSON · advanced &amp; imports</summary>
-        <p class="small muted">Edit the entire specification directly, or import a local JSON architecture. Form fields preserve other properties. Use “Resolve” to fill server defaults.</p>
+        <p class="small muted">Edit the structural specification directly, or import a local JSON architecture. File paths and gradient checkpointing belong to data and training settings. Use “Resolve &amp; validate” to fill server defaults.</p>
         <textarea id="arch-json" aria-label="Architecture specification JSON" spellcheck="false" rows="18"></textarea>
         <div class="controls"><button type="button" id="arch-read-json">Read JSON into fields</button><label class="arch-file">Choose JSON file<input type="file" id="arch-import-file" accept=".json,application/json"></label></div>
       </details>
       <div class="controls arch-actions">
-        <button class="primary" type="button" id="arch-analyze">Analyze &amp; validate</button>
-        <button type="button" id="arch-resolve">Resolve defaults</button>
+        <button class="primary" type="button" id="arch-analyze">Resolve &amp; validate</button>
         <button type="button" id="arch-export">Export JSON</button>
       </div>
       <hr>
       <label class="arch-id-label">Registry ID <input id="arch-save-id" placeholder="e.g. experiment-100m"></label>
-      <p id="arch-save-info" class="small muted">Save a new architecture or a new revision of a saved architecture. This does not start training.</p>
-      <div class="controls"><button type="button" id="arch-create">Create architecture</button><button type="button" id="arch-import">Import under ID</button><button type="button" id="arch-edit">Save new revision</button></div>
+      <p id="arch-save-info" class="small muted">Save the architecture only, as a new profile or revision. This does not apply the training draft.</p>
+      <div class="controls"><button type="button" id="arch-create">Save new profile</button><button type="button" id="arch-edit">Save new revision</button></div>
+      <hr>
+      <h2>Training parameters</h2>
+      <p class="small muted">AdamW settings and step budgets for the existing training stages. Data selection and split are managed under Training Data.</p>
+      <form id="training-recipe">
+        <details class="advanced" open><summary>Steps, learning rate and batch size</summary><div id="training-stage-fields" class="training-stage-fields"></div></details>
+        <details class="advanced"><summary>Optimizer, schedule and evaluation</summary><div class="arch-field-grid" id="training-hyper"></div></details>
+      </form>
     </div>
     <div class="arch-results">
       <div class="card">
@@ -509,8 +502,15 @@
         <div id="arch-estimates" class="arch-estimates"></div>
         <p id="arch-resource-note" class="small muted">Memory figures are estimates, not measured peak usage.</p>
         <dl id="arch-hashes" class="arch-hashes"></dl>
-        <button class="primary" type="button" id="arch-use" disabled>Use architecture for training</button>
-        <p class="small muted">Applies the selected specification to training configuration only. No job is launched. The server rejects incompatible strategies.</p>
+        <div class="training-applied">
+          <h3>Applied configuration</h3>
+          <p class="small muted">Architecture: <span class="hash" id="training-saved-hash">–</span></p>
+          <p class="small muted" id="training-data-summary">Loading data binding…</p>
+          <button type="button" class="subtle" data-page="data">Manage training data</button>
+        </div>
+        <p id="training-dirty" class="pill warn" hidden>Unapplied changes</p>
+        <button class="primary" type="button" id="arch-use" disabled>Apply Configuration</button>
+        <p class="small muted">Applies architecture and training parameters together. It does not change data/instance settings, or start jobs. Incompatible architectures cannot be applied.</p>
       </div>
       <div class="card">
         <h2>Training topology</h2>
@@ -520,6 +520,18 @@
       </div>
     </div>
   </div>
+<div class="card" id="training-run-controls">
+  <h2>Run controls</h2>
+  <p class="small muted">Launch jobs using the applied configuration. Allocate slots under Workers first.</p>
+  <div class="grid">
+    <label class="field">Worker<select id="run-worker"><option value="">No eligible worker</option></select></label>
+    <label class="field">Steps override<input id="steps-override" type="number" min="1" max="500000" step="1" placeholder="Configured steps"></label>
+    <label class="field"><span><input id="resume-active-run" type="checkbox"> Resume active run</span><span class="small muted">Otherwise a new trunk or baseline starts fresh if checkpoints already exist.</span></label>
+  </div>
+  <p id="run-context" class="small muted"></p>
+  <div class="controls"><button class="primary" data-training-stage="trunk" type="button">Train trunk</button><button data-training-stage="expert" type="button">Train expert</button><button data-training-stage="baseline" type="button">Train baseline</button><button id="merge" type="button">Evaluate &amp; merge experts</button></div>
+  <p id="run-status" role="status" class="status-text"></p>
+</div>
 </section>
 <section class="page" id="page-inference" hidden>
 <div class="card-grid" data-grid-id="inference">
@@ -527,7 +539,7 @@
     <div class="card-header" role="button" tabindex="0" aria-expanded="true">
       <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Playground</h2></div>
       <div class="card-header-meta">
-        <select id="infer-play-model" class="infer-header-select" aria-label="Active inference model"><option value="">No model trained yet</option></select>
+        <select id="infer-model" class="infer-header-select" aria-label="Active inference model"><option value="">No model trained yet</option></select>
         <span class="pill" id="infer-play-pill">Idle</span>
         <button id="infer-chat-clear" type="button" class="subtle">Clear chat</button>
       </div>
@@ -542,11 +554,10 @@
           <textarea id="infer-prompt" rows="2" required placeholder="Type a prompt … (Enter to send, Shift+Enter for newline)"></textarea>
           <div class="infer-compose-actions">
             <button id="infer-button" type="submit" class="primary">Send</button>
-            <button id="compare-button" type="button" class="subtle" title="Compare trunk and merged on the current prompt">Compare trunk and merged model</button>
+            <button id="compare-button" type="button" class="subtle" title="Compare the active run’s trunk and merged checkpoints on the same raw prompt, without chat history">Compare trunk and merged model</button>
           </div>
         </form>
       </div>
-      <div id="infer-output" hidden><div id="infer-results"></div></div>
     </div>
   </div>
 
@@ -562,16 +573,13 @@
           <button id="infer-models-refresh" type="button" class="subtle">Refresh</button>
         </div>
         <div class="grid">
-          <label class="field span2">Run / Checkpoint
+          <label class="field span2">Run filter
             <select id="infer-run-select"><option value="active">Active run</option></select>
           </label>
-          <label class="field span2">Active Model Variant
-            <select id="infer-model"><option value="">No model trained yet</option></select>
-          </label>
         </div>
-        <div id="infer-model-cards" class="infer-model-cards"><div class="small muted">No trained model variants detected yet.</div></div>
+        <p id="infer-model-info" class="small muted" aria-live="polite">No trained model variants detected yet.</p>
         <div class="controls" style="margin-top:8px">
-          <button id="download-model" type="button" class="subtle">Download Safetensors</button>
+          <button id="download-model" type="button" class="subtle">Download active merged Safetensors</button>
         </div>
       </div>
 
@@ -597,8 +605,7 @@
               <input id="infer-length" type="number" min="1" max="256" value="128" aria-label="Max tokens">
             </div>
           </label>
-          <label class="field">Top-K (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label>
-          <label class="field">Top-P<input id="infer-topp" type="number" min="0" max="1" step="0.05" value="1.0"></label>
+          <label class="field span2">Top-K (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label>
           <label class="field span2">Seed
             <div class="infer-range-row">
               <input id="infer-seed" type="number" min="0" max="2147483647" value="42">
@@ -619,7 +626,7 @@
       <div class="card-header-meta"><span class="pill" id="infer-api-pill">/v1/chat/completions</span></div>
     </div>
     <div class="card-body">
-      <p class="small muted">Connect any OpenAI-compatible client (Open WebUI, curl, Python SDK) to this Coordinator using your server token.</p>
+      <p id="infer-api-note" class="small muted">Connect any OpenAI-compatible client (Open WebUI, curl, Python SDK) to this Coordinator using your server token.</p>
       <div class="infer-api-row">
         <code id="infer-api-url">/v1/chat/completions</code>
         <button id="infer-api-copy" type="button" class="subtle">Copy curl</button>

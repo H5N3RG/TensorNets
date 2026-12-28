@@ -141,11 +141,21 @@ The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (6
 
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:
 
-- **Overview & Training:** Pick a preset or edit model dimensions, dynamic expert widths, hyperparameters, seed, and corpus source. Launch trunk, expert, baseline, and merge/eval runs; inspect live loss curves and results.
-- **Workers & Instance roles:** Enable/disable Coordinator, Worker (local or remote), and Broker roles without restarting. View each worker's backend, device, VRAM/RAM, and precision, and choose compute device, AMP precision (`auto`, `fp32`, `bf16`, `fp16`), and merge device.
-- **Federation:** Configure an outbound Coordinator → Broker connection, inspect registered networks and aggregate capacity when the Broker role is enabled, request federated runs, and accept or decline leases.
-- **Inference & export:** Each merged run exports `run/<run_id>/merged.safetensors` with self-describing architecture metadata, playable directly in the Inference playground.
-- **Log console:** Slide-out live event log with filtering, pause, and TXT export.
+- **Overview:** Read-only run status, weight availability, loss, evaluation results, and worker status.
+- **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, and explicit job controls in one workspace. Apply the configuration before starting a trunk, expert, baseline, or merge job.
+- **Training data:** Select a local source, upload a corpus or activate a prepared corpus, configure a remote mix, set the shared token budget and validation split, and optionally point to a compatible tokenizer file.
+- **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.
+- **Network:** Discover peers, connect to coordinators or brokers, manage firewall, federation, private swarm and transport settings.
+- **Instance:** Local identity, Coordinator/Worker/Broker roles, hardware audit and compute/precision preferences.
+- **Inference:** Select one trained model, filter runs, generate or compare locally, export Safetensors or obtain an API example. Federated models expose their advertised remote endpoint; they are not proxied through local inference.
+- **Agent:** Configure providers, auth, behavior, tools and MCP. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
+
+The architecture and training recipe share one draft and one **Apply Configuration**
+action. Data settings are saved separately as a scoped patch. Selecting a training
+preset in the panel populates the draft without altering the corpus or hardware.
+Run controls use the applied configuration, never an unapplied draft. Old runs stay
+on disk when a data or architecture change requires a fresh run; explicit resume
+uses the pinned run settings. Existing CLI and harness commands remain available.
 
 ## Standalone Broker & manual Workers
 
@@ -474,16 +484,18 @@ Existing Ask/Auto approval policy still applies; a terminal receipt grants
 no authority for further writes. Automatic continuation is bounded to 16
 event turns per user message. A manual message resets the bound and suspension.
 
-### Architecture Studio (version 1)
+### Architecture Studio (within Training Configuration)
 
-**Architecture Studio** is now a separate workspace, backed by a single
+**Training Configuration** includes Architecture Studio, backed by the
 `/api/arch` coordinator contract shared by the GUI, CLI and agent harness. It
 provides built-in profiles, a JSON/field editor, immutable saved revisions
 (`name@revision`), shape validation, analytic parameter counts, approximate
 resource requirements and a dependency/partition visualization. Validation and
 planning never allocate model tensors. Saving a design is not activating or
-training it; **Use architecture** explicitly changes the selected model while
-preserving corpus and training hyperparameters.
+training it; **Apply Configuration** atomically validates and applies the
+architecture and training recipe through `POST /api/training`, without
+overwriting corpus or hardware settings. The standalone `tns arch use` remains
+compatible and applies the architecture through the same transaction.
 
 Executable profiles:
 - **Native Classic** and **Native Modern** preserve the original layer
