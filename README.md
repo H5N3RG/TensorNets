@@ -374,7 +374,7 @@ exit, so consult local stdout for the last emitted phase if necessary.
 Under **Training data → Remote datasets → Open data sources**, enter a public
 HTTPS [Croissant manifest](https://docs.mlcommons.org/croissant/docs/croissant-spec-1.1.html)
 or a [CKAN Action API](https://docs.ckan.org/en/latest/api/) catalogue URL.
-Use the CKAN search field, open a dataset, then select eligible files. Add
+Use **Browse known sources** for the bundled directory of public metadata endpoints (GovData, Canada, UK, Gutenberg and an inspection-only Common Crawl example). The directory is local, not a live availability or licence check. Use the CKAN search field, open a dataset, then select eligible files. Add
 multiple datasets, set their relative weights and an optional language filter,
 choose the acquisition worker and byte budgets, and **Prepare selected sources**.
 A completed build must be activated explicitly before training. The Hub is
@@ -409,7 +409,8 @@ are rejected. Files with unknown lengths remain subject to the raw byte cap.
 Normal CLI and the approval-aware agent harness share the discovery API:
 
 ```bash
-tns corpus inspect https://demo.ckan.org --query corpus
+tns corpus inspect # local source directory; no network request
+tns corpus inspect https://ckan.govdata.de/api/3/action/package_search --query Korpus
 tns corpus inspect 'https://example.org/croissant.json' --text-field text
 ```
 

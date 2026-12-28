@@ -32,6 +32,37 @@ SUFFIXES = ((".jsonl.gz","jsonl.gz"),(".ndjson.gz","jsonl.gz"),
 SHA = re.compile(r"[a-f0-9]{64}")
 
 
+# Small, versioned bootstrap directory. These endpoints responded anonymously
+# with the expected metadata shape on 2026-12-28. This is not a data allowlist,
+# availability guarantee, licence assertion, or replacement for live inspection.
+_SOURCE_INDEX = (
+    ("gutenberg", "Gutenberg starter manifest",
+     "https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/gutenberg.croissant.json",
+     "croissant", "", "Nine pinned public-domain-original texts; smoke test only."),
+    ("govdata", "GovData (Germany)",
+     "https://ckan.govdata.de/api/3/action/package_search",
+     "ckan", "Korpus", "Search open government catalogue; inspect each dataset and its licence."),
+    ("canada", "Open Government (Canada)",
+     "https://open.canada.ca/data/en/api/3/action/package_search",
+     "ckan", "corpus", "Search public metadata; datasets and licences vary."),
+    ("uk", "data.gov.uk (United Kingdom)",
+     "https://ckan.publishing.service.gov.uk/api/3/action/package_search",
+     "ckan", "corpus", "Public catalogue; inspect each dataset and its licence."),
+    ("commoncrawl", "Common Crawl December 2026",
+     "https://data.commoncrawl.org/crawl-data/CC-MAIN-2026-51/croissant.json",
+     "croissant", "", "Metadata example only: raw crawl is not an eligible open-licence corpus."),
+)
+
+
+def source_index():
+    """Return local discovery hints, without initiating any network requests."""
+    return {"kind": "source-index", "checked_on": "2026-12-28",
+            "notice": "Metadata endpoints only. No live checks or licence approval. Inspect a URL to verify current metadata; choose eligible resources explicitly.",
+            "sources": [{"id": id_, "title": title, "index_url": url,
+                         "kind": kind, "query": query, "note": note}
+                        for id_, title, url, kind, query, note in _SOURCE_INDEX]}
+
+
 def local(value):
     return str(value or "").rsplit("/",1)[-1].rsplit("#",1)[-1].rsplit(":",1)[-1]
 

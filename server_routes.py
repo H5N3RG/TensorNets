@@ -143,6 +143,7 @@ class H:
                 action=d.get("action","start")
                 if action=="inspect":
                     import open_catalog
+                    if d.get("url","") == "":return s.send(open_catalog.source_index())
                     try:return s.send(open_catalog.preview(d.get("url",""),d.get("query",""),d.get("text_field","text")))
                     except urllib.error.HTTPError as ex:
                         return s.send({"error":f"Source HTTP {ex.code} ({'rate limited' if ex.code==429 else 'catalogue request failed'})","http_status":ex.code,"retry_after":ex.headers.get("Retry-After")},code=400)

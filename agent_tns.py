@@ -230,8 +230,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect actual clean corpus size and background acquisition progress."},
     {"id":"corpus inspect","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus inspect <public HTTPS catalogue or manifest URL> [--query <query>] [--text-field <column>]",
-     "summary":"Inspect anonymous Croissant/CKAN metadata. Select eligible resources by id and pin; explicit download hosts. No file acquisition."},
+     "usage":"tns corpus inspect [<public HTTPS catalogue or manifest URL>] [--query <query>] [--text-field <column>]",
+     "summary":"Without a URL, list known source endpoints locally (READ). With a URL, inspect anonymous Croissant/CKAN metadata (EXTERNAL). No file acquisition."},
     {"id":"corpus prepare","mode":"write","external":True,"topic":"corpus","aliases":(),
      "usage":"tns corpus prepare [--target-gb <clean GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
      "summary":"Prepare the saved source mix through distributed pinned acquisition (including optional legacy Hub). Wait for completion, then activate. No training starts."},
@@ -701,7 +701,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "corpus status":
         p.add_argument("--id",default="")
     elif cmd_id == "corpus inspect":
-        p.add_argument("catalog_url")
+        p.add_argument("catalog_url", nargs="?", default="")
         p.add_argument("--query",default="")
         p.add_argument("--text-field",default="text")
     elif cmd_id == "corpus prepare":
@@ -852,6 +852,8 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}
+    elif cmd_id == "corpus inspect" and not parsed_args.get("catalog_url"):
+        mode = "read"
     elif cmd_id == "infer":
         parsed_args["prompt"] = " ".join(parsed_args["prompt"]).strip()
         if not parsed_args["prompt"]:

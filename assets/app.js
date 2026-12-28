@@ -2693,7 +2693,13 @@ async function inspectOpen(url){
   try{
     const r=await api('/api/data/builder',{action:'inspect',url,query:$('oc-query').value.trim(),text_field:$('oc-field').value.trim()||'text'});
     ocReport=r;const box=$('oc-results');
-    if(r.kind==='ckan-search'){
+    if(r.kind==='source-index'){
+      $('oc-status').textContent=r.notice+' (Last checked '+r.checked_on+')';
+      for(const d of r.sources){
+        const bt=document.createElement('button');bt.type='button';bt.textContent=d.title+' · '+d.note;bt.style.display='block';bt.style.margin='6px 0';
+        bt.onclick=()=>{$('oc-url').value=d.index_url;$('oc-query').value=d.query||'';inspectOpen(d.index_url)};box.append(bt);
+      }
+    }else if(r.kind==='ckan-search'){
       $('oc-status').textContent=(r.count||0)+' matches · choose a dataset ('+r.datasets.length+' on this page)';
       for(const d of r.datasets){
         const bt=document.createElement('button');bt.type='button';bt.textContent=d.title+' · '+d.license;bt.style.display='block';bt.style.margin='6px 0';
@@ -2726,8 +2732,7 @@ async function inspectOpen(url){
   finally{ocBusy=false;$('oc-inspect').disabled=false;renderOpenMix()}
 }
 $('oc-inspect').onclick=()=>inspectOpen($('oc-url').value.trim());
-$('oc-gutenberg').onclick=()=>{$('oc-url').value='https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/gutenberg.croissant.json';$('oc-query').value='';inspectOpen($('oc-url').value)};
-$('oc-commoncrawl').onclick=()=>{$('oc-url').value='https://data.commoncrawl.org/crawl-data/CC-MAIN-2026-51/croissant.json';$('oc-query').value='';inspectOpen($('oc-url').value)};
+$('oc-directory').onclick=()=>inspectOpen('');
 $('oc-wiki').onclick=()=>{
   const wiki=$('cb-wiki').value.trim()||'dewiki',language=$('cb-language').value.trim()||'de';
   if(ocMix.length>=32)return;

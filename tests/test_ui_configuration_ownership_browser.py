@@ -119,6 +119,9 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             import open_catalog
             from test_open_catalog import fixture, URL
             from test_corpus_builder import factory
+            page.locator("#oc-directory").click()
+            page.wait_for_function("document.getElementById('oc-status').textContent.includes('Metadata endpoints only')")
+            assert page.locator("#oc-results button").count() == len(open_catalog.source_index()["sources"])
             origin,_,_=fixture()
             real_preview=open_catalog.preview
             monkeypatch.setattr(open_catalog,"preview",lambda url,query="",text_field="text":real_preview(url,query,text_field,fetcher=factory(origin)({"catalog.example.org"})))
