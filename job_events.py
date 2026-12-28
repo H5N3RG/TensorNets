@@ -1,0 +1,134 @@
+"""Durable job lifecycle receipts, separate from logs and browser polling.
+
+An unguessable event_id identifies one execution (not a reusable run or corpus
+ID). Producers publish only after terminal state changes. A lightweight queue
+notifies the agent outside producer locks; subscribers may independently look
+up receipts, including events that finished before registration.
+"""
+import json
+import os
+import queue
+import secrets
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import eventlog
+
+_TERMINALS = {"completed", "failed", "cancelled", "stopped", "interrupted", "underfilled"}
+_queue = queue.Queue()
+_listener = None
+_root_getter = None
+_thread = None
+_lock = threading.Lock()
+
+
+def configure(root_getter, listener):
+    global _root_getter, _listener, _thread
+    with _lock:
+        _root_getter, _listener = root_getter, listener
+        if _thread is None:
+            _thread = threading.Thread(target=_deliver, name="agent-job-events", daemon=True)
+            _thread.start()
+
+
+def _deliver():
+    while True:
+        root, event_id = _queue.get()
+        try:
+            if _listener and root == _root():
+                _listener(event_id)
+        except Exception:
+            pass
+        finally:
+            _queue.task_done()
+
+
+def _root():
+    if _root_getter is not None:
+        return Path(_root_getter())
+    import server_state
+    return Path(server_state.RUN)
+
+
+def _connect(root):
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "agent_job_events.sqlite3"
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+    os.chmod(path, 0o600)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL)")
+    return conn
+
+
+def _safe_details(fields, extra_secrets=()):
+    import server_state
+    return eventlog.safe_details(fields, extra_secrets=(*extra_secrets, server_state.TOKEN, server_state.BROKER_TOKEN))
+
+
+def begin(kind, **fields):
+    eid = "evt-" + secrets.token_hex(16)
+    root = _root()
+    data = {"event_id": eid, "kind": kind, "status": "pending", "created_at": time.time(),
+            **_safe_details(fields)}
+    # Job activation and receipt creation are coupled: no accepted async
+    # operation should lack its durable execution identity.
+    conn = _connect(root)
+    try:
+        with conn:
+            conn.execute("INSERT INTO receipts VALUES (?, ?, ?)", (eid, json.dumps(data), "pending"))
+    finally:
+        conn.close()
+    return eid
+
+
+def get(event_id):
+    if not isinstance(event_id, str) or not event_id.startswith("evt-") or len(event_id) != 36:
+        return None
+    root = _root()
+    if not (root / "agent_job_events.sqlite3").is_file():
+        return None
+    conn = _connect(root)
+    try:
+        row = conn.execute("SELECT payload FROM receipts WHERE id=?", (event_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+    finally:
+        conn.close()
+
+
+def finish(event_id, status, *, extra_secrets=(), **fields):
+    if not event_id:
+        return False  # legacy job
+    if status not in _TERMINALS:
+        raise ValueError("Invalid job terminal state")
+    root = _root()
+    conn = _connect(root)
+    try:
+        with conn:
+            # Write lock covers the SELECT, deduplicating retries.
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT payload FROM receipts WHERE id=? AND status='pending'", (event_id,)).fetchone()
+            if not row:
+                return False
+            data = {**json.loads(row[0]), **_safe_details(fields, extra_secrets), "status": status, "finished_at": time.time()}
+            conn.execute("UPDATE receipts SET payload=?, status=? WHERE id=?", (json.dumps(data), status, event_id))
+    finally:
+        conn.close()
+    _queue.put((root, event_id))
+    return True
+
+
+def finish_pending_on_restart():
+    """Memory-only work queues/leases cannot survive a coordinator process restart."""
+    root = _root()
+    if not (root / "agent_job_events.sqlite3").is_file():
+        return
+    conn = _connect(root)
+    try:
+        ids = [row[0] for row in conn.execute("SELECT id FROM receipts WHERE status='pending'")]
+    finally:
+        conn.close()
+    for eid in ids:
+        finish(eid, "interrupted", message="Coordinator restarted; verify saved checkpoints/corpus before resuming.")

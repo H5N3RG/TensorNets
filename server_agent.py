@@ -14,6 +14,7 @@ import agent_tns
 import config
 import core
 import inference
+import job_events
 import core
 import data_providers
 import dataset
@@ -71,19 +72,25 @@ def _stop_training_jobs(node_filter: str = ""):
     target = str(node_filter or "").strip()
     cancelled_queued = []
     active_list = []
+    cancelled_jobs = []
     with server_state.lock:
         if target:
             if target in server_state.jobs:
-                server_state.jobs.pop(target, None)
+                cancelled_jobs.append(server_state.jobs.pop(target, None))
                 cancelled_queued.append(target)
             if target in server_state.active:
                 active_list.append(target)
         else:
             cancelled_queued = list(server_state.jobs.keys())
+            cancelled_jobs = list(server_state.jobs.values())
             server_state.jobs.clear()
             active_list = list(server_state.active.keys())
         mr = bool(server_state.merge_running)
     pipeline_stopped = server_training.stop_pipeline("Stopped by user") if not target else False
+    for job in cancelled_jobs:
+        server_training.cancel_queued_job(job, "Cancelled before worker dispatch")
+        if target and job:
+            server_training.advance_pipeline(completed_job=job, error="Queued worker job cancelled", worker_name=target)
     if cancelled_queued or active_list or pipeline_stopped:
         server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list}, pipeline_stopped={pipeline_stopped})")
     return {
@@ -428,7 +435,10 @@ def _set_worker_enabled_impl(args, *, keep_enabled_if_omitted=False):
         workers = {**server_state.settings["workers"], name: {**pref, "slot": new_slot, "enabled": enabled}}
         config.save({**server_state.settings, "workers": workers})
         server_state.settings["workers"] = workers
-        server_state.jobs.pop(name, None)
+        cancelled = server_state.jobs.pop(name, None)
+    server_training.cancel_queued_job(cancelled, "Worker assignment changed")
+    if cancelled:
+        server_training.advance_pipeline(completed_job=cancelled, error="Worker assignment changed", worker_name=name)
     server_state.event(name, f"Slot {new_slot if new_slot is not None else '-'} | {'enabled' if enabled else 'disabled'} (agent)")
     if new_slot is None:
         assigned = []
@@ -1478,6 +1488,20 @@ def _agent_tool_tns(args):
     return agent_tns.dispatch_tns_command(cmd, _TNS_HANDLERS, extra_secrets=_runtime_secrets())
 
 
+def _current_wait_events():
+    """Explicit session tns wait enrolls only the current run, if none watched."""
+    with server_state.lock:
+        pipe = server_state.pipeline
+        rid = server_state.active_run_id
+        if isinstance(pipe, dict) and pipe.get("status") == "running" and pipe.get("run_id") == rid:
+            return [pipe["event_id"]] if pipe.get("event_id") else []
+        ids = [j["event_id"] for j in (*server_state.jobs.values(), *server_state.active.values())
+               if j.get("run_id") == rid and j.get("event_id")]
+        if server_state.merge_running and getattr(server_state, "merge_event_id", None):
+            ids.append(server_state.merge_event_id)
+        return ids
+
+
 agent_harness = agent.AgentHarness(
     get_settings=_get_agent_settings_snapshot,
     tool_handlers={
@@ -1485,7 +1509,16 @@ agent_harness = agent.AgentHarness(
     },
     on_event=server_state.event,
     sessions_dir_getter=lambda: server_state.RUN / "agent_sessions",
+    get_wait_events=_current_wait_events,
 )
+
+
+job_events.configure(lambda: server_state.RUN, agent_harness.notify_job_event)
+
+def restore_job_wakes():
+    job_events.finish_pending_on_restart()
+    # Also handle a terminal receipt committed just before process termination.
+    agent_harness.notify_job_event()
 
 
 def _serialize_providers_with_auth(providers_list):
@@ -1776,6 +1809,22 @@ def api_agent_session_stop(sid):
         return server_auth.json_response({"error": str(ex)}, code=404)
 
 
+def api_agent_session_job_wake(sid):
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    d, perr = _parse_agent_json()
+    if perr:
+        return perr
+    try:
+        sess = agent_harness.set_job_wake(sid, d.get("enabled"))
+        return server_auth.json_response({"session": sess})
+    except KeyError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+    except ValueError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+
+
 def register_routes(app):
     global _flask_app
     _flask_app = app
@@ -1795,3 +1844,4 @@ def register_routes(app):
     app.add_url_rule('/api/agent/sessions/<sid>/message', methods=['POST'], view_func=api_agent_session_message)
     app.add_url_rule('/api/agent/sessions/<sid>/approve', methods=['POST'], view_func=api_agent_session_approve)
     app.add_url_rule('/api/agent/sessions/<sid>/stop', methods=['POST'], view_func=api_agent_session_stop)
+    app.add_url_rule('/api/agent/sessions/<sid>/job-wake', methods=['POST'], view_func=api_agent_session_job_wake)

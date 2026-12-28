@@ -112,6 +112,7 @@ function agentSessionSignature(sess, hasEnabledProvider) {
     msgs.length,
     last ? (last.role || '') + ':' + String(last.content || '').length + ':' + tcSig : '',
     paSig,
+    JSON.stringify(sess.job_wake || {}),
     msgs.length ? '' : (hasEnabledProvider ? '1' : '0'),
   ].join('|');
 }
@@ -2129,9 +2130,16 @@ function renderAgentSession(sess){
 
   const running=sess&&sess.status==='running';
   $('agent-send').hidden=running;
-  $('agent-stop').hidden=!running;
+  const wake=sess&&sess.job_wake;
+  const waiting=sess&&sess.status==='waiting_for_jobs';
+  const awaitingApproval=sess&&sess.status==='awaiting_approval';
+  $('agent-stop').hidden=!(running||waiting||awaitingApproval);
+  $('agent-job-wake').checked=wake?wake.enabled:true;
+  $('agent-job-wake').disabled=!sess;
   const stMap={idle:'Ready',running:'Thinking / executing tools …',awaiting_approval:'Paused — awaiting your approval',stopped:'Stopped',error:'Error: '+(sess&&sess.error||'')};
-  $('agent-turn-state').textContent=sess?(stMap[sess.status]||sess.status):'Ready';
+  stMap.waiting_for_jobs='Waiting for '+((wake&&wake.pending||[]).filter(e=>e.status==='pending').length||'terminal')+' job event(s) · wakes automatically';
+  const note=wake&&wake.suspended?' · Job wake suspended (send a message to resume)':'';
+  $('agent-turn-state').textContent=sess?(stMap[sess.status]||sess.status)+note:'Ready';
 }
 
 function agentSessionLabel(item){
@@ -2160,7 +2168,7 @@ async function openAgentSession(sid){
   const res=await api('/api/agent/sessions/'+encodeURIComponent(sid));
   agentSessionId=res.session.id;
   renderAgentSession(res.session);
-  if(res.session.status==='running')scheduleAgentPoll(1000);
+  if(['running','waiting_for_jobs'].includes(res.session.status))scheduleAgentPoll(1000);
   await refreshAgentSessionList();
   return res.session;
 }
@@ -2183,8 +2191,8 @@ async function pollAgentSession(){
   if(!agentSessionId||!agentOpen||document.hidden)return;
   const res=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId));
   renderAgentSession(res.session);
-  if(res.session.status==='running'){
-    scheduleAgentPoll(1000);
+  if(['running','waiting_for_jobs'].includes(res.session.status)){
+    scheduleAgentPoll(res.session.status==='waiting_for_jobs'?2500:1000);
   }else{
     clearTimeout(agentPollTimer);
     agentPollTimer=null;
@@ -2229,6 +2237,14 @@ $('agent-delete-chat').onclick=async()=>{
     if(list.length)await openAgentSession(list[0].id);
     else await createAgentSession();
   }catch(err){$('agent-turn-state').textContent=err.message}
+};
+$('agent-job-wake').onchange=async()=>{
+  if(!agentSessionId)return;
+  try{
+    const r=await api('/api/agent/sessions/'+encodeURIComponent(agentSessionId)+'/job-wake',{enabled:$('agent-job-wake').checked});
+    renderAgentSession(r.session);
+    scheduleAgentPoll(750);
+  }catch(err){$('agent-turn-state').textContent=err.message;pollAgentSession().catch(()=>{})}
 };
 $('agent-stop').onclick=async()=>{
   if(!agentSessionId)return;

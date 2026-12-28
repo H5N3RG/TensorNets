@@ -19,6 +19,7 @@ import config
 import corpus_builder as builder
 import dataset_registry as registry
 import eventlog
+import job_events
 import prepared_peer
 import server_state
 import server_training
@@ -125,6 +126,12 @@ def _write_status(jid,job):
     builder.atomic_json(job_dir(jid)/"status.json",_status(jid,job))
 
 
+def _publish_terminal(jid,job):
+    state = job["state"]
+    job_events.finish(state.get("event_id"), "completed" if state["status"] == "complete" else state["status"],
+                      message=state.get("message"), corpus_id=jid)
+
+
 def _finish(jid,job):
     tasks=job["tasks"]
     if not tasks or any(t["state"] not in ("complete","failed") for t in tasks):return
@@ -167,6 +174,7 @@ def _finish(jid,job):
             except ValueError as ex:
                 job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,500))
                 _write_status(jid,job);_active.pop(jid,None)
+                _publish_terminal(jid,job)
                 return
             builder.atomic_json(job_dir(jid)/"result.json",report)
             job["state"].update(status="complete" if report["complete"] else "underfilled",phase="ready",
@@ -174,6 +182,7 @@ def _finish(jid,job):
             server_state.event("Corpus Builder",f"{jid}: {total:,} clean bytes on workers",category="dataset",code="corpus_build_done")
     _write_status(jid,job)
     _active.pop(jid,None)
+    _publish_terminal(jid,job)
 
 
 def _expire(jid,job):
@@ -223,6 +232,7 @@ def _launch(jid,spec,old=None):
             raise ValueError("Pinned plan exhausted; start a new build with more sources or activate partial corpus")
         job["state"].update(phase="waiting_workers",message="Waiting for enabled updated workers")
         _save_plan(jid,job)
+    job["state"]["event_id"] = job_events.begin("corpus", corpus_id=jid, job_id=jid)
     _active[jid]=job;_write_status(jid,job)
     if job["tasks"] and all(t["state"]=="complete" for t in job["tasks"]):
         _finish(jid,job)
@@ -242,6 +252,7 @@ def _launch(jid,spec,old=None):
                     if _active.get(jid) is not job:return
                     job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,1000))
                     _write_status(jid,job);_active.pop(jid,None)
+                    _publish_terminal(jid,job)
         threading.Thread(target=plan,name=jid,daemon=True).start()
     return _status(jid,job)
 
@@ -270,6 +281,7 @@ def cancel(jid):
         job["stop"].set()
         job["state"].update(status="cancelled",phase="cancelled",message="Cancelled; worker raw caches and completed tasks retained")
         _write_status(jid,job)
+        _publish_terminal(jid,job)
         return {"id":jid,"status":"cancelled"}
 
 

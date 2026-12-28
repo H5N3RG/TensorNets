@@ -1,5 +1,6 @@
 """Compute node:  TN_TOKEN=... python node.py http://<server>:8700 --name hal --slot 2"""
 import argparse
+from contextvars import ContextVar
 import http.client
 import json
 import math
@@ -181,6 +182,8 @@ def _upload_error(size, detail, hint=True):
     return RuntimeError(msg)
 
 
+_upload_event = ContextVar("checkpoint_event", default=None)
+
 def call(path, body=None):
     if isinstance(body, dict):
         body = json.dumps(body).encode()
@@ -224,6 +227,8 @@ def call(path, body=None):
                               **eventlog.transfer_fields(done, size, started))
                 last = now
     headers = {**_auth_headers(), "Content-Length": str(size), "X-TNS-Worker": quote(getattr(a, "name", ""), safe="")}
+    if _upload_event.get():
+        headers["X-TNS-Event-Id"] = _upload_event.get()
     r = urllib.request.Request(a.server + path, data=chunks(), headers=headers)
     try:
         with opener.open(r, timeout=timeout) as res:
@@ -476,7 +481,11 @@ def run(job):
         optimizer_state_dict=train_state.get("optimizer_state_dict"),
         step=train_state.get("step"),
     )
-    call(upload_path, payload)
+    upload_event_token = _upload_event.set(job.get("event_id"))
+    try:
+        call(upload_path, payload)
+    finally:
+        _upload_event.reset(upload_event_token)
 
 
 def heartbeat(stop, diagnostics=None):
@@ -525,8 +534,8 @@ def main():
                 except Exception as ex:
                     print("Corpus preparation stopped:",eventlog.clean_text(ex,500),flush=True)
             if data["job"]:
-                pending_done = {"name": a.name}
                 job = data["job"]
+                pending_done = {"name": a.name, "job_id": job.get("job_id"), "event_id": job.get("event_id")}
                 hf_env = ((job.get("training") or {}).get("hf_dataset") or {}).get("hf_token_env") or "HF_TOKEN"
                 diagnostics = eventlog.WorkerBuffer(job.get("job_id"), extra_secrets=(os.environ.get(hf_env, ""),))
                 stop = threading.Event()

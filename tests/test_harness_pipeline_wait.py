@@ -129,10 +129,13 @@ def test_start_expert_slot_and_all_validation(isolated):
 
 
 def test_pipeline_end_to_end_single_worker_trunk_experts_merge(isolated):
+    import job_events
     client, headers = isolated
     # Launch full pipeline: trunk -> expert0 -> expert1 -> merge on 1 worker.
     started = server_agent._agent_tool_tns({"command": "tns pipeline --steps 2"})
     rid = started["run_id"]
+    pipeline_event = started["pipeline"]["event_id"]
+    assert job_events.get(pipeline_event)["status"] == "pending"
     assert started["pipeline"]["stage"] == "trunk"
     assert started["pipeline"]["remaining_experts"] == [0, 1]
 
@@ -148,6 +151,7 @@ def test_pipeline_end_to_end_single_worker_trunk_experts_merge(isolated):
     # Pipeline should now be in experts stage with expert0 queued and expert1 remaining.
     snap = server_training.pipeline_snapshot()
     assert snap["stage"] == "experts"
+    assert job_events.get(pipeline_event)["status"] == "pending"
     assert snap["completed_stages"] == ["trunk"]
     assert snap["remaining_experts"] == [1]
 
@@ -170,6 +174,7 @@ def test_pipeline_end_to_end_single_worker_trunk_experts_merge(isolated):
     assert wait_res["completed"] is True, wait_res
     assert wait_res["timed_out"] is False
     assert wait_res["pipeline"]["status"] == "completed"
+    assert job_events.get(pipeline_event)["status"] == "completed"
     assert wait_res["pipeline"]["completed_stages"] == ["trunk", "expert0", "expert1", "merge"]
     assert "merged.safetensors" in wait_res["artifacts"]
 
@@ -245,3 +250,243 @@ def test_trim_llm_messages_preserves_tool_call_pairs_and_system():
             expected_ids = [tc["id"] for tc in m["tool_calls"]]
             actual_ids = [trimmed[idx + 1 + k]["tool_call_id"] for k in range(len(expected_ids))]
             assert actual_ids == expected_ids
+
+
+def _event_chat(client, headers, monkeypatch, responses, *, mode="ask", wake=True):
+    """Use actual agent HTTP routes with only provider inference stubbed."""
+    # Ensure no live provider credentials/models are used.
+    with server_state.lock:
+        server_state.settings["providers"] = [{"name": "event-test", "enabled": True,
+                                              "model": "fake", "type": "openai_compatible"}]
+    calls = []
+
+    def provider(provider_entry, messages, tools, **kwargs):
+        calls.append(messages)
+        if not responses:
+            pytest.fail("Unexpected extra provider call")
+        return responses.pop(0)
+    monkeypatch.setattr(agent, "call_provider", provider)
+    result = client.post("/api/agent/sessions", headers=headers,
+                         json={"provider": "event-test", "autonomy_mode": mode})
+    assert result.status_code == 200
+    sid = result.get_json()["session"]["id"]
+    if not wake:
+        assert client.post(f"/api/agent/sessions/{sid}/job-wake", headers=headers,
+                           json={"enabled": False}).status_code == 200
+    return sid, calls
+
+
+def _agent_status(client, headers, sid, expected):
+    end = time.monotonic() + 6
+    while time.monotonic() < end:
+        snap = client.get(f"/api/agent/sessions/{sid}", headers=headers).get_json()["session"]
+        if snap["status"] == expected:
+            return snap
+        if snap["status"] == "error":
+            pytest.fail(str(snap["error"]))
+        time.sleep(0.02)
+    pytest.fail(f"Expected {expected}; got {snap['status']}")
+
+
+def _tc(command, ident="c1"):
+    return {"content": "Tool request.", "model": "fake", "tool_calls": [
+        {"id": ident, "name": "tns", "arguments": {"command": command}}
+    ]}
+
+
+def test_job_wake_waits_for_verified_checkpoint_and_preserves_approval(isolated, monkeypatch):
+    import job_events
+    client, headers = isolated
+    sid, calls = _event_chat(client, headers, monkeypatch, [
+        _tc("tns start --type trunk --node worker-a --steps 2"),
+        _tc("tns config set n_layers=2", "c_wake"),
+        {"content": "Handled.", "model": "fake", "tool_calls": []},
+    ])
+    url = f"/api/agent/sessions/{sid}"
+    client.post(url+"/message", headers=headers, json={"content": "Train then inspect."})
+    pending = _agent_status(client, headers, sid, "awaiting_approval")
+    client.post(url+"/approve", headers=headers, json={"approve": True, "approval_id": pending["pending_approval"]["approval_id"]})
+    waiting = _agent_status(client, headers, sid, "waiting_for_jobs")
+    watch = waiting["job_wake"]["pending"][0]
+    assert watch["kind"] == "training" and watch["status"] == "pending"
+    other_sid = client.post("/api/agent/sessions", headers=headers, json={"provider": "event-test"}).get_json()["session"]["id"]
+    other = job_events.begin("training", run_id=watch["run_id"])
+    job_events.finish(other, "completed")
+    job = client.post("/api/poll", headers=headers, json={"name":"worker-a","device":"cpu","protocol":3}).get_json()["job"]
+    client.post("/api/progress", headers=headers, json={"name":"worker-a","job":"trunk","step":2,"total":2,"loss":0.1})
+    time.sleep(0.08)
+    assert len(calls) == 1
+    assert _agent_status(client, headers, sid, "waiting_for_jobs")["job_wake"]["pending"][0]["status"] == "pending"
+    training = config.validate_training(server_state.settings["training"])
+    raw = core.pack(core.Trunk(training), kind="trunk", run_id=job["run_id"], training=training)
+    assert client.post(job["artifacts"]["upload"], headers={**headers, "X-TNS-Event-Id":"evt-"+"f"*32}, data=raw).status_code >= 400
+    assert client.post(job["artifacts"]["upload"], headers={**headers, "X-TNS-Event-Id":job["event_id"]}, data=raw).status_code == 200
+    # Even a committed checkpoint isn't job completion until the worker confirms.
+    assert len(calls) == 1
+    payload = {"name":"worker-a", "job_id":job["job_id"], "event_id":job["event_id"]}
+    assert client.post("/api/job-done", headers=headers, json=payload).status_code == 200
+    resumed = _agent_status(client, headers, sid, "awaiting_approval")
+    assert len(calls) == 2
+    assert len([m for m in resumed["messages"] if m["role"] == "event"]) == 1
+    assert job_events.get(watch["event_id"])["status"] == "completed"
+    assert job["event_id"] in calls[-1][-1]["content"]
+    assert resumed["pending_approval"]["command"] == "tns config set n_layers=2"
+    assert server_state.settings["training"]["model"]["n_layers"] == 1
+    # Retry cannot wake this or another session.
+    assert client.post("/api/job-done", headers=headers, json=payload).status_code == 200
+    assert _agent_status(client, headers, other_sid, "idle")["messages"] == []
+    client.post(url+"/approve", headers=headers, json={"approve":False})
+    _agent_status(client, headers, sid, "idle")
+    assert len(calls) == 3
+
+
+def test_job_wake_stop_suspend_restart_and_manual_resume(isolated, monkeypatch):
+    import job_events
+    client, headers = isolated
+    sid, calls = _event_chat(client, headers, monkeypatch, [
+        _tc("tns start --type trunk --node worker-a --steps 2"),
+        {"content":"Manually resumed.", "model":"fake", "tool_calls":[]},
+    ], mode="auto")
+    url=f"/api/agent/sessions/{sid}"
+    client.post(url+"/message",headers=headers,json={"content":"Train then wait"})
+    first=_agent_status(client,headers,sid,"waiting_for_jobs")
+    eid=first["job_wake"]["pending"][0]["event_id"]
+    stopped=client.post(url+"/stop",headers=headers,json={}).get_json()["session"]
+    assert stopped["status"]=="stopped" and stopped["job_wake"]["suspended"]
+    job=client.post("/api/poll",headers=headers,json={"name":"worker-a","protocol":3}).get_json()["job"]
+    client.post("/api/job-done",headers=headers,json={"name":"worker-a","job_id":job["job_id"],"event_id":eid,"error":"OOM test"})
+    time.sleep(.08)
+    assert len(calls)==1
+    assert job_events.get(eid)["status"]=="failed"
+    # Force session-reload, equivalent to fresh process reading the snapshot.
+    harness=server_agent.agent_harness
+    with harness._lock:
+        harness._loaded=False
+        harness._sessions={}
+    harness.notify_job_event()
+    assert _agent_status(client,headers,sid,"stopped")["job_wake"]["suspended"]
+    assert len(calls)==1
+    client.post(url+"/message",headers=headers,json={"content":"Resume and report"})
+    done=_agent_status(client,headers,sid,"idle")
+    assert len(calls)==2
+    assert not done["job_wake"]["suspended"]
+    assert len([m for m in done["messages"] if m["role"]=="event"])==1
+    assert "OOM test" in json.dumps(calls[-1])
+
+
+def test_explicit_chat_wait_and_disabled_events(isolated, monkeypatch):
+    import job_events
+    client,headers=isolated
+    # UI-launched job does not wake arbitrary sessions; explicit wait opts in.
+    started=client.post("/api/start",headers=headers,json={"type":"trunk","node":"worker-a","steps":2}).get_json()
+    sid,calls=_event_chat(client,headers,monkeypatch,[
+        _tc("tns wait --timeout 3600 --poll 30"),
+        {"content":"Ready.", "model":"fake","tool_calls":[]},
+    ],mode="auto")
+    url=f"/api/agent/sessions/{sid}"
+    client.post(url+"/message",headers=headers,json={"content":"Wait for my UI training run"})
+    waiting=_agent_status(client,headers,sid,"waiting_for_jobs")
+    assert waiting["job_wake"]["pending"][0]["event_id"]==started["event_id"]
+    assert len(calls)==1
+    # Disabling cancels only subscription, not the queued training job.
+    disabled=client.post(url+"/job-wake",headers=headers,json={"enabled":False}).get_json()["session"]
+    assert disabled["status"]=="idle" and not disabled["job_wake"]["pending"]
+    assert server_state.jobs["worker-a"]["event_id"]==started["event_id"]
+    server_agent._stop_training_jobs()
+    assert job_events.get(started["event_id"])["status"]=="cancelled"
+    time.sleep(0.08)
+    assert len(calls)==1
+    # Even if opt-in later, discarded subscriptions stay discarded.
+    client.post(url+"/job-wake",headers=headers,json={"enabled":True})
+    assert _agent_status(client,headers,sid,"idle")["job_wake"]["pending"]==[]
+
+
+def test_receipt_before_subscription_and_restart_interrupted_jobs(isolated, monkeypatch):
+    import job_events
+    client,headers=isolated
+
+    def instant(_):
+        eid=job_events.begin("corpus",corpus_id="corpus-fast")
+        job_events.finish(eid,"underfilled",message="test")
+        return {"event_id":eid,"id":"corpus-fast"}
+    monkeypatch.setitem(server_agent._TNS_HANDLERS,"corpus build",instant)
+    sid,calls=_event_chat(client,headers,monkeypatch,[
+        _tc("tns corpus build --target-gb 0.001"),
+        {"content":"Fast event handled.", "model":"fake", "tool_calls":[]},
+        _tc("tns start --type trunk --node worker-a --steps 2","c2"),
+        {"content":"Restart handled.", "model":"fake","tool_calls":[]},
+    ],mode="auto")
+    url=f"/api/agent/sessions/{sid}"
+    client.post(url+"/message",headers=headers,json={"content":"Build corpus"})
+    done=_agent_status(client,headers,sid,"idle")
+    assert len(calls)==2 and len([m for m in done["messages"] if m["role"]=="event"])==1
+    client.post(url+"/message",headers=headers,json={"content":"Train next"})
+    _agent_status(client,headers,sid,"waiting_for_jobs")
+    harness=server_agent.agent_harness
+    with harness._lock:
+        harness._loaded=False
+        harness._sessions={}
+    # A coordinator restart loses live memory-only jobs, but not receipts.
+    server_agent.restore_job_wakes()
+    done=_agent_status(client,headers,sid,"idle")
+    assert len(calls)==4
+    assert "interrupted" in json.dumps(calls[-1])
+    assert len([m for m in done["messages"] if m["role"]=="event"])==2
+
+
+def test_multi_job_wake_waits_for_every_exact_execution(isolated, monkeypatch):
+    import job_events
+    client, headers = isolated
+    ids=[]
+    def mock_start(_args):
+        eid=job_events.begin("training",run_id="run-same",job_id="same-job-label")
+        ids.append(eid)
+        return {"event_id":eid,"run_id":"run-same"}
+    monkeypatch.setitem(server_agent._TNS_HANDLERS,"start",mock_start)
+    block=_tc("tns start --type trunk --node worker-a --steps 2")
+    block["tool_calls"]+=_tc("tns start --type baseline --node worker-a --steps 2","c2")["tool_calls"]
+    sid,calls=_event_chat(client,headers,monkeypatch,[
+        block,{"content":"Both done.","model":"fake","tool_calls":[]}
+    ],mode="auto")
+    url=f"/api/agent/sessions/{sid}"
+    client.post(url+"/message",headers=headers,json={"content":"Start both jobs"})
+    waiting=_agent_status(client,headers,sid,"waiting_for_jobs")
+    assert len(waiting["job_wake"]["pending"])==2 and len(set(ids))==2
+    job_events.finish(ids[0],"completed")
+    time.sleep(.08)
+    assert len(calls)==1
+    assert _agent_status(client,headers,sid,"waiting_for_jobs")["job_wake"]["pending"][0]["status"]=="completed"
+    job_events.finish(ids[1],"failed",message="test")
+    done=_agent_status(client,headers,sid,"idle")
+    assert len(calls)==2 and len([m for m in done["messages"] if m["role"]=="event"])==1
+    assert not job_events.finish(ids[1],"completed") # First terminal outcome wins.
+    assert job_events.get(ids[1])["status"]=="failed"
+
+
+def test_current_worker_done_without_verified_upload_is_failure(isolated):
+    import job_events
+    client, headers = isolated
+    started=client.post("/api/start",headers=headers,json={"type":"trunk","node":"worker-a","steps":2}).get_json()
+    job=client.post("/api/poll",headers=headers,json={"name":"worker-a","device":"cpu","protocol":3}).get_json()["job"]
+    assert client.post("/api/job-done",headers=headers,json={"name":"worker-a","job_id":job["job_id"],"event_id":job["event_id"]}).status_code==200
+    receipt=job_events.get(started["event_id"])
+    assert receipt["status"]=="failed" and "checkpoint" in receipt["message"]
+    second=client.post("/api/start",headers=headers,json={"type":"trunk","node":"worker-a","steps":2}).get_json()
+    new_job=client.post("/api/poll",headers=headers,json={"name":"worker-a","device":"cpu","protocol":3}).get_json()["job"]
+    # Retry from prior job must not terminate current execution.
+    assert client.post("/api/job-done",headers=headers,json={"name":"worker-a","job_id":job["job_id"],"event_id":job["event_id"]}).status_code==200
+    assert job_events.get(second["event_id"])["status"]=="pending"
+    assert server_state.active["worker-a"]["job_id"]==new_job["job_id"]
+
+
+def test_receipt_private_storage_and_secret_redaction(isolated):
+    import job_events
+    import stat
+    eid=job_events.begin("training")
+    peer_secret="example-peer-secret-value"
+    job_events.finish(eid,"failed",message=f"Failed {server_state.TOKEN} {peer_secret}",
+                      extra_secrets=(peer_secret,))
+    receipt=job_events.get(eid)
+    assert server_state.TOKEN not in receipt["message"]
+    assert peer_secret not in receipt["message"]
+    assert stat.S_IMODE((server_state.RUN/"agent_job_events.sqlite3").stat().st_mode)==0o600

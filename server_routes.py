@@ -18,6 +18,7 @@ import config
 import core
 import data_providers
 import inference
+import job_events
 import pairing
 import radar
 import server_auth
@@ -798,8 +799,11 @@ class H:
                     workers = {**server_state.settings["workers"], name: {**server_state.settings["workers"][name], "slot": slot, "enabled": enabled}}
                     config.save({**server_state.settings, "workers": workers})
                     server_state.settings["workers"] = workers
-                    server_state.jobs.pop(name, None)
+                    cancelled = server_state.jobs.pop(name, None)
                     server_state.event(name, f"Slot {slot if slot is not None else '–'} · {'enabled' if enabled else 'disabled'}")
+                server_training.cancel_queued_job(cancelled, "Worker assignment changed")
+                if cancelled:
+                    server_training.advance_pipeline(completed_job=cancelled, error="Worker assignment changed", worker_name=name)
                 return s.send({})
             if u.path == "/api/poll":
                 d = json.loads(raw)
@@ -899,16 +903,39 @@ class H:
                         matched = next((wn for wn, wp in server_state.settings["workers"].items() if wp.get("peer_id") == peer_id), None)
                         if matched is not None:
                             name = matched
-                    server_state.ingest_worker_diagnostics(name, server_state.active.get(name), d.get("diagnostics"), peer_id, request.headers.get("X-Peer-Secret", ""))
-                    completed_job = server_state.active.pop(name, None)
-                    if d.get("error"):
-                        server_state.worker_errors[name] = str(d["error"])[:500]
+                    completed_job = server_state.active.get(name)
+                    if not completed_job:
+                        return s.send({})  # duplicate completion, or stale completion after restart
+                    pref = server_state.settings["workers"].get(name, {})
+                    if peer_id and pref.get("peer_id") != peer_id:
+                        return s.send({"error": "Job completion identity mismatch"}, code=403)
+                    diagnostic = d.get("diagnostics") or {}
+                    reported_id = d.get("job_id") or (diagnostic.get("job_id") if isinstance(diagnostic, dict) else None)
+                    reported_event = d.get("event_id")
+                    if ((reported_id and reported_id != completed_job.get("job_id"))
+                            or (reported_event and reported_event != completed_job.get("event_id"))):
+                        return s.send({})  # stale delivery must never complete a newer job
+                    server_state.ingest_worker_diagnostics(name, completed_job, diagnostic, peer_id, request.headers.get("X-Peer-Secret", ""))
+                    error = d.get("error")
+                    if not error and reported_event and not completed_job.get("checkpoint_committed"):
+                        error = "Worker reported completion before its checkpoint was verified and committed"
+                    # Legacy name-only workers are accepted if there is a checkpoint.
+                    if not error and not reported_event and completed_job.get("run_id"):
+                        label = f"expert{completed_job['slot']}" if completed_job.get("type") == "expert" else completed_job.get("type")
+                        if not (server_state.RUN / completed_job["run_id"] / f"{label}.pt").is_file():
+                            error = "Worker reported completion without a saved checkpoint"
+                    job_events.finish(completed_job.get("event_id"), "failed" if error else "completed",
+                                      extra_secrets=(request.headers.get("X-Peer-Secret", ""),),
+                                      message=str(error) if error else "Checkpoint saved and worker finished")
+                    server_state.active.pop(name, None)
+                    if error:
+                        server_state.worker_errors[name] = str(error)[:500]
                     else:
                         server_state.worker_errors.pop(name, None)
                     if name in server_state.nodes:
                         server_state.nodes[name]["seen"] = time.time()
-                    server_state.event(name, str(d["error"]) if d.get("error") else f"Job completed: {(completed_job or {}).get('type', 'Training')}", "ERROR" if d.get("error") else "INFO", category="worker", code="job_failed" if d.get("error") else "job_completed", run_id=(completed_job or {}).get("run_id"), job_id=(completed_job or {}).get("job_id"))
-                server_training.advance_pipeline(completed_job=completed_job, error=d.get("error"), worker_name=name)
+                    server_state.event(name, str(error) if error else f"Job completed: {completed_job.get('type', 'Training')}", "ERROR" if error else "INFO", category="worker", code="job_failed" if error else "job_completed", run_id=completed_job.get("run_id"), job_id=completed_job.get("job_id"))
+                server_training.advance_pipeline(completed_job=completed_job, error=error, worker_name=name)
                 return s.send({})
             if u.path == "/api/start":
                 d = json.loads(raw)

@@ -291,6 +291,7 @@ active_address = {"bind_host": settings["network"]["bind_host"], "port": setting
 active = {}
 worker_errors = {}
 merge_running = False
+merge_event_id = None
 worker_runtime = {"phase": "starting", "target": None}
 # Preserve the legacy local worker identifier so saved assignments still match.
 local_worker_name = f"{socket.gethostname()} (lokal)"

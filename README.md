@@ -445,3 +445,31 @@ tns corpus resume corpus-0123456789abcdef
 ```
 For custom indices, pass the descriptor array with `--sources-json` or paste it
 into the panel. Keep all participating nodes on the same updated version.
+
+
+### Event-driven agent job continuation
+
+The Agent Harness has a per-chat **Wake on job completion** checkbox (enabled
+by default). When the chat starts training, a full pipeline, merge or a
+distributed corpus build/resume, the coordinator returns an execution receipt
+with a unique event ID and subscribes the originating session. The model
+yields after the current tool-call block and sleeps during those jobs. A
+full pipeline wakes only on its final outcome, not intermediate expert steps.
+The explicit `tns wait` tool in chat returns immediately and watches existing
+session subscriptions (or jobs in the current run if this is the first wait).
+Direct non-chat uses of the existing wait handler remain blocking.
+
+Only matching executions wake their session, after verified checkpoint commit
+and worker completion, failure, cancellation, merge completion or corpus
+terminal outcome (including underfilled). Updated workers identify their exact
+execution in uploads/completion reports; legacy worker name-only reports
+retain compatibility and cannot provide the same stale-retry protection.
+Progress, a heartbeat interruption, and viewing the browser do not wake
+the model. The SQLite job-receipt journal and session files persist across
+restarts. In-flight memory-only jobs at restart are reported as interrupted
+rather than successful; a resumed chat should inspect artifacts before
+restarting work. Explicitly stopped chats stay suspended until a new message.
+Switching off wake clears subscriptions and does not cancel training.
+Existing Ask/Auto approval policy still applies; a terminal receipt grants
+no authority for further writes. Automatic continuation is bounded to 16
+event turns per user message. A manual message resets the bound and suspension.

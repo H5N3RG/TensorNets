@@ -474,6 +474,7 @@ def _sync_radar_peer_worker(peer):
     if not inst_id:
         return
     status = str(peer.get("status") or "")
+    cancelled = None
     with server_state.lock:
         workers = dict(server_state.settings["workers"])
         existing_name = next((n for n, pref in workers.items() if pref.get("peer_id") == inst_id), None)
@@ -526,13 +527,17 @@ def _sync_radar_peer_worker(peer):
                 workers[existing_name] = prev
                 config.save({**server_state.settings, "workers": workers})
                 server_state.settings["workers"] = workers
-                server_state.jobs.pop(existing_name, None)
+                cancelled = server_state.jobs.pop(existing_name, None)
             else:
                 workers.pop(existing_name, None)
                 config.save({**server_state.settings, "workers": workers})
                 server_state.settings["workers"] = workers
                 server_state.nodes.pop(existing_name, None)
-                server_state.jobs.pop(existing_name, None)
+                cancelled = server_state.jobs.pop(existing_name, None)
+
+    if cancelled:
+        server_training.cancel_queued_job(cancelled, "Worker authorization revoked")
+        server_training.advance_pipeline(completed_job=cancelled, error="Worker authorization revoked", worker_name=existing_name)
 
 
 def _sync_all_approved_radar_workers():

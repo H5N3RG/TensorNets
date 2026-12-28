@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ import core
 import data_providers
 import dataset
 import inference
+import job_events
 import server_state
 import tokenizer
 
@@ -599,8 +601,9 @@ def valid_name(value):
     return value.strip()
 
 
-def merge_job(run_id):
+def merge_job(run_id, event_id=None, pipeline_id=None):
     merge_err = None
+    status_str = ""
     try:
         merge(run_id)
         status_str = str(server_state.result.get("status") or "")
@@ -611,13 +614,37 @@ def merge_job(run_id):
     finally:
         with server_state.lock:
             server_state.merge_running = False
-    advance_pipeline(completed_job={"type": "merge", "run_id": run_id}, error=merge_err)
+            server_state.merge_event_id = None
+    job_events.finish(event_id, "failed" if merge_err else "completed", run_id=run_id, message=merge_err or status_str)
+    advance_pipeline(completed_job={"type": "merge", "run_id": run_id, "pipeline_id": pipeline_id}, error=merge_err)
 
 
 def _verify_upload_checkpoint(meta, run_id, training, name):
     core.verify_checkpoint_arch(meta, training, label=f"{name}.pt")
     if meta is not None and run_id != "legacy" and meta.get("run_id") and meta["run_id"] != run_id:
         raise ValueError(f"Checkpoint run_id ({meta['run_id']}) does not match target run ({run_id}).")
+
+
+def _matching_job_checkpoint_locked(run_id, name, event_id=None):
+    """Mark a matching active job only after its verified checkpoint is committed."""
+    for job in server_state.active.values():
+        label = f"expert{job.get('slot')}" if job.get("type") == "expert" else job.get("type")
+        if job.get("run_id") == run_id and label == name:
+            if not event_id or event_id == job.get("event_id"):
+                return job
+    return None
+
+
+def _mark_job_checkpoint_locked(run_id, name):
+    job = _matching_job_checkpoint_locked(run_id, name)
+    if job is not None:
+        job["checkpoint_committed"] = True
+
+
+def cancel_queued_job(job, reason):
+    if not job:
+        return
+    job_events.finish(job.get("event_id"), "cancelled", message=reason)
 
 
 def _handle_upload_stream(rdir, run_id, training, name):
@@ -639,8 +666,15 @@ def _handle_upload_stream(rdir, run_id, training, name):
             del meta
             server_state.event("Coordinator", f"Checkpoint {name} validation passed; committing to run", category="checkpoint", code="validate_done", run_id=run_id,
                                details={"elapsed_s": round(time.monotonic()-validation_started,2)})
+            from flask import request
+            reported_event = request.headers.get("X-TNS-Event-Id")
             with server_state.lock:
+                matching = _matching_job_checkpoint_locked(run_id, name, reported_event)
+                if reported_event and matching is None:
+                    raise ValueError("Checkpoint upload belongs to a stale or unknown execution")
                 os.replace(tmp, rdir / f"{name}.pt")
+                if matching is not None:
+                    matching["checkpoint_committed"] = True
             size = received["size"]
     except server_uploads.UploadError as ex:
         server_state.event("Coordinator", f"Checkpoint {name} upload failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id)
@@ -665,6 +699,7 @@ def _handle_upload(rdir, run_id, training, name, raw):
         tmp.write_bytes(raw)
         with server_state.lock:
             os.replace(tmp, path)
+            _mark_job_checkpoint_locked(run_id, name)
     except Exception:
         try:
             tmp.unlink(missing_ok=True)
@@ -702,7 +737,7 @@ def _run_metrics_payload(run_id):
 # Unified job queueing & end-to-end training pipeline controller
 # ---------------------------------------------------------------------------
 
-def enqueue_training_job(d):
+def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     """Validate and queue a trunk, expert, baseline, or merge job.
 
     Returns (response_dict, http_status_code). Raises ValueError on invalid input.
@@ -731,11 +766,13 @@ def enqueue_training_job(d):
                 return {"error": "Train the trunk first"}, 409
             if server_state.merge_running or server_state.active or server_state.jobs or server_state.inference_lock.locked():
                 return {"error": "Wait for running jobs to finish"}, 409
-            server_state.merge_running = True
             rid = server_state.active_run_id
+            event_id = job_events.begin("merge", run_id=rid, type="merge")
+            server_state.merge_running = True
+            server_state.merge_event_id = event_id
         server_state.event("Coordinator", "Merge started")
-        threading.Thread(target=merge_job, args=(rid,), daemon=True).start()
-        return {"run_id": rid}, 200
+        threading.Thread(target=merge_job, args=(rid, event_id, pipeline_id), daemon=True).start()
+        return {"run_id": rid, "event_id": event_id, "type": "merge"}, 200
     with server_state.lock:
         if typ == "expert":
             rdir = active_run_dir()
@@ -845,7 +882,7 @@ def enqueue_training_job(d):
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
         prepare_run_tokenizer(run_training_copy, rdir_active)
     run_ah = config.arch_hash(run_training_copy)
-    job_id = f"j-{next(server_state._job_seq):06d}"
+    job_id = f"j-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
     job_artifacts = {
         "trunk": f"/api/runs/{rid}/trunk",
         "upload": f"/api/runs/{rid}/upload?name={label}",
@@ -912,7 +949,14 @@ def enqueue_training_job(d):
             return {"error": "Worker or merge is busy"}, 409
         if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
             return {"error": "This part of the model is already training"}, 409
+        event_id = job_events.begin("training", job_id=job_id, run_id=rid, node=name, type=typ, slot=slot)
+        job_payload["event_id"] = event_id
+        if pipeline_id:
+            job_payload["pipeline_id"] = pipeline_id
+        start_run_info.update(job_id=job_id, event_id=event_id)
         server_state.jobs[name] = job_payload
+        if on_queued:
+            on_queued(start_run_info)
     if missing_resume:
         server_state.event(
             name,
@@ -947,6 +991,10 @@ def pipeline_snapshot():
         return copy.deepcopy(server_state.pipeline)
 
 
+def _pipeline_terminal(pipe):
+    job_events.finish(pipe.get("event_id"), pipe["status"], run_id=pipe.get("run_id"), job_id=pipe.get("id"), message=pipe.get("error") or pipe.get("stage"))
+
+
 def stop_pipeline(reason="Stopped by user"):
     stopped = False
     with server_state.lock:
@@ -958,6 +1006,7 @@ def stop_pipeline(reason="Stopped by user"):
             pipe["remaining_experts"] = []
             pipe["dispatched_experts"] = {}
             pipe["finished_at"] = time.time()
+            _pipeline_terminal(pipe)
             stopped = True
     if stopped:
         server_state.event("Coordinator", f"Pipeline stopped: {reason}")
@@ -982,7 +1031,7 @@ def _dispatch_pipeline_experts():
         payload = {"type": "expert", "node": worker, "slot": slot}
         if steps is not None:
             payload["steps"] = int(steps)
-        body, code = enqueue_training_job(payload)
+        body, code = enqueue_training_job(payload, pipeline_id=pipe["id"])
         if code >= 400:
             err = body.get("error", f"Failed to queue expert{slot} on {worker}")
             with server_state.lock:
@@ -993,6 +1042,7 @@ def _dispatch_pipeline_experts():
                     pipe["error"] = err
                     pipe["dispatched_experts"].pop(worker, None)
                     pipe["finished_at"] = time.time()
+                    _pipeline_terminal(pipe)
             server_state.event("Coordinator", f"Pipeline failed queueing expert{slot}: {err}", "ERROR")
             return dispatched
         dispatched.append({"worker": worker, "slot": slot, "run_id": body.get("run_id")})
@@ -1011,7 +1061,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         if not free_workers:
             raise ValueError("No online enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
         n_exp = len(server_state.settings["training"]["experts"])
-        pid = f"p-{next(server_state._job_seq):06d}"
+        pid = f"p-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
 
     if experts_only:
         rdir = active_run_dir()
@@ -1020,6 +1070,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         with server_state.lock:
             server_state.pipeline = {
                 "id": pid,
+                "event_id": job_events.begin("pipeline", job_id=pid, run_id=server_state.active_run_id),
                 "status": "running",
                 "stage": "experts",
                 "run_id": server_state.active_run_id,
@@ -1053,17 +1104,13 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         trunk_payload["resume_run_id"] = str(resume_run_id)
         trunk_payload["resume"] = True
 
-    body, code = enqueue_training_job(trunk_payload)
-    if code >= 400:
-        raise RuntimeError(body.get("error", f"Failed to start trunk ({code})"))
-
-    rid = body.get("run_id")
-    with server_state.lock:
+    def _install_pipeline(body):
         server_state.pipeline = {
             "id": pid,
+            "event_id": job_events.begin("pipeline", job_id=pid, run_id=body.get("run_id")),
             "status": "running",
             "stage": "trunk",
-            "run_id": rid,
+            "run_id": body.get("run_id"),
             "completed_stages": [],
             "remaining_experts": list(range(n_exp)),
             "dispatched_experts": {},
@@ -1076,6 +1123,11 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             "finished_at": None,
             "error": None,
         }
+
+    body, code = enqueue_training_job(trunk_payload, pipeline_id=pid, on_queued=_install_pipeline)
+    if code >= 400:
+        raise RuntimeError(body.get("error", f"Failed to start trunk ({code})"))
+    rid = body.get("run_id")
     server_state.event("Coordinator", f"Pipeline {pid} started (run={rid}, experts={n_exp}, merge={not no_merge})")
     return {"pipeline": pipeline_snapshot(), "run_id": rid, "trunk": body}
 
@@ -1088,6 +1140,8 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
         pipe = server_state.pipeline
         if not isinstance(pipe, dict) or pipe.get("status") != "running":
             return
+        if not completed_job or completed_job.get("pipeline_id") != pipe.get("id"):
+            return
         if error:
             pipe["status"] = "failed"
             pipe["stage"] = "failed"
@@ -1095,6 +1149,7 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
             pipe["remaining_experts"] = []
             pipe["dispatched_experts"] = {}
             pipe["finished_at"] = time.time()
+            _pipeline_terminal(pipe)
             server_state.event("Coordinator", f"Pipeline {pipe['id']} failed: {pipe['error']}", "ERROR")
             return
 
@@ -1111,6 +1166,7 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
                 pipe["status"] = "completed"
                 pipe["stage"] = "done"
                 pipe["finished_at"] = time.time()
+                _pipeline_terminal(pipe)
                 server_state.event("Coordinator", f"Pipeline {pipe['id']} completed")
             else:
                 pipe["stage"] = "merge"
@@ -1130,6 +1186,7 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
                     pipe["status"] = "completed"
                     pipe["stage"] = "done"
                     pipe["finished_at"] = time.time()
+                    _pipeline_terminal(pipe)
                     server_state.event("Coordinator", f"Pipeline {pipe['id']} completed")
                 else:
                     pipe["stage"] = "merge"
@@ -1140,12 +1197,13 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
             pipe["status"] = "completed"
             pipe["stage"] = "done"
             pipe["finished_at"] = time.time()
+            _pipeline_terminal(pipe)
             server_state.event("Coordinator", f"Pipeline {pipe['id']} completed (merged)")
 
     if dispatch_experts:
         _dispatch_pipeline_experts()
     elif trigger_merge:
-        body, code = enqueue_training_job({"type": "merge"})
+        body, code = enqueue_training_job({"type": "merge"}, pipeline_id=pipe["id"])
         if code >= 400:
             err = body.get("error", f"Failed to start merge ({code})")
             with server_state.lock:
@@ -1155,6 +1213,7 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
                     pipe["stage"] = "failed"
                     pipe["error"] = err
                     pipe["finished_at"] = time.time()
+                    _pipeline_terminal(pipe)
             server_state.event("Coordinator", f"Pipeline failed starting merge: {err}", "ERROR")
 
 

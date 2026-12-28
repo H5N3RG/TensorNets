@@ -98,6 +98,7 @@ if __name__ == "__main__":
     # Bind first; do not spawn a local worker if the service port is unusable.
     server = server_uploads.create_http_server(create_server, app, host=host, port=port, threads=DEFAULT_THREADS)
     server_state.event("Instance", f"TensorNets started · {host}:{port}")
+    server_agent.restore_job_wakes()
     stop = threading.Event()
     thread = None
 

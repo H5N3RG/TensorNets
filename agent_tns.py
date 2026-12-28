@@ -135,8 +135,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "runs",
         "aliases": (),
         "usage": "tns wait [--timeout <sec>] [--poll <sec>]",
-        "summary": "Block until active/queued jobs, merge, and pipeline finish (or timeout/error).",
-        "details": "Returns a structured summary with completed/timed_out, run_id, artifacts, latest_metrics, pipeline state, and worker_errors.",
+        "summary": "In chat, report this session's subscribed jobs immediately and yield to terminal events.",
+        "details": "Chat launches automatically subscribe when job wake is enabled. No polling is needed. A direct non-chat invocation retains the legacy blocking wait and timeout/poll options.",
     },
     {
         "id": "index",
