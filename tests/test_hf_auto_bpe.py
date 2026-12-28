@@ -112,7 +112,7 @@ def offline_http(monkeypatch):
 def test_sample_hf_manifest_text_is_bounded_and_deterministic():
     t = config.resolve_training(preset="laptop-cpu")
     t["data_provider"] = "huggingface"
-    t["hf_dataset"] = {"sources": SOURCES, "seed": 3}
+    t["hf_dataset"] = {"mode":"distributed","sources": SOURCES, "seed": 3}
     manifest = data_providers.build_dataset_manifest(config.validate_training(t), "abc", shard_index=1, shard_count=2)
     fake = _fake_http({"HuggingFaceFW/fineweb-2": _rows(50)})
     a = data_providers.sample_hf_manifest_text(manifest, max_bytes=5000, max_rows=20, backend="http", http_get=fake)

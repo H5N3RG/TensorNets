@@ -67,13 +67,15 @@ def validate_tile(raw):
     if type(size) is not int or not 1 <= size <= MAX_TILE_BYTES:
         raise ValueError(f"Bulk tile size_bytes must be 1..{MAX_TILE_BYTES}.")
     fmt = raw.get("format", "text")
-    if fmt not in FORMATS:
+    if fmt not in FORMATS and fmt!="token-artifact":
         raise ValueError(f"Unsupported bulk tile format: {fmt!r}")
     url = raw.get("url")
     if isinstance(url,str) and url.startswith("tns://"):
-        if url != "tns://prepared/"+digest or fmt != "jsonl.gz":
+        if not ((url=="tns://prepared/"+digest and fmt=="jsonl.gz")
+                or (url=="tns://prepared-token/"+digest and fmt=="token-artifact" and raw.get("license")=="tns-open-derived")):
             raise ValueError("Invalid prepared tile reference")
     else:
+        if fmt=="token-artifact":raise ValueError("Token artifacts are private peer cache objects")
         url = validate_url(url, check_host=False)
     return {
         "url": url,
@@ -143,9 +145,18 @@ def validate_source(raw, idx=0):
         if not isinstance(tiles, list) or not 1 <= len(tiles) <= 1024:
             raise ValueError("Bulk sources need 1..1024 explicit verified tiles.")
         tiles = [validate_tile(t) for t in tiles]
+        if any(t["format"]=="token-artifact" for t in tiles):raise ValueError("Token artifacts cannot be text source tiles")
         if len({t["sha256"] for t in tiles}) != len(tiles):
             raise ValueError("Duplicate bulk tile checksums in source.")
         clean.update(provider="bulk", tiles=tiles)
+        if raw.get("partition") is not None:
+            if raw["partition"]!="document" or any(not t["url"].startswith("tns://prepared/") for t in tiles):
+                raise ValueError("Document partitioning requires prepared corpus tiles")
+            clean["partition"]="document"
+            if raw.get("origin_repo"):
+                clean["origin_repo"]=_text(raw["origin_repo"],"Origin dataset",160)
+            if raw.get("origin_config"):
+                clean["origin_config"]=_text(raw["origin_config"],"Origin configuration",128)
     elif "provider" in raw:
         clean["provider"] = provider
     return clean
@@ -194,7 +205,7 @@ def fetch_tile(tile, cache_dir, *, timeout=30, opener=None, sleep=time.sleep, pr
     import eventlog
     tile = validate_tile(tile)
     url = tile["url"]
-    prepared = url.startswith("tns://prepared/")
+    prepared = url.startswith(("tns://prepared/","tns://prepared-token/"))
     if not prepared:
         validate_url(url)
     digest_id = tile["sha256"][:12]

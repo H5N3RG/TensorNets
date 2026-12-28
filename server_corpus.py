@@ -70,14 +70,14 @@ def discover_plan(spec, *, cancelled=lambda:False, fetcher_factory=None):
     tasks=[];seen=set();count=0;encoded=0
     weight=sum(src["weight"] for src in spec["sources"])
     cumulative=0.0;previous=0
-    for src in spec["sources"]:
+    for mix_index,src in enumerate(spec["sources"]):
         cumulative+=src["weight"]
         upto=min(spec["target_bytes"],int(spec["target_bytes"]*cumulative/weight))
         quota=upto-previous;previous=upto
         if quota<1024:continue
-        fetcher=fetcher_factory({"dumps.wikimedia.org"} if src["kind"]=="wikimedia" else src["hosts"])
+        fetcher=fetcher_factory(builder.source_hosts(src))
         items=[]
-        iterator=builder.discover_wikimedia(src,fetcher) if src["kind"]=="wikimedia" else builder.discover_catalog(src,fetcher)
+        iterator=builder.discover_source(src,fetcher)
         for item in iterator:
             if cancelled():raise InterruptedError("Build cancelled")
             if spec["language"] and item["language"] and item["language"]!=spec["language"]:continue
@@ -87,7 +87,9 @@ def discover_plan(spec, *, cancelled=lambda:False, fetcher_factory=None):
             if count>MAX_ITEMS or encoded>MAX_PLAN_BYTES:
                 raise ValueError("Catalog plan exceeds 8192 items / 32 MiB; use a narrower index or paginated bulk files")
             items.append(item)
-        if not items:continue
+        if not items:
+            if spec.get("preserve_mix"):raise ValueError(f"No eligible files for source {mix_index+1}")
+            continue
         # A file is assigned to exactly one task. Large shard sets can train
         # concurrently; tiny corpora avoid dozens of redundant full downloads.
         n=min(len(items),max(1,quota//spec["tile_bytes"]), max(1,MAX_TASKS//len(spec["sources"])),16)
@@ -97,7 +99,13 @@ def discover_plan(spec, *, cancelled=lambda:False, fetcher_factory=None):
             worker_src={**src}
             if worker_src.get("download_auth") and not str(worker_src.get("auth_env","")).startswith("TNS_CORPUS_"):
                 raise ValueError("Worker download credentials require a locally set TNS_CORPUS_* environment variable")
-            tasks.append({"id":f"part-{len(tasks):03d}","spec":{**spec,"target_bytes":target,"sources":[worker_src]},
+            part_spec={**spec,"target_bytes":target,"sources":[worker_src]}
+            if "max_download_bytes" in spec:
+                lim=spec["max_download_bytes"]
+                part_limit=lim*(previous-quota+quota*(idx+1)//n)//spec["target_bytes"]-lim*(previous-quota+quota*idx//n)//spec["target_bytes"]
+                if part_limit<builder.CHUNK:raise ValueError("Increase download budget or reduce the number of tasks")
+                part_spec["max_download_bytes"]=part_limit
+            tasks.append({"id":f"part-{len(tasks):03d}","mix_index":mix_index,"spec":part_spec,
                           "items":bucket,"state":"pending","attempts":0})
     if not tasks:raise ValueError("No eligible source files in catalog")
     return tasks
@@ -148,7 +156,7 @@ def _finish(jid,job):
         # previously committed text. It may underfill after all input exhausts.
         candidates=[t for t in tasks if t["report"].get("complete") and not t.get("refilled")]
         available=MAX_TASKS-len(tasks)
-        if deficit>=1024 and available>0 and candidates and len(tiles)<900:
+        if deficit>=1024 and available>0 and candidates and len(tiles)<900 and not job["spec"].get("preserve_mix") and "max_download_bytes" not in job["spec"]:
             n=min(len(candidates),available,max(1,deficit//1024))
             for idx,t in enumerate(candidates[:n]):
                 quota=deficit*(idx+1)//n-deficit*idx//n
@@ -169,8 +177,24 @@ def _finish(jid,job):
                     "execution":"distributed",
                     "source":{"provider":"bulk","repo_id":"tns/prepared-"+jid,"config":"clean-v1","split":"train","text_field":"text",
                               "revision":jid,"weight":1.0,"tiles":tiles}}
+            if job["spec"].get("preserve_mix"):
+                mix=[]
+                for idx,src in enumerate(job["spec"]["sources"]):
+                    group=[t for t in tasks if t.get("mix_index")==idx]
+                    group_tiles=[tile for t in group for tile in t["report"]["source"]["tiles"]]
+                    if not group_tiles or any(not t["report"].get("complete") for t in group):report["complete"]=False
+                    if group_tiles:
+                        mix.append({**report["source"],"config":f"mix-{idx}","weight":src["weight"],
+                                    "partition":"document","tiles":group_tiles,
+                                    "origin_repo":src.get("repo_id") or src.get("wiki") or src.get("index_url"),
+                                    "origin_config":src.get("config") or ""})
+                report["prepared_mix"]=mix
+                report["source_spec"]=job["spec"]["sources"]
+                job["state"]["source_mix"]=[{k:v for k,v in src.items() if k in ("kind","repo_id","config","weight","language","wiki","date")} for src in report["source_spec"]]
+                report["downloaded_bytes"]=sum(r.get("downloaded_bytes",0) for r in reports)
             try:
                 registry.validate_source(report["source"])
+                for src in report.get("prepared_mix",[]):registry.validate_source(src)
             except ValueError as ex:
                 job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,500))
                 _write_status(jid,job);_active.pop(jid,None)
@@ -219,7 +243,7 @@ def status(job_id=None):
 def _launch(jid,spec,old=None):
     d=job_dir(jid);d.mkdir(parents=True,exist_ok=True)
     job={"spec":spec,"tasks":[],"stop":threading.Event(),"state":{"id":jid,"status":"running","phase":"discover",
-         "target_bytes":spec["target_bytes"],"created_at":(old or {}).get("created_at",datetime.now(timezone.utc).isoformat()),"language":spec["language"]}}
+         "target_bytes":spec["target_bytes"],"max_download_bytes":spec.get("max_download_bytes"),"created_at":(old or {}).get("created_at",datetime.now(timezone.utc).isoformat()),"language":spec["language"]}}
     builder.atomic_json(d/"spec.json",spec)
     if (d/"plan.json").is_file():
         job["tasks"]=_read(d/"plan.json")
@@ -260,9 +284,36 @@ def _launch(jid,spec,old=None):
 def start(raw):
     spec=builder.validate_spec(raw)
     if not server_state.settings["roles"]["coordinator"]:raise ValueError("Coordinator role is disabled")
+    if spec.get("worker") and not server_state.settings["workers"].get(spec["worker"],{}).get("enabled"):
+        raise ValueError("Select an enabled acquisition worker")
     with _lock:
         if _active:raise ValueError("A corpus build is already running")
         return _launch("corpus-"+secrets.token_hex(8),spec)
+
+
+def prepare_configured(target_bytes=None, max_download_bytes=None, worker=None):
+    """Prepare the saved HF source mix as an independent leased corpus job."""
+    with server_state.lock:
+        t=copy.deepcopy(server_state.settings["training"])
+    if t["data_provider"]!="huggingface":raise ValueError("Select and save a remote dataset mix first")
+    hf=t["hf_dataset"]
+    srcs=[]
+    for src in hf["sources"]:
+        if str(src.get("repo_id","")).startswith("tns/prepared-corpus-") and src.get("partition")=="document":
+            jid=src["repo_id"].split("tns/prepared-",1)[1]
+            raw=result(jid).get("source_spec",[])
+            match=re.fullmatch(r"mix-(\d+)",src.get("config",""))
+            if not match or int(match.group(1))>=len(raw):raise ValueError("Prepared source definition missing")
+            srcs.append({**raw[int(match.group(1))],"weight":src["weight"]})
+        else:srcs.append(src)
+    if not srcs or any(src.get("provider","huggingface")!="huggingface" or src.get("kind","huggingface")!="huggingface" for src in srcs):
+        raise ValueError("Prepare expects a Hub dataset mix; already prepared/imported tiles need no Hub download")
+    # Generous sampling headroom, separately configurable. Actual token quotas
+    # are enforced after BPE; clean bytes are not presented as token counts.
+    target=target_bytes if target_bytes is not None else min(64_000_000_000,max(4_000_000,hf["token_budget"]*8))
+    limit=max_download_bytes if max_download_bytes is not None else min(builder.MAX_RAW,max(512*builder.CHUNK,target*8))
+    return start({"language":"","target_bytes":target,"max_download_bytes":limit,"preserve_mix":True,
+                  "sources":[{**src,"kind":"huggingface"} for src in srcs],"worker":worker})
 
 
 def resume(jid):
@@ -324,16 +375,26 @@ def worker_busy(name):
     return worker_status(name) is not None
 
 
-def poll(name,peer_id=""):
+def poll(name,peer_id="",protocol=1):
     with _lock:
         if name not in _peers or _peers[name].get("peer_id")!=peer_id:return None
         for jid,job in list(_active.items()):
             _expire(jid,job)
             if jid not in _active:continue
+            if job["spec"].get("worker") not in (None,name):continue
             if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
-            pending=[t for t in job["tasks"] if t["state"]=="pending"]
+            pending=[t for t in job["tasks"] if t["state"]=="pending"
+                     and (protocol>=2 or not (t["spec"].get("preserve_mix") or
+                          any(src["kind"]=="huggingface" for src in t["spec"]["sources"]) or
+                          "max_download_bytes" in t["spec"]))]
             if not pending:continue
-            # Reuse the same worker's raw cache when retrying, if it returns.
+            if not job["spec"].get("worker"):
+                viable={n for n,p in _peers.items() if n!=name and time.monotonic()-p["seen"]<LEASE_SECONDS
+                        and server_state.settings["workers"].get(n,{}).get("enabled")}
+                pending=[t for t in pending if name not in t.get("failed_workers",[]) or not (viable-set(t.get("failed_workers",[])))]
+                if not pending:continue
+            # Reuse the same worker's raw cache when appropriate; after a
+            # source error let a different reachable node acquire that task.
             t=next((x for x in pending if x.get("worker")==name),pending[0])
             _release(jid,t)
             t.update(state="leased",worker=name,peer_id=peer_id,lease=secrets.token_hex(16),
@@ -414,13 +475,19 @@ def worker_action(body,peer_id="",ip=""):
             return {"accepted":True,"documents":accepted}
         if action=="finish":
             if body.get("error"):
-                _release(jid,task);task.update(state="failed" if task["attempts"]>=3 else "pending",
+                _release(jid,task)
+                task["failed_workers"]=list(dict.fromkeys([*task.get("failed_workers",[]),task["worker"]]))
+                task.update(state="failed" if task["attempts"]>=3 else "pending",
                     progress={"message":eventlog.clean_text(body["error"],500)})
                 server_state.event(task["worker"],f"{jid} / {tid}: {task['progress']['message']}","WARN",category="dataset",code="corpus_worker_failed")
             else:
                 report=body["report"]
                 tiles=[registry.validate_tile(t) for t in report["source"]["tiles"]]
                 if len({t["sha256"] for t in tiles})!=len(tiles):raise ValueError("Duplicate tile digests")
+                # Each task's payload allowance is bounded; retries may have
+                # already fetched ranges but never count them as clean bytes.
+                if "max_download_bytes" in task["spec"] and (type(report.get("downloaded_bytes")) is not int or not 0<=report["downloaded_bytes"]<=task["spec"]["max_download_bytes"]):
+                    raise ValueError("Worker exceeded download allowance")
                 if any(type(report.get(k)) is not int or report[k]<0 for k in ("clean_bytes","documents","tiles","duplicates")):
                     raise ValueError("Invalid worker report counters")
                 planned={(i["url"],i.get("sha256") or i.get("index_sha256") or "") for i in task["items"]}
@@ -473,8 +540,11 @@ def activate(job_id,budget=None,allow_partial=False, *, val_ratio=None, seed=Non
     report=result(job_id)
     if not report["complete"] and allow_partial is not True:
         raise ValueError("Corpus target not reached; explicit partial activation required")
-    source=registry.validate_source(report["source"])
-    for tile in source["tiles"]:
+    sources=[registry.validate_source(s) for s in report.get("prepared_mix",[report["source"]])]
+    if not sources:raise ValueError("No prepared source tiles")
+    if report.get("prepared_mix") is not None and len(sources)!=len(report["source_spec"]):
+        raise ValueError("A required source produced no tiles; do not silently change the requested mix")
+    for tile in [t for source in sources for t in source["tiles"]]:
         path=cache_dir()/tile["sha256"]
         if not registry._verify_file(path,tile) and not locations(tile):
             raise ValueError("Prepared corpus tile unavailable; reconnect its owner worker")
@@ -482,10 +552,10 @@ def activate(job_id,budget=None,allow_partial=False, *, val_ratio=None, seed=Non
         import server_training_config
         server_training_config.guard_locked()
         training=copy.deepcopy(server_state.settings["training"])
-        if len(source["tiles"])<len(training["experts"]):
+        if any(len(s["tiles"])<len(training["experts"]) and s.get("partition")!="document" for s in sources):
             raise ValueError("Prepared corpus has fewer tiles than expert slots; use a larger corpus or smaller tiles")
         training["data_provider"]="huggingface"
-        training["hf_dataset"]={**training["hf_dataset"],"sources":[source],"mode":"distributed"}
+        training["hf_dataset"]={**training["hf_dataset"],"sources":sources,"mode":"prepared" if report.get("prepared_mix") else "distributed"}
         if budget is not None:training["hf_dataset"]["token_budget"]=budget
         if val_ratio is not None:training["hf_dataset"]["val_ratio"]=val_ratio
         if seed is not None:training["hf_dataset"]["seed"]=seed
@@ -514,3 +584,36 @@ def manifest_tile(run_id,digest):
 def tile_for_run(run_id,digest):
     tile=manifest_tile(run_id,digest)
     return registry.fetch_tile(tile,cache_dir(),prepared_fetch=fetch_prepared)
+
+def token_exchange(rid,index,name,peer_id,body=None):
+    """Return/announce a token artifact set bound to a dispatched training job."""
+    import token_shards
+    with server_state.lock:
+        job=server_state.active.get(name)
+        if not job or job.get("run_id")!=rid:
+            raise ValueError("No matching active worker job")
+        if peer_id and server_state.settings["workers"].get(name,{}).get("peer_id")!=peer_id:
+            raise ValueError("Worker identity mismatch")
+        manifest=copy.deepcopy(job.get("dataset_manifest"))
+        if not manifest or manifest.get("mode")!="prepared" or not all(s.get("partition")=="document" for s in manifest["sources"]):
+            raise ValueError("Job does not use a shareable prepared dataset")
+        if not 0<=index<manifest["shard_count"] or (job.get("type")=="expert" and index!=manifest["shard_index"]):
+            raise ValueError("Shard is not assigned to this job")
+        manifest["shard_index"]=index
+        key=token_shards.identity(manifest,job["training"]["model"]["ctx_len"])
+    path=_root()/"token_shards"/(key+".json")
+    with _lock:
+        if body is not None:
+            peer=_peers.get(name)
+            if not peer or peer["peer_id"]!=peer_id:raise ValueError("Worker has no registered peer listener")
+            files=token_shards.validate_files(body.get("files"))
+            if path.exists() and _read(path)["files"]!=files:
+                raise ValueError("A different token shard is already pinned for this manifest")
+            builder.atomic_json(path,{"key":key,"files":files})
+            for tile in files.values():_remember(tile,name,peer_id)
+            return {"ok":True,"key":key}
+        if not path.is_file():return {"key":key,"files":{}}
+        files=token_shards.validate_files(_read(path)["files"])
+        locs={n:locations(t) for n,t in files.items()}
+        if not all(locs.values()):return {"key":key,"files":{}}
+        return {"key":key,"files":files,"locations":locs}

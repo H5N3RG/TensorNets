@@ -1097,7 +1097,13 @@ def cmd_corpus(args):
         payload={"action":"start" if act=="build" else act}
         if act=="build":
             sources=json.loads(args.sources_json) if args.sources_json else [{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}]
-            payload["spec"]={"target_bytes":round(args.target_gb*1e9),"language":args.language,"sources":sources}
+            target=round(args.target_gb*1e9)
+            limit=round(args.download_gb*1e9) if args.download_gb is not None else min(64*1024**3,max(512*1024**2,target*8))
+            payload["spec"]={"target_bytes":target,"max_download_bytes":limit,"language":args.language,"sources":sources,"worker":args.worker}
+        elif act=="prepare":
+            if args.worker:payload["worker"]=args.worker
+            if args.target_gb is not None:payload["target_bytes"]=round(args.target_gb*1e9)
+            if args.download_gb is not None:payload["max_download_bytes"]=round(args.download_gb*1e9)
         else:
             payload["id"]=args.id
             if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial)
@@ -1840,11 +1846,18 @@ def build_parser():
     corpus_sub=corpus_p.add_subparsers(dest="action",required=True)
     cb=corpus_sub.add_parser("build")
     cb.add_argument("--target-gb",type=float,default=4)
+    cb.add_argument("--download-gb",type=float,default=None)
+    cb.add_argument("--worker",default=None)
     cb.add_argument("--language",default="de")
     cb.add_argument("--wiki",default="dewiki")
     cb.add_argument("--date",default="latest")
     cb.add_argument("--sources-json",default="")
     cb.set_defaults(func=cmd_corpus)
+    cp=corpus_sub.add_parser("prepare",help="Prepare the saved remote dataset mix")
+    cp.add_argument("--target-gb",type=float,default=None)
+    cp.add_argument("--download-gb",type=float,default=None)
+    cp.add_argument("--worker",default=None)
+    cp.set_defaults(func=cmd_corpus)
     cs=corpus_sub.add_parser("status")
     cs.add_argument("--id",default="")
     cs.set_defaults(func=cmd_corpus)

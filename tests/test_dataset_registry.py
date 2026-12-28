@@ -112,7 +112,7 @@ def test_registry_manifest_filter_cache_provenance_and_train(tmp_path):
 
 def test_hf_v2_backend_consistent_license_filters_and_pinned_revision():
     t = config.default_training()
-    t["hf_dataset"] = {"sources": [{"provider": "huggingface", "repo_id": "test/hf",
+    t["hf_dataset"] = {"mode":"distributed","sources": [{"provider": "huggingface", "repo_id": "test/hf",
         "filters": {"license": ["cc0"], "language": ["en"]}}]}
     rows = [{"text": str(i), "license": "cc0" if i % 2 else "restricted", "language": "en"} for i in range(430)]
     def fake_http(url, timeout):

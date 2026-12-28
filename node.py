@@ -27,7 +27,7 @@ import swarm
 import prepared_peer
 import corpus_worker
 
-PROTOCOL = 4
+PROTOCOL = 5
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -329,6 +329,8 @@ def run(job):
         cache_dir = None
         if run_id and dataset_manifest.get("mode") in ("local", "distributed"):
             cache_dir = config.ROOT / "run" / run_id / "hf_cache"
+        if dataset_manifest.get("mode")=="prepared":
+            cache_dir=Path(config.ROOT)/".tensornets"/"token_cache"
         print(
             f"Streaming dataset manifest {dataset_manifest.get('manifest_id', '?')} "
             f"(shard {dataset_manifest.get('shard_index', 0)}/{dataset_manifest.get('shard_count', 1)}, "
@@ -372,17 +374,31 @@ def run(job):
             return path
         def materialize(index):
             manifest = {**dataset_manifest, "shard_index": index}
+            import token_shards
+            from urllib.parse import quote
+            share=bool(_prepared_peer and run_id and manifest.get("mode")=="prepared" and all(s.get("partition")=="document" for s in manifest["sources"]))
+            endpoint=f"/api/runs/{run_id}/tokens/{index}"
+            def get_token_cache(entry):
+                report=json.loads(call(endpoint+"?name="+quote(a.name,safe="")))
+                if report.get("key")!=token_shards.identity(manifest,ctx_len):raise ValueError("Token shard identity mismatch")
+                return token_shards.receive(report,entry,_prepared_peer.cache,use_swarm=config.load()["network"].get("private_swarm",False))
             streamer = data_providers.HFManifestStreamer(
                 manifest, tok, cache_dir=cache_dir,
                 provenance_dir=(config.ROOT / "run" / run_id / "dataset_provenance") if run_id else None,
                 hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
                 bulk_fetch=acquire_bulk,
                 bulk_cache_dir=Path(config.ROOT)/".tensornets"/"dataset_cache",
-                prepared_fetch=fetch_prepared,
+                prepared_fetch=fetch_prepared,token_cache_fetch=get_token_cache if share else None,
             )
             started = time.monotonic()
             eventlog.emit("dataset", "shard_start", "Materializing dataset shard", shard=index, shards=manifest["shard_count"], manifest=manifest["manifest_id"], backend=streamer.backend)
             train, val = streamer.materialize_tokens(ctx_len=ctx_len)
+            if share and streamer.cache_entry is not None:
+                try:
+                    files=token_shards.publish(_prepared_peer,streamer.cache_entry,manifest)
+                    if files:call(endpoint,{"name":a.name,"files":files})
+                except Exception as ex:
+                    eventlog.emit("dataset","token_cache_publish_failed","Verified local token shard retained","WARN",error_type=type(ex).__name__)
             eventlog.emit("dataset", "shard_ready", "Dataset shard ready", shard=index, train_tokens=len(train), val_tokens=len(val), elapsed_s=round(time.monotonic()-started, 2))
             return train, val
         if t in ("trunk", "baseline"):
@@ -532,7 +548,7 @@ def main():
                 pending_done = None
             if a.stop_file and Path(a.stop_file).exists():
                 break
-            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":1 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
+            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":2 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
             assignment = data.get("assignment")
             if assignment != last_assignment:
                 print("Panel assignment:", assignment, flush=True)

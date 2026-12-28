@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from dataset_registry import validate_source
 
 DATA_PROVIDERS = ('local', 'huggingface')
-HF_MODES = ('distributed', 'stream', 'local')
+HF_MODES = ('distributed', 'stream', 'local', 'prepared')
 _HF_REPO_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?$')
 _HF_ENV_NAME_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
 _HF_SAFE_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:@+-]{1,128}$')
@@ -24,7 +24,7 @@ _HF_SAFE_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:@+-]{1,128}$')
 
 def default_hf_dataset():
     return {
-        'mode': 'distributed',
+        'mode': 'prepared',
         'token_budget': 80_000_000,
         'seed': 42,
         'val_ratio': 0.05,
@@ -40,7 +40,7 @@ def validate_hf_dataset(raw):
     if not isinstance(raw, dict):
         raise ValueError('training.hf_dataset must be an object.')
     merged = {**base, **raw}
-    mode = merged.get('mode', 'distributed')
+    mode = merged.get('mode', 'prepared')
     if mode not in HF_MODES:
         raise ValueError(f"hf_dataset.mode must be one of {', '.join(HF_MODES)}, got {mode!r}.")
     tb = merged.get('token_budget')
@@ -132,6 +132,8 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "1) Inspect fleet and readiness with `tns workers`, `tns preflight`, and `tns config get`. "
     "If a worker is disabled or has no slot, use `tns worker enable local --slots all` or `tns worker slots <worker> <slot>`. "
     "2) Configure architecture/data with `tns presets`, `tns config set`, or `tns hf presets/search/use`. "
+    "For Hub sources save training.hf_dataset.mode=prepared, then `tns corpus prepare`, wait for the background job, "
+    "and `tns corpus activate <build_id>`. Verify preflight before starting training. Do not retry legacy direct Hub streams on GPU workers. "
     "3) Launch training: use `tns pipeline` for a full automated run (trunk -> all experts -> merge across available workers), "
     "or `tns start` for individual stages (`--type trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
     "Run isolation: trunk/baseline starts automatically create a fresh run when the active run already has artifacts; "

@@ -347,21 +347,26 @@
 
 <div id="data-panel-hf" hidden>
 <div class="card" id="corpus-builder-card" style="margin-bottom:16px">
-  <h2>Corpus Builder</h2>
-  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training. Activation replaces the remote mix with the prepared corpus and uses the token budget and split above.</p>
+  <h2>Prepare training data</h2>
+  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training. Prepare the saved Hub mix or import another catalogue in Advanced. Activate the completed build before training.</p>
   <div class="grid">
-    <label class="field">Clean corpus target (GB)<input id="cb-target" type="number" min="0.001" max="64" step="any" value="4"></label>
+    <label class="field">Clean text target (GB, optional)<input id="cb-target" type="number" min="0.001" max="64" step="any" placeholder="Auto from token budget"></label>
+    <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
+    <label class="field">Max download payload (GB, optional)<input id="cb-download" type="number" min="0.002" max="64" step="any" placeholder="Auto"></label>
+  </div>
+  <details style="margin-top:12px"><summary>Advanced catalogue / Wikimedia import</summary>
+  <div class="grid">
     <label class="field">Language (empty = any)<input id="cb-language" value="de" placeholder="de"></label>
     <label class="field">Wikimedia project<input id="cb-wiki" value="dewiki" placeholder="dewiki"></label>
     <label class="field">Snapshot<input id="cb-date" value="latest" placeholder="latest or YYYY-MM-DD"></label>
   </div>
-  <details style="margin-top:12px"><summary>Custom source catalogue / mix (optional)</summary>
+  <div style="margin-top:12px">
     <p class="small muted">Leave empty to use the Wikimedia project above. JSON or CSV discovery maps any public HTTPS index to URL, size, hash, language, licence and format; declare additional download hosts explicitly. Multiple sources can have weights. Use environment-variable names for authentication.</p>
     <textarea id="cb-sources" rows="9" style="width:100%;font-family:monospace" placeholder='[{"kind":"json","index_url":"https://example.org/catalog.json","items_path":"/items","next_path":"/next","fields":{"url":"/url","size_bytes":"/size","sha256":"/sha256","license":"/license","language":"/language"},"defaults":{"format":"jsonl.gz"},"weight":1}]'></textarea>
-    <div class="controls"><button type="button" id="cb-template">Insert JSON example</button><button type="button" id="cb-default">Use Wikimedia default</button></div>
-  </details>
+    <div class="controls"><button type="button" id="cb-template">Insert JSON example</button><button type="button" id="cb-default">Use Wikimedia default</button><button type="button" id="cb-start">Build catalogue</button></div>
+  </div></details>
   <div class="controls" style="margin-top:12px">
-    <button class="primary" type="button" id="cb-start">Build corpus</button>
+    <button class="primary" type="button" id="cb-prepare">Prepare saved mix</button>
     <select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
     <button type="button" id="cb-refresh">Refresh</button>
     <button type="button" id="cb-resume" disabled>Resume</button>
@@ -402,18 +407,14 @@
   </div>
 
   <div class="card collapsible-card" data-collapsible="hf-budget">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Acquisition mode</h2></div></div>
+    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Preparation settings</h2></div></div>
     <div class="card-body">
     <div class="grid">
       <label class="field">Optional token env var (never raw secret)
         <input id="hf-token-env" type="text" value="HF_TOKEN" placeholder="HF_TOKEN">
       </label>
     </div>
-    <div class="hf-modes" role="radiogroup" aria-label="Data acquisition mode">
-      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="distributed" checked> <span><b>Distributed – Worker shards (Recommended)</b><br><span class="small muted">Experts consume their assigned remote shard; trunk and baseline consume all shards.</span></span></label>
-      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="stream"> <span><b>Streaming – On demand</b><br><span class="small muted">No persistent tokenized cache on workers; verified raw bulk tiles remain cached.</span></span></label>
-      <label class="hf-mode-opt"><input type="radio" name="hf-mode" value="local"> <span><b>Local cache</b><br><span class="small muted">Materialize and reuse local uint32 tokenized cache files per worker.</span></span></label>
-    </div>
+    <p class="small muted">Prepare the configured source mix before training. Prepared text tiles are immutable, shared between workers and reused across runs. Legacy direct streaming runs remain readable.</p>
     </div>
   </div>
 

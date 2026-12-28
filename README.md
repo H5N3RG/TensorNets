@@ -175,11 +175,24 @@ TN_TOKEN='<coordinator-token>' python node.py http://<coordinator-ip>:8700 --dev
 
 Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda:0|xpu|mps`.
 
-## Remote dataset registry (manifest v2)
+## Training data: prepare once, train from verified shards
 
-Open **Data → Remote datasets**. Mix Hugging Face sources and checksum-pinned bulk tiles using the same weighted mixer. No provider account is required for public datasets. The legacy `data_provider: "huggingface"` configuration key and `/api/data/hf/*` routes remain compatible.
+Open **Training data → Remote datasets**. Select a weighted mix of public Hugging Face datasets, choose a token budget, validation split and seed, save the configuration, then select **Prepare saved mix**. The download allowance and clean text target are optional, separate from the token budget. After preparation finishes, activate the resulting corpus. Training reads the pinned, prepared tiles instead of reopening the Hub. This prevents a worker-specific Hub connection failure at training time.
 
-- **Hugging Face:** search the Hub, select a preset (including [PleIAs Common Corpus](https://huggingface.co/datasets/PleIAs/common_corpus)), optionally enter exact license/language metadata allowlists, and save. New registry runs resolve branch/tag revisions to immutable Hub commit SHAs before tokenizer training. Unknown/unmatched metadata is excluded when a filter is enabled. The native `datasets` streaming library is installed by default; the legacy Datasets Server fallback cannot guarantee historical revisions and refuses pinned revisions.
+```bash
+# With the source mix saved in training.hf_dataset:
+tns corpus prepare --target-gb 0.064 --download-gb 0.537
+tns corpus status
+tns corpus activate <build_id> --budget 8000000
+tns preflight
+tns start --type trunk --node Mintference --steps 1000 --new-run
+```
+
+- **Hugging Face:** the coordinator resolves a public dataset's declared configuration/split, exact commit, Parquet paths, LFS hash and size through the Hub metadata API. Workers read bounded HTTP ranges with strict Content-Range validation, backoff, and a reusable checked range cache. The entire multi-GB Parquet file is not downloaded. No Hub dataset code is executed; gated/private sources and sources without supported declared Parquet files or licenses are rejected with an actionable diagnostic. A partial-origin read is revision-pinned, **not** a verified whole-file publisher hash. The materialized clean tiles have locally verified SHA-256 hashes and provenance.
+- **Preparation:** workers claim and deduplicate text across the planned mix, publish cleaned immutable tiles through authenticated private HTTP/BitTorrent, and retain source attribution. The coordinator stores only the bounded plan, receipts and hashes during acquisition. An underfilled source is never silently replaced or redistributed into a different mix. A raw payload allowance limits each attempt (retries can consume additional transfer, and cached ranges require no network transfer).
+- **Training:** the selected weights become exact per-source token quotas across both training and validation. Documents are assigned disjointly to logical shards and a deterministic stratified split; the BPE sample is drawn from training documents. Token shards are hashed, cached across run IDs and shared as four authenticated content-addressed artifacts when each file fits the 512 MiB tile limit. Larger shards or offline peers fall back to local materialization from prepared text tiles, never to Hub access. The first job checks/materializes token quotas before its first model training step; preflight verifies prepared tile availability, not the eventual model quality. Shortages fail with actual missing quotas.
+- **Compatibility:** protocol 5 / corpus protocol 2 are required for new prepared mixed-dataset jobs. Update all nodes. Legacy explicit `distributed`, `stream` and `local` HF run configurations remain readable and executable for compatibility, but are no longer selectable in the main panel. Local uploads and explicitly imported checksum-pinned bulk manifests also remain supported.
+
 - **Project Gutenberg starter:** nine original literary texts (English/German) with pinned checksums via the [UK Mirror Service](https://www.mirrorservice.org/). This starter is deliberately small, not a sufficient corpus for a serious language model. Start with **0.04M tokens**, four expert slots and a small architecture. Gutenberg requests for bulk content should use mirrors, not its main website ([robot access policy](https://www.gutenberg.org/policy/robot_access.html)). The source labels refer to the original public-domain works, not a blanket legal guarantee for every ebook edition or jurisdiction.
 - **Import bulk manifest:** upload a JSON source object or array of bulk source objects. Each tile must have HTTPS URL, SHA-256, exact byte size, format, declared license and language. Supported formats: `text`, `jsonl`, `text.gz`, `jsonl.gz`, `gutenberg`. JSONL uses the configured `text_field` (default `text`). A source must include at least as many tiles as expert slots. One tile belongs to exactly one expert shard; trunk/baseline consume every shard. Imported manifests are validated before saving.
 
@@ -207,7 +220,7 @@ Example schema (placeholder SHA/size/URL; replace with actual values):
 
 Bulk downloads are size-bounded, SHA-256 verified before tokenization and stored in a content-addressed cache under `.tensornets/dataset_cache/`. HTTP 429 and temporary server errors receive bounded backoff respecting feasible Retry-After values; permanent errors and changed checksums fail closed. Only known public hosts can be accessed by default. To permit your own HTTPS mirror, set `TN_DATASET_ALLOWED_HOSTS=mirror.example.org` in the local process/service environment on the relevant nodes; remote manifests cannot grant themselves network access. No URL credentials or query tokens are accepted.
 
-Registry v2 stores a canonical `dataset-manifest.json` with its hash in `run.json`. Token shards are written incrementally as uint32 files, with exact-text deduplication within each shard, deterministic disjoint sample-level train/validation assignment, actual token counts and a `provenance.jsonl` ledger. Gutenberg books are split into non-overlapping paragraph blocks; this is **not** a whole-book held-out evaluation. Filtered source weights are document-sampling weights, not guaranteed final token proportions; inspect actual counts in `complete.json`. An exhausted source may produce fewer tokens than requested; insufficient train/validation data fails explicitly. In stream mode the worker retains the provenance ledger without persisting token caches.
+Legacy registry v2 streaming/imported bulk paths store a canonical `dataset-manifest.json` with its hash in `run.json`. Token shards are written incrementally as uint32 files, with exact-text deduplication within each shard, deterministic disjoint sample-level train/validation assignment, actual token counts and a `provenance.jsonl` ledger. Gutenberg books are split into non-overlapping paragraph blocks; this is **not** a whole-book held-out evaluation. Filtered source weights are document-sampling weights, not guaranteed final token proportions; inspect actual counts in `complete.json`. An exhausted source may produce fewer tokens than requested; insufficient train/validation data fails explicitly. In stream mode the worker retains the provenance ledger without persisting token caches.
 
 Upgrade every coordinator/worker before starting v2 runs. Legacy local and v1 HF manifests remain supported. Native HF streaming avoids the Datasets Server rows API but may still read skipped upstream rows; this is not yet a shared cross-node P2P cache or a guarantee against rate limits. Dataset-provided rights labels require review before distributing data or model artifacts.
 
@@ -446,6 +459,7 @@ stores its assigned data on the same machine as the coordinator.
 
 Both the normal CLI and the approval-aware **agent harness** expose:
 ```bash
+tns corpus prepare --target-gb 0.064 --download-gb 0.537
 tns corpus build --target-gb 4 --language de --wiki dewiki
 tns corpus status
 tns corpus status --id corpus-0123456789abcdef

@@ -2676,15 +2676,23 @@ setTimeout(()=>{
 let cbBusy=false,cbSelected=null;
 const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
 function cbSpec(){
-  const target=Number($('cb-target').value);
+  const target=Number($('cb-target').value||4);
   if(!Number.isFinite(target)||target<0.000001024||target>64)throw Error('Clean corpus target must be up to 64 GB.');
   const language=$('cb-language').value.trim(),custom=$('cb-sources').value.trim();
   const sources=custom?JSON.parse(custom):[{kind:'wikimedia',wiki:$('cb-wiki').value.trim(),date:$('cb-date').value.trim()||'latest',language:language}];
   if(!Array.isArray(sources)||!sources.length)throw Error('Provide a JSON array of sources.');
-  return {target_bytes:Math.round(target*1e9),language,sources}
+  const spec={target_bytes:Math.round(target*1e9),language,sources,worker:$('cb-worker').value||null};
+  spec.max_download_bytes=$('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.min(64*1024**3,Math.max(512*1024**2,spec.target_bytes*8));
+  return spec
 }
 function renderCorpusBuilds(rows){
   const job=$('cb-jobs'),previous=job.value;
+  const worker=$('cb-worker'),selected=worker.value;
+  const names=Object.entries(lastState?.nodes||{}).filter(([,v])=>v.enabled&&v.online).map(([n])=>n);
+  if(JSON.stringify([...worker.options].map(o=>o.value))!==JSON.stringify(['',...names])){
+    worker.replaceChildren(new Option('Automatic · enabled workers',''),...names.map(n=>new Option(n,n)));
+    if(names.includes(selected))worker.value=selected;
+  }
   const ids=rows.map(r=>r.id);
   const old=Array.from(job.options).map(o=>o.value);
   const next=ids.length?ids:[''];
@@ -2697,6 +2705,7 @@ function renderCorpusBuilds(rows){
   cbSelected=rows.find(r=>r.id===job.value)||null;
   const s=cbSelected,running=rows.some(r=>r.status==='running');
   $('cb-start').disabled=running;
+  $('cb-prepare').disabled=running;
   $('cb-cancel').disabled=!s||s.status!=='running';
   $('cb-resume').disabled=!s||running||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');
   $('cb-activate').disabled=!s||!['complete','underfilled'].includes(s.status)||(s.status==='underfilled'&&!$('cb-partial').checked);
@@ -2717,11 +2726,19 @@ async function corpusAction(action,extra={}){
   try{
     const response=await api('/api/data/builder',{action,...extra});
     await loadCorpusBuilds();
-    if(response.id&&action==='start'){$('cb-jobs').value=response.id;await loadCorpusBuilds();}
+    if(response.id&&['start','prepare'].includes(action)){$('cb-jobs').value=response.id;await loadCorpusBuilds();}
     if(action==='activate'){await loadHfDataPanel(true);$('cb-details').textContent='Prepared corpus activated. Start a new training run when ready.';}
   }catch(e){$('cb-details').textContent=e.message}
 }
 $('cb-start').onclick=()=>{try{corpusAction('start',{spec:cbSpec()})}catch(e){$('cb-details').textContent=e.message}};
+$('cb-prepare').onclick=()=>{
+  if(hfPanelState.dirty){$('cb-details').textContent='Save the source mix first.';return;}
+  const extra={};
+  if($('cb-worker').value)extra.worker=$('cb-worker').value;
+  if($('cb-target').value)extra.target_bytes=Math.round(Number($('cb-target').value)*1e9);
+  if($('cb-download').value)extra.max_download_bytes=Math.round(Number($('cb-download').value)*1e9);
+  corpusAction('prepare',extra);
+};
 $('cb-refresh').onclick=loadCorpusBuilds;
 $('cb-jobs').onchange=loadCorpusBuilds;
 $('cb-partial').onchange=loadCorpusBuilds;
@@ -2730,7 +2747,7 @@ $('cb-cancel').onclick=()=>corpusAction('cancel',{id:$('cb-jobs').value});
 $('cb-activate').onclick=()=>{
   const budget=Math.round(Number($('hf-budget-m').value)*1e6);
   if(!Number.isSafeInteger(budget)||budget<1024){$('cb-details').textContent='Invalid token budget';return;}
-  try{const data=readDataConfig(); if(!confirm('Activate this prepared corpus and replace the remote dataset mix?'))return; corpusAction('activate',{id:$('cb-jobs').value,token_budget:budget,val_ratio:data.hf_dataset.val_ratio,seed:data.hf_dataset.seed,tokenizer_path:data.tokenizer.path,allow_partial:$('cb-partial').checked})}catch(e){$('cb-details').textContent=e.message}
+  try{const data=readDataConfig(); if(!confirm('Activate this immutable prepared corpus for the next training run?'))return; corpusAction('activate',{id:$('cb-jobs').value,token_budget:budget,val_ratio:data.hf_dataset.val_ratio,seed:data.hf_dataset.seed,tokenizer_path:data.tokenizer.path,allow_partial:$('cb-partial').checked})}catch(e){$('cb-details').textContent=e.message}
 };
 $('cb-default').onclick=()=>{$('cb-sources').value=''};
 $('cb-template').onclick=()=>{$('cb-sources').value=JSON.stringify([{kind:'json',index_url:'https://example.org/catalog.json',items_path:'/items',next_path:'/next',fields:{url:'url',size_bytes:'size',sha256:'sha256',license:'license',language:'language',id:'id'},defaults:{format:'jsonl.gz',text_field:'text'},download_hosts:[],weight:1}],null,2)};
@@ -2814,7 +2831,7 @@ function renderHfMixer(){
   bar.innerHTML=srcs.map((s,i)=>{
     const pct=(Math.max(0.01,Number(s.weight)||1)/totalW)*100;
     const col=HF_MIX_COLORS[i%HF_MIX_COLORS.length];
-    return `<div class="hf-mix-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${esc(s.repo_id)}: ${pct.toFixed(1)}%"></div>`;
+    return `<div class="hf-mix-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${esc(s.origin_repo||s.repo_id)}: ${pct.toFixed(1)}%"></div>`;
   }).join('');
   list.innerHTML=srcs.map((s,i)=>{
     const frac=Math.max(0.01,Number(s.weight)||1)/totalW;
@@ -2825,7 +2842,7 @@ function renderHfMixer(){
       <div class="hf-mix-info">
         <span class="hf-swatch" style="background:${col}"></span>
         <div>
-          <b>${esc(s.repo_id)}</b> <span class="small muted">(${esc(s.config||'default')} · ${esc(s.split||'train')} · field: ${esc(s.text_field||'text')})</span>
+          <b>${esc(s.origin_repo||s.repo_id)}</b> <span class="small muted">(${esc(s.origin_config||s.config||'default')} · ${esc(s.split||'train')} · field: ${esc(s.text_field||'text')})</span>
           <div class="small muted">${pct}% sampling weight · ~${shareM}M target tokens</div>
           <div class="controls" style="margin-top:4px">
             ${s.provider==='bulk'?'<span class="pill">'+(s.tiles||[]).length+' verified tiles</span>':`<label class="small">Revision <input data-hf-revision="${i}" value="${esc(s.revision||'main')}" size="10"></label>`}
@@ -2845,7 +2862,7 @@ function renderHfMixer(){
   if(warn){
     if(gatedRepos.length){
       warn.hidden=false;
-      warn.textContent='Gated dataset selected ('+gatedRepos.join(', ')+'): ensure '+(hfPanelState.hf.hf_token_env||'HF_TOKEN')+' is set in worker environments.';
+      warn.textContent='Gated dataset selected ('+gatedRepos.join(', ')+'): the new prepared Hub importer currently accepts public datasets only.';
     }else{
       warn.hidden=true;
     }
@@ -2941,7 +2958,7 @@ function readDataConfig(){
     const budget=Math.round(Number($('hf-budget-m').value)*1e6),seed=Number($('hf-seed').value);
     if(!Number.isSafeInteger(budget)||budget<1024||budget>10000000000000)throw Error('Invalid token budget.');
     if(!Number.isSafeInteger(seed)||seed<0||seed>2147483647)throw Error('Invalid dataset seed.');
-    data.hf_dataset={...clone(hfPanelState.hf),token_budget:budget,val_ratio:ratio,seed,hf_token_env:$('hf-token-env').value.trim()};
+    data.hf_dataset={...clone(hfPanelState.hf),mode:'prepared',token_budget:budget,val_ratio:ratio,seed,hf_token_env:$('hf-token-env').value.trim()};
   }
   return data;
 }

@@ -486,16 +486,16 @@ def _corpus_status(training):
         if prepared:
             reports=[]
             import server_corpus
-            for src in prepared:
+            for repo_id in dict.fromkeys(src["repo_id"] for src in prepared):
                 try:
-                    r=server_corpus.result(src["repo_id"].split("tns/prepared-",1)[1])
+                    r=server_corpus.result(repo_id.split("tns/prepared-",1)[1])
                     reports.append({"clean_bytes":r["clean_bytes"],"target_bytes":r["target_bytes"],"tiles":r["tiles"],"complete":r["complete"]})
                 except (ValueError,OSError,KeyError):pass
             return {"ready":server_training.corpus_ready(training),"path":"prepared corpus","kind":"prepared",
                     "provider":"registry","bytes":sum(r["clean_bytes"] for r in reports),"sources":len(sources),
                     "token_budget":hf.get("token_budget",0),"mode":hf.get("mode","distributed"),"prepared":reports}
         return {
-            "ready": bool(sources),
+            "ready": server_training.corpus_ready(training),
             "path": "huggingface",
             "bytes": 0,
             "kind": "huggingface",
@@ -583,6 +583,8 @@ def _agent_tool_training_preflight(args):
                 blockers.append(f"Enabled worker '{n}' is offline")
             if n == server_state.local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
                 blockers.append(f"Local worker '{n}' is disabled in instance roles")
+            if server_training.is_hf_provider(training) and training["hf_dataset"]["mode"]=="prepared" and v.get("protocol",1)<5:
+                blockers.append(f"Worker '{n}' needs updated protocol 5 for prepared data")
             if caps.get("device_error"):
                 warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
         else:
@@ -613,7 +615,9 @@ def _agent_tool_training_preflight(args):
     tokenizer_auto_train = False
     if not corpus["ready"]:
         if corpus.get("kind") == "huggingface":
-            blockers.append("Hugging Face data provider has no dataset sources configured")
+            blockers.append("Prepare and activate the saved remote mix with tns corpus prepare / status / activate; or configure a source first")
+        elif corpus.get("kind")=="prepared":
+            blockers.append("Prepared tiles are missing or their owner workers are offline")
         else:
             blockers.append(f"Corpus is missing or too small: {corpus['path']}")
     elif corpus.get("kind") in ("huggingface","prepared"):
@@ -621,12 +625,16 @@ def _agent_tool_training_preflight(args):
             tok_hash = server_training.tokenizer_sha256_for_run(training)
             data_providers.build_dataset_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
             tokenizer_auto_train = server_training.hf_bpe_auto_train_pending(training)
+            if corpus.get("kind")=="prepared":
+                warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; cached shards can be shared.")
             if tokenizer_auto_train:
                 warnings.append(
                     "BPE tokenizer will be trained automatically from a sample of the configured dataset when the run starts."
                 )
         except Exception as ex:
             blockers.append(f"Hugging Face dataset manifest invalid: {ex}")
+        if corpus.get("kind")=="huggingface" and corpus.get("mode")!="prepared":
+            warnings.append("Legacy direct streaming: worker Hub access is not verified. Prefer tns corpus prepare, then activate.")
         if corpus.get("gated_warning"):
             warnings.append(corpus["gated_warning"])
     else:
@@ -790,8 +798,7 @@ def _agent_tool_hf_use(args):
     elif preset and preset.get("provider") == "huggingface":
         src.update(provider="huggingface", revision=preset.get("revision", "main"))
     hf_cfg["sources"] = [src]
-    if a.get("mode"):
-        hf_cfg["mode"] = str(a["mode"]).strip().lower()
+    hf_cfg["mode"]=str(a["mode"]).strip().lower() if a.get("mode") else "prepared"
     if a.get("budget") is not None:
         hf_cfg["token_budget"] = int(a["budget"])
         hf_cfg["token_budget_auto"] = False
@@ -1426,7 +1433,21 @@ def _tns_corpus_build(args):
         raise ValueError("Invalid target GB")
     lang=a.get("language","de")
     sources=json.loads(a["sources_json"]) if a.get("sources_json") else [{"kind":"wikimedia","wiki":a.get("wiki","dewiki"),"date":a.get("date","latest"),"language":lang}]
-    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"target_bytes":round(target*1e9),"language":lang,"sources":sources}})
+    target_bytes=round(target*1e9)
+    limit=round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else min(64*1024**3,max(512*1024**2,target_bytes*8))
+    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"target_bytes":target_bytes,"max_download_bytes":limit,"language":lang,"sources":sources,"worker":a.get("worker")}})
+
+
+def _tns_corpus_prepare(args):
+    a=args or {}
+    payload={"action":"prepare"}
+    if a.get("worker"):payload["worker"]=a["worker"]
+    for key in ("target_gb","download_gb"):
+        if a.get(key) is not None:
+            value=float(a[key])
+            if not 0.000001024<=value<=64:raise ValueError("Invalid GB budget")
+            payload["target_bytes" if key=="target_gb" else "max_download_bytes"]=round(value*1e9)
+    return _internal_api("POST","/api/data/builder",payload)
 
 
 def _tns_corpus_status(args):
@@ -1482,6 +1503,7 @@ _TNS_HANDLERS = {
     "corpus use": _tns_corpus_use,
     "corpus status": _tns_corpus_status,
     "corpus build": _tns_corpus_build,
+    "corpus prepare": _tns_corpus_prepare,
     "corpus activate": lambda a:_internal_api("POST","/api/data/builder",{"action":"activate","id":a["id"],"token_budget":a.get("budget"),"allow_partial":a.get("allow_partial",False)}),
     "corpus resume": lambda a:_internal_api("POST","/api/data/builder",{"action":"resume","id":a["id"]}),
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),

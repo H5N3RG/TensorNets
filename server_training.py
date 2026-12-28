@@ -155,7 +155,7 @@ def prepare_run_tokenizer(training, run_dir):
     if is_hf_provider(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
         hf_cfg = t.get("hf_dataset") or {}
         manifest = data_providers.build_dataset_manifest(
-            t, AUTO_BPE_PENDING_HASH, shard_index=0, shard_count=1
+            t, AUTO_BPE_PENDING_HASH, shard_index=0, shard_count=(len(t["experts"]) if all(src.get("partition")=="document" for src in hf_cfg["sources"]) else 1)
         )
         is_prepared=any(str(tile.get("url","")).startswith("tns://prepared/") for src in manifest["sources"] for tile in src.get("tiles",[]))
         server_state.event(
@@ -211,6 +211,7 @@ def corpus_ready(training=None):
     if is_hf_provider(t):
         hf = t.get("hf_dataset") or {}
         sources=hf.get("sources") or []
+        if hf.get("mode")=="prepared" and any(s.get("provider")!="bulk" for s in sources):return False
         # Each prepared tile must have a local cache or a currently registered owner.
         import server_corpus
         for src in sources:
@@ -439,6 +440,8 @@ def shards(training=None, *, run_dir=None):
         tok = tokenizer.load_tokenizer(t, run_dir=rdir)
         tok_hash = tok.sha256()
         cache_dir = (rdir / "hf_cache") if rdir is not None else None
+        if (t.get("hf_dataset") or {}).get("mode")=="prepared":
+            cache_dir=Path(server_state.ROOT)/".tensornets"/"token_cache"
         out = []
         for idx in range(n):
             manifest = data_providers.build_dataset_manifest(t, tok_hash, shard_index=idx, shard_count=n)
@@ -796,7 +799,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         raise ValueError("Unknown job type")
     if not corpus_ready():
         if is_hf_provider():
-            return {"error": "Configure a dataset source or restore missing prepared corpus tiles first"}, 409
+            return {"error": "Prepare and activate the dataset mix, or restore missing prepared corpus tiles (tns corpus prepare/status/activate)."}, 409
         return {"error": "Upload a corpus in the panel first"}, 409
     if is_hf_provider():
         tok_hash_check = tokenizer_sha256_for_run(server_state.settings["training"])
@@ -844,6 +847,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             return {"error": "Worker or merge is busy"}, 409
         t = server_state.settings["training"]
         ah = config.arch_hash(t)
+        if is_hf_provider(t) and t["hf_dataset"]["mode"]=="prepared" and server_state.nodes[name].get("protocol",1)<5:
+            return {"error":"Prepared dataset training requires updated worker protocol 5"},409
         if t["model"]["arch_type"]=="custom" and server_state.nodes[name].get("protocol",1)<4:
             return {"error":"Custom architecture requires updated worker protocol 4"},409
         if server_state.nodes[name].get("protocol", 1) < 3 and ah != server_state.DEFAULT_ARCH_HASH:
@@ -1046,7 +1051,10 @@ def _available_enabled_workers_locked():
         import server_corpus
         if wn in server_state.active or wn in server_state.jobs or server_corpus.worker_busy(wn):
             continue
-        if server_state.settings["training"]["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
+        t=server_state.settings["training"]
+        if is_hf_provider(t) and t["hf_dataset"]["mode"]=="prepared" and node_info.get("protocol",1)<5:
+            continue
+        if t["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
             continue
         out.append(wn)
     return out

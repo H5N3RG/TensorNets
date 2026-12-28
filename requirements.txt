@@ -6,3 +6,5 @@ numpy>=1.26,<3
 tokenizers>=0.15,<1
 datasets>=3,<6
 mwparserfromhell>=0.6,<1
+
+requests>=2.32,<3

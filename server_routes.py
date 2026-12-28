@@ -76,6 +76,19 @@ class H:
             except Exception:
                 return s.send({"error": "Private swarm unavailable; use existing HTTP/source transport"}, code=503)
 
+        token_match=re.fullmatch(r"/api/runs/([^/]+)/tokens/([0-9]{1,3})",u.path)
+        if token_match:
+            if request.method not in ("GET","POST"):return s.send({"error":"Method not allowed"},code=405)
+            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
+            import server_corpus
+            try:
+                peer=request.headers.get("X-Peer-Id","")
+                body=request.get_json(force=True) if request.method=="POST" else None
+                name=server_training.valid_name((body or {}).get("name") or q.get("name"))
+                if not server_auth.is_admin_token() and not peer:return s.send({"error":"Worker authorization required"},code=403)
+                return s.send(server_corpus.token_exchange(token_match.group(1),int(token_match.group(2)),name,peer,body))
+            except (ValueError,TypeError,KeyError) as ex:return s.send({"error":str(ex)},code=409)
+
         prepared_match = re.fullmatch(r"/api/runs/([^/]+)/prepared/([0-9a-f]{64})(/locations|/replica)?",u.path)
         if prepared_match:
             rid,digest,operation=prepared_match.groups()
@@ -128,6 +141,7 @@ class H:
                 d=request.get_json(force=True)
                 action=d.get("action","start")
                 if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
+                if action=="prepare":return s.send(server_corpus.prepare_configured(d.get("target_bytes"),d.get("max_download_bytes"),d.get("worker")))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
                 if action=="resume":return s.send(server_corpus.resume(d["id"]))
                 if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False),val_ratio=d.get("val_ratio"),seed=d.get("seed"),tokenizer_path=d.get("tokenizer_path")))
@@ -798,7 +812,7 @@ class H:
                     import server_corpus
                     # Bind advertised cache listener to the authenticated worker and observed private IP.
                     peer_matches = not req_peer_id or pref.get("peer_id") == req_peer_id
-                    if peer_matches and d.get("corpus_protocol")==1:
+                    if peer_matches and d.get("corpus_protocol") in (1,2):
                         server_corpus.register_peer(name,request.remote_addr,d.get("corpus_peer"),req_peer_id)
                     can_take = (
                         peer_matches and pref["enabled"]
@@ -811,6 +825,8 @@ class H:
                         candidate = server_state.jobs[name]
                         if proto<4 and candidate.get("training",{}).get("model",{}).get("arch_type")=="custom":
                             server_state.event(name,"Worker must update to protocol 4 for custom architecture","WARN")
+                        elif proto<5 and (candidate.get("dataset_manifest") or {}).get("mode")=="prepared":
+                            server_state.event(name,"Worker must update to protocol 5 for prepared dataset training","WARN")
                         elif proto < 3 and candidate.get("arch_hash") != server_state.DEFAULT_ARCH_HASH:
                             server_state.event(name, "Worker protocol 2 cannot run non-default architecture", "WARN")
                         else:
@@ -819,7 +835,7 @@ class H:
                         server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
-                    corpus_job = server_corpus.poll(name,req_peer_id) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol")==1 else None
+                    corpus_job = server_corpus.poll(name,req_peer_id,d.get("corpus_protocol",1)) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol") in (1,2) else None
                     return s.send({"job": job, "corpus_job": corpus_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)

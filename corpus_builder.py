@@ -34,7 +34,7 @@ import eventlog
 WIKI_ROOT = "https://dumps.wikimedia.org/other/mediawiki_content_current/"
 FORMATS = {"text", "text.gz", "text.bz2", "jsonl", "jsonl.gz", "jsonl.bz2", "parquet", "wiki-xml.bz2", "gutenberg"}
 OPEN_LICENSES = {"cc0", "cc0-1.0", "public-domain", "public-domain-original", "pdm-1.0",
-                 "cc-by-4.0", "cc-by-sa-4.0", "mit", "apache-2.0"}
+                 "cc-by-4.0", "cc-by-sa-4.0", "cc-by-sa-3.0", "odc-by-1.0", "mit", "apache-2.0"}
 MAX_RAW = 64 * 1024**3
 MAX_INDEX = 32 * 1024**2
 MAX_RECORD = 4_000_000
@@ -115,6 +115,14 @@ def validate_spec(raw):
         weight = source.get("weight",1)
         if type(weight) not in (int,float) or not 0<weight<=1000:
             raise ValueError("Source weight must be positive")
+        if kind == "huggingface":
+            src=registry.validate_source({**source,"provider":"huggingface"})
+            clean.append({"kind":kind,"repo_id":src["repo_id"],"config":src["config"],
+                          "split":src["split"],"revision":src["revision"],"text_field":src["text_field"],
+                          "filters":{k:[language_code(v) for v in vs] if k=="language" else vs for k,vs in src.get("filters",{}).items()},
+                          "language":language_code(source.get("language","")),
+                          "weight":weight})
+            continue
         if kind == "wikimedia":
             wiki = source.get("wiki","dewiki")
             date = source.get("date","latest")
@@ -151,7 +159,17 @@ def validate_spec(raw):
         clean.append({"kind":kind,"index_url":index,"hosts":sorted({host,*[h.lower() for h in hosts]}),
                       "fields":fields,"defaults":defaults,"items_path":items_path,"next_path":next_path,
                       "auth_env":auth_env,"cursor_param":source.get("cursor_param",""),"download_auth":source.get("download_auth",False),"direct_sha256":source.get("sha256",source.get("direct_sha256","")),"direct_size":source.get("size_bytes",source.get("direct_size")),"weight":weight})
-    return {"target_bytes":target,"tile_bytes":tile_size,"language":language,"sources":clean}
+    out={"target_bytes":target,"tile_bytes":tile_size,"language":language,"sources":clean}
+    limit=raw.get("max_download_bytes")
+    if limit is not None:
+        if type(limit) is not int or not CHUNK<=limit<=MAX_RAW:raise ValueError("Download budget must be 1 MiB to 64 GiB")
+        out["max_download_bytes"]=limit
+    if raw.get("preserve_mix") is True:out["preserve_mix"]=True
+    if raw.get("worker"):
+        worker=raw["worker"]
+        if not isinstance(worker,str) or len(worker)>80 or any(ord(c)<32 for c in worker):raise ValueError("Invalid acquisition worker")
+        out["worker"]=worker.strip()
+    return out
 
 
 class _Redirect(urllib.request.HTTPRedirectHandler):
@@ -319,6 +337,20 @@ def discover_wikimedia(source, fetcher):
             yield from entries
             return
     raise ValueError("No complete Wikimedia v2 snapshot with SHA256SUMS found")
+
+
+def source_hosts(source):
+    if source["kind"]=="wikimedia":return {"dumps.wikimedia.org"}
+    if source["kind"]=="huggingface":return {"huggingface.co"}
+    return source["hosts"]
+
+
+def discover_source(source,fetcher):
+    if source["kind"]=="wikimedia":return discover_wikimedia(source,fetcher)
+    if source["kind"]=="huggingface":
+        import hf_corpus
+        return hf_corpus.discover(source,fetcher)
+    return discover_catalog(source,fetcher)
 
 
 def hash_file(path):
@@ -552,7 +584,8 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
         rowid=str(row.get("document_id") or row.get("id") or item["document_id"]+":"+digest[:16])[:300]
         doc={"text":body,"id":rowid,"document_id":rowid,"language":lang or "unknown","license":license_,
              "source_url":provenance_url(row.get("source_url") or row.get("url") or item["url"],item["url"]),
-             "source_sha256":raw_sha,"title":str(row.get("title",""))[:300],"revision":str(row.get("revision",""))[:100]}
+             "source_sha256":raw_sha,"title":str(row.get("title",""))[:300],"revision":str(row.get("revision",""))[:100],
+             "origin_verification":row.get("origin_verification","full-file")}
         return digest,n,(license_,lang or "unknown"),doc
     def write_candidate(c):
         nonlocal fh,raw_fh,tmp,file_bytes,encoded_bytes,tile_docs,group,total,docs,dup
@@ -567,6 +600,7 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
         if docs%1000==0:
             db.commit();progress(phase="clean",clean_bytes=total,documents=docs,duplicates=dup,tiles=len(tiles))
     pending=[];pending_bytes=0
+    raw_used=0; raw_limit=spec.get("max_download_bytes")
     def flush_pending():
         nonlocal pending_bytes,dup
         if not pending:return
@@ -593,14 +627,14 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
             cumulative+=source["weight"]
             quota=min(spec["target_bytes"],int(spec["target_bytes"]*cumulative/weights))
             before=total
-            fetcher=fetcher_factory({"dumps.wikimedia.org"} if source["kind"]=="wikimedia" else source["hosts"])
+            fetcher=fetcher_factory(source_hosts(source))
             if source.get("download_auth") and source.get("auth_env"):
                 token=os.environ.get(source["auth_env"],"")
                 if token:
                     fetcher.auth_host=url_host(source["index_url"])
                     fetcher.download_headers={"Authorization":"Bearer "+token}
-            discovery=iter(planned_items[source_idx]) if planned_items is not None else (discover_wikimedia(source,fetcher) if source["kind"]=="wikimedia" else discover_catalog(source,fetcher))
-            progress(phase="discover",clean_bytes=total,source=source.get("wiki") or source.get("index_url"))
+            discovery=iter(planned_items[source_idx]) if planned_items is not None else discover_source(source,fetcher)
+            progress(phase="discover",clean_bytes=total,source=source.get("wiki") or source.get("repo_id") or source.get("index_url"))
             for item in discovery:
                 if cancelled():raise InterruptedError("Corpus build cancelled")
                 if total>=quota:break
@@ -613,7 +647,34 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                         seen_origins.add(k)
                     add(item["row"],item,sha,quota)
                     continue
+                if item["format"]=="hf-parquet":
+                    import hf_corpus
+                    limit=raw_limit if raw_limit is not None else min(MAX_RAW,max(128*CHUNK,quota*8))
+                    remaining=limit-raw_used
+                    if remaining<65536:break
+                    with hf_corpus.RangeReader(item,remaining,cancelled=cancelled,progress=progress,cache_dir=raw_dir/"hf_ranges") as reader:
+                        try:
+                            for row in hf_corpus.records(reader,item):
+                                if cancelled():raise InterruptedError("Corpus build cancelled")
+                                if not registry.matches_filters({**row,"language":language_code(row.get("language") or item["language"]),
+                                    "license":row.get("license") or item["license"]},source.get("filters",{})):continue
+                                add(row,item,item["sha256"],quota)
+                                if total>=quota:break
+                        except hf_corpus.DownloadLimit:
+                            progress(phase="download_limit",message="Source download budget reached")
+                        finally:
+                            raw_used+=reader.received
+                    origin.append({"url":item["url"],"sha256":item["sha256"],"publisher_verified":False,
+                                   "verification":"revision-pinned-range","downloaded_bytes":reader.received,
+                                   "size_bytes":item["size_bytes"],"license":item["license"],"snapshot":item["snapshot"]})
+                    flush_pending()
+                    if raw_used>=limit:break
+                    continue
+                if raw_limit is not None and (item.get("size_bytes") is None or item["size_bytes"]>raw_limit-raw_used):
+                    progress(phase="download_limit",message="Origin file exceeds remaining download budget")
+                    continue
                 raw,sha=download(item,raw_dir,fetcher,progress,cancelled)
+                raw_used+=raw.stat().st_size
                 origin.append({"url":item["url"],"sha256":sha,"publisher_verified":bool(item.get("sha256")),
                                "size_bytes":raw.stat().st_size,"license":item["license"],"snapshot":item.get("snapshot")})
                 progress(phase="clean",clean_bytes=total,url=item["url"],documents=docs)
@@ -622,14 +683,14 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
                     add(row,item,sha,quota)
                     if total>=quota:break
             flush_pending()
-            source_reports.append({"source":source.get("wiki") or source.get("index_url"),"clean_bytes":total-before})
+            source_reports.append({"source":source.get("wiki") or source.get("repo_id") or source.get("index_url"),"clean_bytes":total-before})
             if total>=spec["target_bytes"]:break
         flush()
         db.commit()
         if not tiles and planned_items is None:raise ValueError("No eligible text found; check language, license and data format")
         if len(tiles)>1024:raise ValueError("Too many prepared tiles; increase tile size or reduce source fragmentation")
         result={"clean_bytes":total,"target_bytes":spec["target_bytes"],"documents":docs,"duplicates":dup,"tiles":len(tiles),
-                "complete":total>=spec["target_bytes"],"origins":origin,"sources":source_reports,
+                "complete":total>=spec["target_bytes"],"downloaded_bytes":raw_used,"origins":origin,"sources":source_reports,
                 "source":{"provider":"bulk","repo_id":"tns/prepared-"+job_dir.name,"config":"clean-v1","split":"train",
                           "text_field":"text","revision":job_dir.name,"weight":1.0,"tiles":tiles}}
         if tiles:registry.validate_source(result["source"])

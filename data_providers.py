@@ -19,7 +19,7 @@ import dataset_registry as registry
 from config import validate_hf_dataset
 
 DATA_PROVIDERS = ("local", "huggingface")
-HF_MODES = ("distributed", "stream", "local")
+HF_MODES = ("distributed", "stream", "local", "prepared")
 MANIFEST_SCHEMA_VERSION = 1
 
 HF_HUB_API_BASE = "https://huggingface.co/api/datasets"
@@ -194,7 +194,7 @@ class HFHubError(RuntimeError):
 
 def default_hf_dataset():
     return {
-        "mode": "distributed",
+        "mode": "prepared",
         "token_budget": 80_000_000,
         "seed": 42,
         "val_ratio": 0.05,
@@ -304,7 +304,7 @@ def build_dataset_manifest(training_cfg, tokenizer_hash, shard_index=0, shard_co
     version = 2 if registry.registry_required(norm_sources) else MANIFEST_SCHEMA_VERSION
     provider = "registry" if version == 2 else "huggingface"
     for source in norm_sources:
-        if source.get("provider") == "bulk" and len(source["tiles"]) < shard_count:
+        if source.get("provider") == "bulk" and len(source["tiles"]) < shard_count and source.get("partition")!="document":
             raise ValueError(f"Bulk source {source['repo_id']} needs at least {shard_count} tiles for {shard_count} worker shards.")
     canonical_body = {
         "schema_version": version,
@@ -549,7 +549,8 @@ def sample_hf_manifest_text(
     sample_manifest = dict(manifest)
     sample_manifest["tokenizer_hash"] = byte_tok.sha256()
     sample_manifest["shard_index"] = 0
-    sample_manifest["shard_count"] = 1
+    if not all(s.get("partition")=="document" for s in sample_manifest["sources"]):
+        sample_manifest["shard_count"] = 1
     streamer = HFManifestStreamer(
         sample_manifest,
         byte_tok,
@@ -628,6 +629,7 @@ class HFManifestStreamer:
         bulk_fetch=None,
         prepared_fetch=None,
         provenance_dir=None,
+        token_cache_fetch=None,
     ):
         if not isinstance(manifest, dict) or manifest.get("provider") not in ("huggingface", "registry"):
             raise ValueError("Invalid Hugging Face dataset manifest.")
@@ -645,20 +647,27 @@ class HFManifestStreamer:
         self.seed = int(manifest["seed"])
         self.val_ratio = float(manifest["val_ratio"])
         self.sources = [registry.validate_source(s, i) for i, s in enumerate(manifest["sources"])]
+        if manifest.get("mode")=="prepared" and any(s.get("provider")!="bulk" for s in self.sources):
+            raise ValueError("Prepare and activate this source mix before training")
         self.v2 = manifest.get("provider") == "registry"
         self.bulk_cache_dir = Path(bulk_cache_dir) if bulk_cache_dir is not None else Path(__file__).resolve().parent / ".tensornets" / "dataset_cache"
         self.bulk_opener = bulk_opener
         self.bulk_fetch = bulk_fetch
         self.prepared_fetch = prepared_fetch
         self.provenance_dir = Path(provenance_dir) if provenance_dir is not None else None
+        self.token_cache_fetch=token_cache_fetch
+        self.cache_entry=None
         self.last_sample = {}
         self._last_meta = {}
         if self.v2:
             self.page_size = 100
             for source in self.sources:
-                if source.get("provider") == "bulk" and len(source["tiles"]) < self.shard_count:
+                if source.get("provider") == "bulk" and len(source["tiles"]) < self.shard_count and source.get("partition")!="document":
                     raise ValueError(f"Bulk source {source['repo_id']} has too few tiles for {self.shard_count} shards.")
-        self.worker_token_budget = max(1, int(manifest["token_budget"]) // self.shard_count)
+        whole=int(manifest["token_budget"])
+        self.worker_token_budget = max(1, whole // self.shard_count)
+        if all(s.get("partition")=="document" for s in self.sources):
+            self.worker_token_budget += int(self.shard_index<whole%self.shard_count)
         self.backend = self._resolve_backend(backend)
 
     def _resolve_backend(self, backend):
@@ -746,8 +755,10 @@ class HFManifestStreamer:
                 and isinstance(v, str)}
 
     def _iter_source_bulk(self, source):
+        ordinal=0
         for tile_idx, tile in enumerate(source["tiles"]):
-            if tile_idx % self.shard_count != self.shard_index:
+            by_doc=source.get("partition")=="document"
+            if not by_doc and tile_idx % self.shard_count != self.shard_index:
                 continue
             fetch = lambda t, c: registry.fetch_tile(t, c, opener=self.bulk_opener, prepared_fetch=self.prepared_fetch)
             file = self.bulk_fetch(tile, self.bulk_cache_dir, fetch) if self.bulk_fetch else fetch(tile, self.bulk_cache_dir)
@@ -756,13 +767,23 @@ class HFManifestStreamer:
                 if not registry.matches_filters(metadata, source.get("filters", {})):
                     continue
                 if text.strip():
+                    if by_doc:
+                        # Assign each source's deterministic document sequence
+                        # round-robin, not random hash buckets that can leave a
+                        # small source without validation in one logical shard.
+                        index=ordinal;ordinal+=1
+                        if (index+self.seed)%self.shard_count!=self.shard_index:continue
+                        block=index//self.shard_count
+                        prepared_split="val" if block==0 or int(block*self.val_ratio)>int((block-1)*self.val_ratio) else "train"
                     self._last_meta = {"tile_sha256": tile["sha256"], "tile_url": tile["url"],
                                        "document_id": str(row.get("document_id") or tile["document_id"])[:300], "license": metadata["license"],
                                        "language": metadata["language"]}
                     if tile["url"].startswith("tns://prepared/"):
                         self._last_meta.update(source_url=str(row.get("source_url",""))[:2000],
                                                source_sha256=str(row.get("source_sha256",""))[:64],
-                                               revision=str(row.get("revision",""))[:100],title=str(row.get("title",""))[:300])
+                                               revision=str(row.get("revision",""))[:100],title=str(row.get("title",""))[:300],
+                                               origin_verification=str(row.get("origin_verification",""))[:40])
+                    if by_doc:self._last_meta["prepared_split"]=prepared_split
                     yield (tile_idx << 32) + record_idx, text
 
     def _iter_source(self, source):
@@ -807,7 +828,7 @@ class HFManifestStreamer:
             if self.v2:
                 text_hash = hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
                 bucket = int(hashlib.sha256(f"{self.seed}:{text_hash}".encode()).hexdigest()[:8], 16) % 10000
-                split_name = "val" if bucket < int(round(self.val_ratio * 10000)) else "train"
+                split_name = self._last_meta.get("prepared_split") or ("val" if bucket < int(round(self.val_ratio * 10000)) else "train")
                 source = self.sources[chosen["idx"]]
                 self.last_sample = {"provider": source.get("provider", "huggingface"), "repo_id": source["repo_id"],
                                     "revision": source["revision"], "source_index": chosen["idx"], "row_index": row_idx,
@@ -888,25 +909,85 @@ class HFManifestStreamer:
     def _materialize_registry(self, budget, ctx_len):
         """Write uint32 incrementally, cache atomically, and persist the actual source record ledger."""
         # Token budgets and context changes must not accidentally reuse an earlier cache.
-        prefix = f"{self.manifest['manifest_id']}_s{self.shard_index}of{self.shard_count}_b{budget}_c{ctx_len}"
+        strict_mix=all(src.get("partition")=="document" for src in self.sources)
+        source_quotas={}
+        if strict_mix:
+            total=int(self.manifest["token_budget"])
+            global_val=max((ctx_len+2)*self.shard_count,int(total*self.val_ratio))
+            offset=0
+            weights=[max(1,round(float(src["weight"])*1_000_000)) for src in self.sources]
+            weight_total=sum(weights)
+            for split,quota in (("train",total-global_val),("val",global_val)):
+                cumulative=0;previous=0
+                for i,weight in enumerate(weights):
+                    cumulative+=weight
+                    upto=quota*cumulative//weight_total
+                    source_total=upto-previous;previous=upto
+                    # Allocate exact global quotas across logical shards,
+                    # rotating the remainder to balance them.
+                    q,r=divmod(source_total,self.shard_count)
+                    share=q+int((self.shard_index-offset)%self.shard_count<r)
+                    source_quotas[(i,split)]=share
+                    offset=(offset+r)%self.shard_count
+            quotas={split:sum(v for (i,s),v in source_quotas.items() if s==split) for split in ("train","val")}
+            budget=sum(quotas.values())
+        else:
+            quotas={"val":max(ctx_len+2,int(budget*self.val_ratio))}
+            quotas["train"]=budget-quotas["val"]
+        if min(quotas.values())<ctx_len+2:
+            raise ValueError("Token budget too small for disjoint training and validation")
+        prefix=f"{self.manifest['manifest_id']}_s{self.shard_index}of{self.shard_count}_b{budget}_c{ctx_len}"
+        if strict_mix:prefix="prepared-v4_"+prefix
         final = self.cache_dir / prefix if self.cache_dir is not None else None
+        def file_hash(file):
+            h=hashlib.sha256()
+            with file.open("rb") as f:
+                for block in iter(lambda:f.read(1024*1024),b""):h.update(block)
+            return h.hexdigest()
         def read_cache(path, mmap):
             if not (path / "complete.json").is_file() or not (path / "provenance.jsonl").is_file():
                 return None
             try:
                 report = json.loads((path / "complete.json").read_text())
+                if strict_mix and (report.get("manifest_id")!=self.manifest["manifest_id"] or report.get("requested_tokens")!=budget or
+                   report.get("source_tokens")!={str(i):sum(q for (j,_),q in source_quotas.items() if i==j) for i in range(len(self.sources)) if sum(q for (j,_),q in source_quotas.items() if i==j)>0}):
+                    return None
                 result = []
                 for split in ("train", "val"):
                     file = path / (split + ".u32")
                     count = report[split + "_tokens"]
                     if count < ctx_len + 2 or file.stat().st_size != count * 4:
                         return None
+                    if strict_mix and (count!=quotas[split] or report.get(split+"_sha256")!=file_hash(file)):return None
                     result.append(np.memmap(file, dtype=np.uint32, mode="r") if mmap else np.fromfile(file, dtype=np.uint32))
+                if strict_mix and report.get("provenance_sha256")!=file_hash(path/"provenance.jsonl"):return None
+                if strict_mix and self.provenance_dir is not None:
+                    self.provenance_dir.mkdir(parents=True,exist_ok=True)
+                    for name in ("complete.json","provenance.jsonl"):
+                        target=self.provenance_dir/f"{prefix}.{name}"
+                        if not target.exists():
+                            import shutil
+                            with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as tmp:
+                                with (path/name).open("rb") as src:shutil.copyfileobj(src,tmp)
+                                temporary=Path(tmp.name)
+                            os.replace(temporary,target)
                 return tuple(result)
             except (OSError, ValueError, KeyError, TypeError):
                 return None
         if final is not None:
+            self.cache_entry=final
             cached = read_cache(final, True)
+            if cached is None and strict_mix and not final.exists() and self.token_cache_fetch:
+                try:
+                    self.token_cache_fetch(final)
+                    cached=read_cache(final,True)
+                    if final.exists() and cached is None:
+                        # Only remove the untrusted newly received cache, not
+                        # pre-existing user data.
+                        import shutil
+                        shutil.rmtree(final)
+                except (OSError,ValueError,RuntimeError) as ex:
+                    eventlog.emit("dataset","peer_token_cache_failed","Peer token shard unavailable; using prepared text tiles","WARN",error_type=type(ex).__name__)
             if cached is not None:
                 eventlog.emit("dataset", "token_cache_hit", "Tokenized dataset cache hit", manifest=self.manifest["manifest_id"], shard=self.shard_index, train_tokens=len(cached[0]), val_tokens=len(cached[1]))
                 return cached
@@ -917,34 +998,41 @@ class HFManifestStreamer:
             source_counts = {}
             seen = set()
             with (work / "train.u32").open("wb") as tr, (work / "val.u32").open("wb") as va, (work / "provenance.jsonl").open("w", encoding="utf-8") as ledger:
-                # Reserve a deterministic validation budget rather than silently moving training-token tails.
-                quotas = {"val": max(ctx_len + 2, int(budget * self.val_ratio))}
-                quotas["train"] = budget - quotas["val"]
-                if min(quotas.values()) < ctx_len + 2:
-                    raise ValueError("Token budget too small for disjoint training and validation.")
+                split_counts={}
                 for _, _, split, text in self.iter_samples():
                     record = self.last_sample
                     digest = record["text_sha256"]
                     if digest in seen or counts[split] >= quotas[split]:
                         continue
+                    source_key=(record["source_index"],split)
+                    remaining=quotas[split]-counts[split]
+                    if strict_mix:
+                        remaining=min(remaining,source_quotas[source_key]-split_counts.get(source_key,0))
+                        if remaining<=0:continue
                     seen.add(digest)
                     ids = self.tok.encode(text)
                     if self.tok.eos_id is not None:
                         ids.append(int(self.tok.eos_id))
-                    ids = ids[:quotas[split] - counts[split]]
+                    ids = ids[:remaining]
                     if not ids:
                         continue
                     np.asarray(ids, dtype=np.uint32).tofile(tr if split == "train" else va)
                     counts[split] += len(ids)
+                    split_counts[source_key]=split_counts.get(source_key,0)+len(ids)
                     key = str(record["source_index"])
                     source_counts[key] = source_counts.get(key, 0) + len(ids)
                     ledger.write(json.dumps({**record, "tokens": len(ids)}, ensure_ascii=False) + "\n")
                     if all(counts[k] >= quotas[k] for k in quotas):
                         break
+            if strict_mix and any(split_counts.get(k,0)!=q for k,q in source_quotas.items()):
+                missing={f"{i}/{split}":q-split_counts.get((i,split),0) for (i,split),q in source_quotas.items() if split_counts.get((i,split),0)!=q}
+                raise ValueError(f"Prepared source mix underfilled token quotas: {missing}; prepare more data or lower token budget.")
             if min(counts.values()) < ctx_len + 2:
                 raise ValueError(f"Dataset produced too few disjoint train/validation tokens: {counts}; increase tiles or budget, or loosen filters.")
             (work / "complete.json").write_text(json.dumps({"manifest_id": self.manifest["manifest_id"], "train_tokens": counts["train"],
-                "val_tokens": counts["val"], "requested_tokens": budget, "source_tokens": source_counts}, indent=2))
+                "val_tokens": counts["val"], "requested_tokens": budget, "source_tokens": source_counts,
+                **({**{split+"_sha256":file_hash(work/(split+".u32")) for split in counts},
+                   "provenance_sha256":file_hash(work/"provenance.jsonl")} if strict_mix else {})}, indent=2))
             eventlog.emit("dataset", "tokenization_done", "Dataset materialized and provenance recorded",
                           "WARN" if sum(counts.values()) < budget else "INFO",
                           manifest=self.manifest["manifest_id"], shard=self.shard_index,
