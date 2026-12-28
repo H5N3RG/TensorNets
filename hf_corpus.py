@@ -159,11 +159,15 @@ class RangeReader(io.RawIOBase):
                 out=self._request_range(start,end,n)
                 break
             except _Retryable as ex:
-                if attempt==3:raise ValueError(f"Hub range unavailable: {ex}") from None
-                if ex.delay is None:raise ValueError(f"Hub requested a longer retry delay ({ex}); resume later") from None
+                if ex.delay is None:raise ValueError(f"Hub requested a retry beyond seven days ({ex}); inspect before resuming") from None
+                if attempt==3 or ex.delay>120:
+                    from corpus_builder import SourceDeferred
+                    raise SourceDeferred(self.item["url"],str(ex),ex.delay) from None
                 self.sleep(ex.delay)
             except requests.RequestException:
-                if attempt==3:raise ValueError("Hub range connection failed; resume the corpus job") from None
+                if attempt==3:
+                    from corpus_builder import SourceDeferred
+                    raise SourceDeferred(self.item["url"],"Hub range connection interrupted") from None
                 self.sleep(2**attempt)
         self.offset=end
         self._block=(start,out) if len(out)<=8*1024*1024 else None
@@ -192,7 +196,7 @@ class RangeReader(io.RawIOBase):
                 break
             if response is None: raise ValueError("Too many Hub redirects")
             if response.status_code in (429,500,502,503,504):
-                raise _Retryable(f"HTTP {response.status_code}",registry.retry_delay(response.headers,1,max_wait=120))
+                raise _Retryable(f"HTTP {response.status_code}",registry.retry_delay(response.headers,1,max_wait=7*24*3600))
             if response.status_code!=206:
                 raise ValueError(f"Hub range request failed with HTTP {response.status_code}")
             if response.headers.get("Content-Range")!=f"bytes {start}-{end-1}/{n}":
@@ -218,7 +222,7 @@ class RangeReader(io.RawIOBase):
 def records(reader,item):
     import pyarrow.parquet as pq
     pf=pq.ParquetFile(reader,pre_buffer=False)
-    fields=[k for k in (item["text_field"],"id","title","language","license","url") if k in pf.schema.names]
+    fields=[k for k in (item["text_field"],"id","title","language","license","url") if k in pf.schema_arrow.names]
     if item["text_field"] not in fields:raise ValueError("Parquet text field missing")
     for group in range(pf.num_row_groups):
         for batch in pf.iter_batches(batch_size=64,row_groups=[group],columns=fields,use_threads=False):

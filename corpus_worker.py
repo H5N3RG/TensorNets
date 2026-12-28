@@ -68,6 +68,10 @@ def run(task, peer, call, *, stop_file=None, fetcher_factory=None):
             try:request("finish",error="Worker preparation cancelled")
             except Exception:pass
         raise
+    except cb.SourceDeferred as ex:
+        try:request("finish",error=eventlog.clean_text(ex,500),retry_after_s=ex.delay,http_status=ex.status,source_host=ex.host)
+        except Exception:pass
+        raise
     except Exception as ex:
         # Configured origin secrets must not be forwarded in exceptions.
         import os

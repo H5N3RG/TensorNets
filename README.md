@@ -177,52 +177,62 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 ## Training data: prepare once, train from verified shards
 
-Open **Training data → Remote datasets → Open data sources**. Inspect a public Croissant manifest or CKAN catalogue, select licensed files, weight sources, and prepare the selected mix. Choose a token budget, validation split and seed separately; after preparation finishes, activate the resulting corpus. Training reads pinned prepared tiles independently of the original providers. The optional legacy Hub adapter is available for existing Hub datasets, but is no longer the default acquisition workflow.
+**Training data → Remote datasets → Prepare German Commons** is the standard
+new-corpus workflow. Select a domain, clean-byte target, raw-download allowance
+and an enabled acquisition worker (or automatic placement). Review status and
+activate the completed corpus. The separate token budget, seed and validation
+split configure training, not the amount of raw data fetched.
+
+[German Commons v1.1](https://huggingface.co/datasets/coral-nlp/german-commons)
+is pinned to revision `8debb79c07b3d4ee60c9e964860d32c4ecf6a3d2`. The
+bundled [inventory](samples/german-commons-v1.1.json) records 348 candidate
+Parquet paths, exact sizes and publisher SHA-256 values. Its own hash is
+validated on the coordinator and worker. The importer does not search the Hub,
+reinspect mutable metadata, call the rows API or use per-row HTTP ranges.
+Only complete files with matching SHA-256 are parsed; a worker retains partial
+raw files and clean content-addressed tiles. No access token is required.
+
+The initial licence policy accepts document-level CC0, CC-BY 4.0 and Public
+Domain Mark only. The collection's ODC-BY label is not a document licence;
+unknown or ineligible records are rejected, and source, revision, identifiers
+and attribution are retained. Public Domain Mark is not itself a licence or a
+legal guarantee; review source terms before redistributing data or artifacts.
+The `balanced` domain excludes the very large historical newspaper archives
+by default. It is not a guarantee of uniform genre or token proportions.
+
+Normal CLI and the approval-aware agent harness:
 
 ```bash
-# Re-prepare a previously activated source mix (or optional saved Hub mix):
-tns corpus prepare --target-gb 0.064 --download-gb 0.537
+tns corpus inspect
+tns corpus build --domain balanced --target-gb 0.064 --download-gb 0.537
 tns corpus status
 tns corpus activate <build_id> --budget 8000000
-tns preflight
-tns start --type trunk --node Mintference --steps 1000 --new-run
 ```
 
-- **Optional Hugging Face:** the coordinator resolves a public dataset's declared configuration/split, exact commit, Parquet paths, LFS hash and size through the Hub metadata API. Workers read bounded HTTP ranges with strict Content-Range validation, backoff, and a reusable checked range cache. The entire multi-GB Parquet file is not downloaded. No Hub dataset code is executed; gated/private sources and sources without supported declared Parquet files or licenses are rejected with an actionable diagnostic. A partial-origin read is revision-pinned, **not** a verified whole-file publisher hash. The materialized clean tiles have locally verified SHA-256 hashes and provenance.
-- **Preparation:** workers claim and deduplicate text across the planned mix, publish cleaned immutable tiles through authenticated private HTTP/BitTorrent, and retain source attribution. The coordinator stores only the bounded plan, receipts and hashes during acquisition. An underfilled source is never silently replaced or redistributed into a different mix. A raw payload allowance limits each attempt (retries can consume additional transfer, and cached ranges require no network transfer).
-- **Training:** the selected weights become exact per-source token quotas across both training and validation. Documents are assigned disjointly to logical shards and a deterministic stratified split; the BPE sample is drawn from training documents. Token shards are hashed, cached across run IDs and shared as four authenticated content-addressed artifacts when each file fits the 512 MiB tile limit. Larger shards or offline peers fall back to local materialization from prepared text tiles, never to Hub access. The first job checks/materializes token quotas before its first model training step; preflight verifies prepared tile availability, not the eventual model quality. Shortages fail with actual missing quotas.
-- **Compatibility:** training protocol 5 / corpus protocol 2 are required for prepared mixed-dataset jobs; corpus protocol 3 is required for the new open catalogue sources. Update all nodes. Legacy explicit `distributed`, `stream` and `local` HF run configurations remain readable and executable for compatibility, but are no longer selectable in the main panel. Local uploads and explicitly imported checksum-pinned bulk manifests also remain supported.
+Check the actual token availability before training (`tns preflight` in the
+agent, `tns train preflight` in the normal CLI). A byte target does not
+guarantee the requested BPE token count. A short trunk run should precede large
+training runs; do not silently substitute sources or activate an underfilled
+corpus without explicit approval.
 
-- **Project Gutenberg starter:** nine original literary texts (English/German) with pinned checksums via the [UK Mirror Service](https://www.mirrorservice.org/). This starter is deliberately small, not a sufficient corpus for a serious language model. Start with **0.04M tokens**, four expert slots and a small architecture. Gutenberg requests for bulk content should use mirrors, not its main website ([robot access policy](https://www.gutenberg.org/policy/robot_access.html)). The source labels refer to the original public-domain works, not a blanket legal guarantee for every ebook edition or jurisdiction.
-- **Import bulk manifest:** upload a JSON source object or array of bulk source objects. Each tile must have HTTPS URL, SHA-256, exact byte size, format, declared license and language. Supported formats: `text`, `jsonl`, `text.gz`, `jsonl.gz`, `gutenberg`. JSONL uses the configured `text_field` (default `text`). A source must include at least as many tiles as expert slots. One tile belongs to exactly one expert shard; trunk/baseline consume every shard. Imported manifests are validated before saving.
-
-Example schema (placeholder SHA/size/URL; replace with actual values):
-
-```json
-{
-  "provider": "bulk",
-  "repo_id": "my-corpus/books",
-  "revision": "2026-12-27",
-  "weight": 1,
-  "tiles": [
-    {
-      "url": "https://raw.githubusercontent.com/OWNER/REPO/COMMIT/tile-000.jsonl",
-      "sha256": "<64 lowercase hex characters>",
-      "size_bytes": 12345,
-      "format": "jsonl",
-      "license": "CC0-1.0",
-      "language": "en",
-      "document_id": "tile-000"
-    }
-  ]
-}
-```
-
-Bulk downloads are size-bounded, SHA-256 verified before tokenization and stored in a content-addressed cache under `.tensornets/dataset_cache/`. HTTP 429 and temporary server errors receive bounded backoff respecting feasible Retry-After values; permanent errors and changed checksums fail closed. Only known public hosts can be accessed by default. To permit your own HTTPS mirror, set `TN_DATASET_ALLOWED_HOSTS=mirror.example.org` in the local process/service environment on the relevant nodes; remote manifests cannot grant themselves network access. No URL credentials or query tokens are accepted.
-
-Legacy registry v2 streaming/imported bulk paths store a canonical `dataset-manifest.json` with its hash in `run.json`. Token shards are written incrementally as uint32 files, with exact-text deduplication within each shard, deterministic disjoint sample-level train/validation assignment, actual token counts and a `provenance.jsonl` ledger. Gutenberg books are split into non-overlapping paragraph blocks; this is **not** a whole-book held-out evaluation. Filtered source weights are document-sampling weights, not guaranteed final token proportions; inspect actual counts in `complete.json`. An exhausted source may produce fewer tokens than requested; insufficient train/validation data fails explicitly. In stream mode the worker retains the provenance ledger without persisting token caches.
-
-Upgrade every coordinator/worker before starting v2 runs. Legacy local and v1 HF manifests remain supported. Native HF streaming avoids the Datasets Server rows API but may still read skipped upstream rows; this is not yet a shared cross-node P2P cache or a guarantee against rate limits. Dataset-provided rights labels require review before distributing data or model artifacts.
+- The coordinator creates a non-overlapping plan from the fixed inventory.
+  Workers download the assigned files, deduplicate document hashes globally
+  and publish verified tile manifests; the coordinator need not stage the
+  full corpus. Whole files can exceed a small target; set an adequate raw
+  allowance. Small builds use one worker to avoid redundant downloads.
+- Temporary 429/5xx/network failures defer acquisition with a persisted next
+  retry timestamp (at least 60 seconds, respecting publisher cooldown);
+  completed tasks and raw partial files are retained. A fresh request starts
+  only after the cooldown. Malformed files, wrong hashes, and incompatible
+  pinned metadata fail rather than retrying bad bytes. Retries are bounded.
+- Training uses the prepared tiles and existing BPE/token caches, not a live
+  upstream connection. Tiles move directly across trusted workers by HTTP
+  or private BitTorrent; keep a tile owner online for activation and training.
+- German Commons requires **corpus protocol 4**. Update the coordinator and
+  all participating nodes while idle. Old saved corpora and local uploads
+  remain readable. The former CKAN/Croissant, arbitrary catalogue and live
+  Hub controls have been removed from the default panel; old explicit
+  CLI/API paths are described in [legacy corpus compatibility](docs/legacy-corpus.md).
 
 ## OpenAI-compatible inference API (`/v1`)
 
@@ -390,172 +400,6 @@ manages the service with start/stop, while agent start/stop manage training jobs
 The external MCP server remains a separate, smaller compatibility interface.
 See [harness inventory](docs/harness-audit.md) for the consolidation and remaining
 protocol differences.
-
-### Open corpus acquisition: Croissant and CKAN
-
-Under **Training data → Remote datasets → Open data sources**, enter a public
-HTTPS [Croissant manifest](https://docs.mlcommons.org/croissant/docs/croissant-spec-1.1.html)
-or a [CKAN Action API](https://docs.ckan.org/en/latest/api/) catalogue URL.
-Use **Browse known sources** for the bundled directory of public metadata endpoints (GovData, Canada, UK, Gutenberg and an inspection-only Common Crawl example). The directory is local, not a live availability or licence check. Use the CKAN search field, open a dataset, then select eligible files. Add
-multiple datasets, set their relative weights and an optional language filter,
-choose the acquisition worker and byte budgets, and **Prepare selected sources**.
-A completed build must be activated explicitly before training. The Hub is
-optional under the legacy registry section; an open catalogue needs no token.
-The bundled Gutenberg starter Croissant manifest reuses the nine existing
-public-domain-original mirror references with their checked sizes and hashes.
-It is for a small smoke test, not a 100M model corpus. The declared
-`application/vnd.tensornets.gutenberg-text` encoding strips book wrappers.
-
-The portable subset supports Croissant 1.0/1.1 FileObject HTTPS text, CSV,
-JSONL and Parquet resources and checksummed plain/gzip path-list FileSets using
-the declarative readLines transform. For the latter, URLs must be absolute or
-relative to the path index directory and match its declared includes/excludes;
-the first 256 matching files are selected by default (max_files in the
-descriptor is adjustable up to 8192, subject to the global plan cap). Archive
-member extraction, arbitrary JSON-LD context resolution and executable
-transforms are not supported. For structured resources explicitly set the text
-column. CKAN package_search/package_show metadata uses the same normalized
-file selection. For arbitrary JSON/CSV indices the existing Advanced mapping
-remains available.
-
-Only declared supported open licences are eligible. A catalogue-level claim is
-not proof that every document is redistributable. Common Crawl's December 2026
-Croissant descriptor can be inspected, but its terms are not a blanket open
-licence to the crawled pages, so the raw WET collection is not selectable for
-training. Use appropriately licensed and curated sources. Publisher SHA-256
-is verified where available; otherwise the observed content hash and metadata
-pin are recorded separately. No source token is sent to workers. Download
-hosts are explicitly approved by the operator, and local/private addresses
-are rejected. Files with unknown lengths remain subject to the raw byte cap.
-
-Normal CLI and the approval-aware agent harness share the discovery API:
-
-```bash
-tns corpus inspect # local source directory; no network request
-tns corpus inspect https://ckan.govdata.de/api/3/action/package_search --query Korpus
-tns corpus inspect 'https://example.org/croissant.json' --text-field text
-```
-
-The agent receives eight catalogue entries per page by default. Follow the
-returned `next_offset` with `--offset`, or request fewer entries with `--limit`
-if the result is too large; CKAN search also supplies the next catalogue URL.
-Choose the returned eligible resource IDs and pins (the inspected text field
-must match). The JSON used by `tns corpus build --sources-json` can contain
-several open sources and Wikimedia sources:
-
-```json
-[{"kind":"open","index_url":"https://example.org/croissant.json",
-  "selection":{"text-file":"<64-character pin returned by inspect>"},
-  "download_hosts":["files.example.org"],"text_field":"text","weight":1}]
-```
-
-Open builds preserve source proportions and reuse the existing distributed
-CAS/peer/token-shard pipeline. After activation, `tns corpus prepare` can
-re-prepare the saved selection; changed metadata requires a new inspection.
-The acquisition protocol is version 3 for open catalogues; update participating
-nodes before building. Legacy prepared and Hub jobs remain compatible.
-
-### Corpus Builder: arbitrary catalogue indices and Wikimedia
-
-Open **Data → Corpus Builder**. An acquisition job is separate from training:
-choose a *clean UTF-8 byte target*, language, a source mix and a separate
-training-token budget, then build, inspect actual acquisition and activate a
-completed corpus. A source exhausted below the target is labelled underfilled
-and requires explicit partial activation. Activation starts no training and
-clears the active-run pointer to avoid accidentally training experts against an
-old corpus. Prepared tiles must have a local cache or a currently registered owner worker for preflight to pass.
-
-The default Wikimedia adapter discovers the newest **complete** monthly
-[MediaWiki Content File Export](https://wikitech.wikimedia.org/wiki/MediaWiki_Content_File_Exports)
-from `mediawiki_content_current`, resolves its official SHA256SUMS, pins XML/BZ2 artifacts with their sizes and publisher hashes. Workers download them with range-resume support, parse latest main-namespace pages, skip redirects and strip wikitext markup. It retains page/revision
-information and source attribution. Wikimedia text is not public domain;
-respect the project and document licence (normally CC BY-SA 4.0).
-Raw inputs may be several GB larger than the clean text target; inspect disk
-space and use a smaller source first if needed.
-
-A **generic catalogue descriptor** accepts JSON arrays (JSON Pointer),
-CSV columns or a direct file, with HTTPS origin and explicitly permitted
-download hosts. JSON pagination follows `next_path` links or, with
-`cursor_param`, embeds the returned cursor in the catalogue's query.
-For catalogues that directly embed records rather than file URLs, map a `text` field instead of `url`; the observed index-page SHA-256 is kept as provenance.
-Recognized raw formats are TXT, JSONL, gzip/bzip2 variants, Parquet, Gutenberg
-text and Wiki XML/BZ2. A source can specify an environment variable
-(`auth_env`) for a bearer credential; downloads require explicit
-`download_auth: true` and a locally configured `TNS_CORPUS_*` environment variable on each downloading worker. The credential is only sent to the catalogue host.
-No credentials are included in run manifests. Unknown/restricted licences are
-skipped; a declared open licence must accurately describe the actual content.
-
-```json
-[
-  {
-    "kind": "json",
-    "index_url": "https://example.org/catalog.json",
-    "items_path": "/items",
-    "next_path": "/next",
-    "fields": {
-      "url": "/download/url",
-      "sha256": "/download/sha256",
-      "size_bytes": "/download/bytes",
-      "language": "language",
-      "license": "license"
-    },
-    "defaults": {"format": "jsonl.gz", "text_field": "text"},
-    "download_hosts": ["cdn.example.org"],
-    "weight": 1
-  },
-  {"kind": "wikimedia", "wiki": "dewiki", "date": "latest", "language": "de", "weight": 2}
-]
-```
-
-Source weights are approximate clean-byte quotas, not training token weights.
-The coordinator only enumerates and pins the origin manifest and assigns
-non-overlapping source-file groups to enabled, updated workers. It does not
-download raw files or build the complete prepared corpus itself. Inline JSON/CSV
-catalogues are the exception: the index already contains the records, so the
-bounded plan includes their text. Each worker downloads its assigned source
-files, verifies publisher hashes when available (unpinned input is explicitly
-recorded as an observed TLS snapshot), cleans the text, and keeps raw partial
-downloads and immutable prepared JSONL tiles in its own local cache.
-
-The coordinator's SQLite ledger accepts batches of normalized SHA-256 document
-hashes and byte counts, eliminating exact duplicate content across workers
-without receiving their text. Leases expire if a worker disappears; cancelled
-or failed jobs can resume from the pinned plan. Completed tasks are retained,
-unfinished tasks retry (preferably on the original worker), and unused byte
-quotas can be reassigned to sources with remaining content. A single indivisible
-compressed source file is assigned to one worker; multi-file exports are
-parallelized across available workers. If sources exhaust below the target, the
-result remains explicitly underfilled. The coordinator and workers are trusted
-peers, not Byzantine-proof validators; payload integrity is verified against
-the published tile hash at every acquisition.
-
-Prepared tiles remain on their producing workers. Consumers resolve the
-manifest's SHA-256 to a live private IPv4 owner, directly fetch from its
-authenticated per-tile HTTP listener, or use its private BitTorrent seed when
-swarm is enabled on both nodes. Verified copies are announced to the existing
-training swarm and registered as replica owners. The private peer listener is
-bound to the worker's route toward the coordinator, using a dynamically chosen
-TCP port (set `TNS_PREPARED_PORT` in the worker environment for a fixed port); ensure that trusted LAN/Tailnet peers can reach it. No public listener
-or public tracker is required. Keep at least one tile owner online; after a
-restart, the worker's persistent published cache is re-advertised. Legacy
-coordinator-built corpora still work. The coordinator may fetch individual
-tiles on demand for tokenizer sampling, evaluation/merge, or HTTP fallback;
-no full corpus is staged there at build time. Local worker mode naturally
-stores its assigned data on the same machine as the coordinator.
-
-Both the normal CLI and the approval-aware **agent harness** expose:
-```bash
-tns corpus prepare --target-gb 0.064 --download-gb 0.537
-tns corpus build --target-gb 4 --language de --wiki dewiki
-tns corpus status
-tns corpus status --id corpus-0123456789abcdef
-tns corpus activate corpus-0123456789abcdef --budget 80000000
-tns corpus cancel corpus-0123456789abcdef
-tns corpus resume corpus-0123456789abcdef
-```
-For custom indices, pass the descriptor array with `--sources-json` or paste it
-into the panel. Keep all participating nodes on the same updated version.
-
 
 ### Event-driven agent job continuation
 

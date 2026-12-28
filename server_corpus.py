@@ -12,6 +12,9 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
+import socket
+import http.client
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -32,6 +35,8 @@ LEASE_SECONDS=90
 MAX_ITEMS=8192
 MAX_PLAN_BYTES=32*1024**2
 MAX_TASKS=64
+MAX_ORIGIN_RETRIES=12
+MAX_RETRY_SECONDS=7*24*3600
 
 
 def _root():
@@ -93,6 +98,11 @@ def discover_plan(spec, *, cancelled=lambda:False, fetcher_factory=None):
         # A file is assigned to exactly one task. Large shard sets can train
         # concurrently; tiny corpora avoid dozens of redundant full downloads.
         n=min(len(items),max(1,quota//spec["tile_bytes"]), max(1,MAX_TASKS//len(spec["sources"])),16)
+        if src["kind"]=="german-commons":
+            # Whole-file verification needs a meaningful budget per lease.
+            # Small jobs use one worker; large jobs fan out at most four times.
+            budget=spec.get("max_download_bytes",min(builder.MAX_RAW,max(512*builder.CHUNK,quota*8)))
+            n=min(n,max(1,budget//(512*builder.CHUNK)),4)
         buckets=[items[i::n] for i in range(n)]
         for idx,bucket in enumerate(buckets):
             target=quota*(idx+1)//n-quota*idx//n
@@ -121,7 +131,8 @@ def _status(jid,job):
     reports=[t.get("report",{}) if t["state"]=="complete" else t.get("progress",{}) if t["state"] in ("leased","failed","pending") else {} for t in tasks]
     for k in ("clean_bytes","documents","tiles","duplicates"):
         out[k]=sum(r.get(k,0) for r in reports)
-    out["tasks"]=[{"id":t["id"],"worker":t.get("worker"),"status":t["state"],"target_bytes":t["spec"]["target_bytes"],
+    out["tasks"]=[{"id":t["id"],"worker":t.get("worker"),"status":"retry_wait" if t["state"]=="pending" and t.get("retry_at",0)>time.time() else t["state"],"target_bytes":t["spec"]["target_bytes"],
+                   **{k:t[k] for k in ("retry_at","retry_count","http_status","source_host") if k in t},
                    **{k:v for k,v in r.items() if k in ("phase","clean_bytes","documents","tiles","downloaded_bytes","download_total","download_rate","url","message")}}
                   for t,r in zip(tasks,reports)]
     out["execution"]="distributed"
@@ -187,11 +198,11 @@ def _finish(jid,job):
                         mix.append({**report["source"],"config":f"mix-{idx}","weight":src["weight"],
                                     "partition":"document","tiles":group_tiles,
                                     "origin_repo":(src.get("repo_id") or src.get("wiki") or src.get("index_url") or "")[:160],
-                                    "origin_config":src.get("config") or ""})
+                                    "origin_config":src.get("config") or src.get("domain") or ""})
                 report["prepared_mix"]=mix
                 report["source_spec"]=job["spec"]["sources"]
                 report["source_language"]=job["spec"]["language"]
-                job["state"]["source_mix"]=[{k:v for k,v in src.items() if k in ("kind","repo_id","config","weight","language","wiki","date")} for src in report["source_spec"]]
+                job["state"]["source_mix"]=[{k:v for k,v in src.items() if k in ("kind","repo_id","config","weight","language","wiki","date","domain","revision","manifest_sha256")} for src in report["source_spec"]]
                 report["downloaded_bytes"]=sum(r.get("downloaded_bytes",0) for r in reports)
             try:
                 registry.validate_source(report["source"])
@@ -245,12 +256,16 @@ def _launch(jid,spec,old=None):
     d=job_dir(jid);d.mkdir(parents=True,exist_ok=True)
     job={"spec":spec,"tasks":[],"stop":threading.Event(),"state":{"id":jid,"status":"running","phase":"discover",
          "target_bytes":spec["target_bytes"],"max_download_bytes":spec.get("max_download_bytes"),"created_at":(old or {}).get("created_at",datetime.now(timezone.utc).isoformat()),"language":spec["language"]}}
+    if (old or {}).get("origin_retry_at",0)>time.time():job["state"]["origin_retry_at"]=old["origin_retry_at"]
     builder.atomic_json(d/"spec.json",spec)
     if (d/"plan.json").is_file():
         job["tasks"]=_read(d/"plan.json")
         for task in job["tasks"]:
             if task["state"]!="complete":
-                _release(jid,task);task.update(state="pending",attempts=0,progress={});task.pop("lease",None)
+                _release(jid,task);task.update(state="pending",attempts=0);task.pop("lease",None)
+                if task.get("retry_at",0)<=time.time():
+                    task.pop("retry_at",None);task["progress"]={}
+                task["retry_count"]=0
         # An underfilled, already finished pinned plan cannot yield more data by
         # rerunning the same quotas. Start a larger/new build instead.
         if all(t["state"]=="complete" for t in job["tasks"]) and old and old.get("status")=="underfilled":
@@ -263,21 +278,38 @@ def _launch(jid,spec,old=None):
         _finish(jid,job)
     if not job["tasks"]:
         def plan():
-            try:
-                tasks=discover_plan(spec,cancelled=job["stop"].is_set)
-                with _lock:
-                    if _active.get(jid) is not job:return
-                    job["tasks"]=tasks
-                    _save_plan(jid,job)
-                    job["state"].update(phase="waiting_workers",message="Manifest pinned; waiting for enabled updated workers")
-                    _write_status(jid,job)
-                server_state.event("Corpus Builder",f"{jid}: pinned {len(tasks)} worker preparation tasks",category="dataset",code="corpus_plan_ready")
-            except Exception as ex:
-                with _lock:
-                    if _active.get(jid) is not job:return
-                    job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,1000))
-                    _write_status(jid,job);_active.pop(jid,None)
-                    _publish_terminal(jid,job)
+            if job["stop"].wait(max(0,job["state"].get("origin_retry_at",0)-time.time())):return
+            for retry in range(MAX_ORIGIN_RETRIES+1):
+                try:
+                    tasks=discover_plan(spec,cancelled=job["stop"].is_set)
+                    with _lock:
+                        if _active.get(jid) is not job:return
+                        job["tasks"]=tasks
+                        _save_plan(jid,job)
+                        job["state"].pop("origin_retry_at",None)
+                        job["state"].update(phase="waiting_workers",message="Manifest pinned; waiting for enabled updated workers")
+                        _write_status(jid,job)
+                    server_state.event("Corpus Builder",f"{jid}: pinned {len(tasks)} worker preparation tasks",category="dataset",code="corpus_plan_ready")
+                    return
+                except Exception as ex:
+                    delay=None
+                    if isinstance(ex,builder.SourceDeferred):delay=ex.delay
+                    elif isinstance(ex,urllib.error.HTTPError) and ex.code in (408,429,500,502,503,504):
+                        delay=registry.retry_delay(ex.headers,1,max_wait=MAX_RETRY_SECONDS)
+                    elif isinstance(ex,(urllib.error.URLError,TimeoutError,ConnectionError,socket.gaierror,http.client.HTTPException)):delay=60
+                    with _lock:
+                        if _active.get(jid) is not job:return
+                        if delay is not None and retry<MAX_ORIGIN_RETRIES:
+                            delay=max(60,int(delay+0.999),min(3600,60*2**min(6,retry)))
+                            job["state"].update(phase="retry_wait",origin_retry_at=time.time()+delay,
+                                message=f"Source discovery unavailable; next attempt in {delay}s")
+                            _write_status(jid,job)
+                        else:
+                            job["state"].update(status="failed",phase="failed",message=eventlog.clean_text(ex,1000))
+                            _write_status(jid,job);_active.pop(jid,None)
+                            _publish_terminal(jid,job)
+                            return
+                    if job["stop"].wait(delay):return
         threading.Thread(target=plan,name=jid,daemon=True).start()
     return _status(jid,job)
 
@@ -386,8 +418,10 @@ def poll(name,peer_id="",protocol=1):
             _expire(jid,job)
             if jid not in _active:continue
             if job["spec"].get("worker") not in (None,name):continue
+            if job["state"].get("origin_retry_at",0)>time.time():continue
             if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
-            pending=[t for t in job["tasks"] if t["state"]=="pending"
+            pending=[t for t in job["tasks"] if t["state"]=="pending" and t.get("retry_at",0)<=time.time()
+                     and (protocol>=4 or not any(src["kind"]=="german-commons" for src in t["spec"]["sources"]))
                      and (protocol>=3 or not any(src["kind"]=="open" for src in t["spec"]["sources"]))
                      and (protocol>=2 or not (t["spec"].get("preserve_mix") or
                           any(src["kind"]=="huggingface" for src in t["spec"]["sources"]) or
@@ -397,11 +431,14 @@ def poll(name,peer_id="",protocol=1):
                 viable={n for n,p in _peers.items() if n!=name and time.monotonic()-p["seen"]<LEASE_SECONDS
                         and server_state.settings["workers"].get(n,{}).get("enabled")}
                 pending=[t for t in pending if name not in t.get("failed_workers",[]) or not (viable-set(t.get("failed_workers",[])))]
+                pending=[t for t in pending if not (t.get("retry_count",0)>0 and t.get("worker") in viable)]
                 if not pending:continue
             # Reuse the same worker's raw cache when appropriate; after a
             # source error let a different reachable node acquire that task.
             t=next((x for x in pending if x.get("worker")==name),pending[0])
             _release(jid,t)
+            t.pop("retry_at",None)
+            job["state"].pop("origin_retry_at",None)
             t.update(state="leased",worker=name,peer_id=peer_id,lease=secrets.token_hex(16),
                      deadline=time.monotonic()+LEASE_SECONDS,attempts=t["attempts"]+1,progress={},claimed_bytes=0)
             job["state"].update(phase="worker_build",message="Workers downloading and preparing assigned source groups")
@@ -481,10 +518,34 @@ def worker_action(body,peer_id="",ip=""):
         if action=="finish":
             if body.get("error"):
                 _release(jid,task)
-                task["failed_workers"]=list(dict.fromkeys([*task.get("failed_workers",[]),task["worker"]]))
-                task.update(state="failed" if task["attempts"]>=3 else "pending",
-                    progress={"message":eventlog.clean_text(body["error"],500)})
-                server_state.event(task["worker"],f"{jid} / {tid}: {task['progress']['message']}","WARN",category="dataset",code="corpus_worker_failed")
+                message=eventlog.clean_text(body["error"],500)
+                defer=body.get("retry_after_s")
+                strict=any(src["kind"]=="german-commons" for src in task["spec"]["sources"])
+                if type(defer) is int and 60<=defer<=MAX_RETRY_SECONDS:
+                    count=task.get("retry_count",0)+1
+                    task["retry_count"]=count
+                    if count<=MAX_ORIGIN_RETRIES:
+                        # Requested cooldown is a minimum, with capped exponential
+                        # backoff and stable jitter-free deterministic tests.
+                        delay=max(defer,min(3600,60*2**min(6,count-1)))
+                        retry_at=time.time()+delay
+                        task.update(state="pending",retry_at=retry_at,progress={"message":message},
+                                    http_status=body.get("http_status") if type(body.get("http_status")) is int else None,
+                                    source_host=eventlog.clean_text(body.get("source_host",""),120))
+                        # Correlated workers commonly share the same public IP.
+                        if strict:job["state"]["origin_retry_at"]=max(retry_at,job["state"].get("origin_retry_at",0))
+                        job["state"].update(phase="retry_wait",message=f"Origin deferred; next retry in {delay}s")
+                        server_state.event(task["worker"],f"{jid} / {tid}: origin deferred for {delay}s ({message})","WARN",category="dataset",code="corpus_worker_retry")
+                    else:
+                        task.update(state="failed",progress={"message":"Retry window exhausted: "+message})
+                else:
+                    # Immutable source contract violations are permanent. Do
+                    # not waste further requests trying the same bad bytes.
+                    task["failed_workers"]=list(dict.fromkeys([*task.get("failed_workers",[]),task["worker"]]))
+                    task.update(state="failed" if strict or task["attempts"]>=3 else "pending",
+                                progress={"message":message})
+                    server_state.event(task["worker"],f"{jid} / {tid}: {message}","WARN",category="dataset",code="corpus_worker_failed")
+
             else:
                 report=body["report"]
                 tiles=[registry.validate_tile(t) for t in report["source"]["tiles"]]
@@ -496,10 +557,17 @@ def worker_action(body,peer_id="",ip=""):
                 if any(type(report.get(k)) is not int or report[k]<0 for k in ("clean_bytes","documents","tiles","duplicates")):
                     raise ValueError("Invalid worker report counters")
                 planned={(i["url"],i.get("sha256") or i.get("index_sha256") or "") for i in task["items"]}
+                strict_items={i["url"]:i for i in task["items"] if i.get("strict_document_license")}
+                if strict_items and tiles and not report.get("origins"):
+                    raise ValueError("German Commons tiles require verified origin receipts")
                 for origin in report.get("origins",[]):
                     url,sha=origin.get("url"),origin.get("sha256")
                     if not isinstance(sha,str) or not prepared_peer.DIGEST.fullmatch(sha) or ((url,sha) not in planned and (url,"") not in planned):
                         raise ValueError("Worker provenance differs from pinned plan")
+                    if strict_items:
+                        pinned=strict_items.get(url)
+                        if not pinned or origin.get("publisher_verified") is not True or origin.get("size_bytes")!=pinned["size_bytes"] or origin.get("snapshot")!=pinned["snapshot"]:
+                            raise ValueError("German Commons requires complete publisher-hashed files and exact revision receipts")
                 if len(tiles)>1024 or any(not t["url"].startswith("tns://prepared/") or t["license"] not in builder.OPEN_LICENSES for t in tiles):
                     raise ValueError("Invalid prepared worker tiles")
                 with closing(_db(jid)) as db, db:

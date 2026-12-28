@@ -2673,93 +2673,20 @@ setTimeout(()=>{
 
 
 // ---- Corpus Builder ----
-let cbBusy=false,cbSelected=null,ocBusy=false,ocReport=null,ocMix=[];
-function renderOpenMix(){
-  const box=$('oc-mix');box.replaceChildren();
-  if(!ocMix.length){box.textContent='No new sources selected.';}
-  ocMix.forEach((entry,i)=>{
-    const row=document.createElement('div');row.className='controls';
-    const name=document.createElement('span');name.textContent=entry.title+' · '+(entry.spec.download_hosts||['dumps.wikimedia.org']).join(', ');name.style.flex='1';row.append(name);
-    const weight=document.createElement('input');weight.type='number';weight.min='0.001';weight.max='1000';weight.step='any';weight.value=entry.spec.weight;weight.style.width='90px';weight.setAttribute('aria-label','Weight for '+entry.title);
-    weight.onchange=()=>{entry.spec.weight=Number(weight.value)};row.append(weight);
-    const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.onclick=()=>{ocMix.splice(i,1);renderOpenMix()};row.append(remove);box.append(row);
-  });
-  $('oc-build').disabled=ocBusy||!ocMix.length||!!cbSelected&&cbSelected.status==='running';
-}
-async function inspectOpen(url){
-  if(ocBusy)return;
-  ocBusy=true;$('oc-inspect').disabled=true;$('oc-status').textContent='Reading public catalogue metadata…';
-  $('oc-results').replaceChildren();ocReport=null;
-  try{
-    const r=await api('/api/data/builder',{action:'inspect',url,query:$('oc-query').value.trim(),text_field:$('oc-field').value.trim()||'text'});
-    ocReport=r;const box=$('oc-results');
-    if(r.kind==='source-index'){
-      $('oc-status').textContent=r.notice+' (Last checked '+r.checked_on+')';
-      for(const d of r.sources){
-        const bt=document.createElement('button');bt.type='button';bt.textContent=d.title+' · '+d.note;bt.style.display='block';bt.style.margin='6px 0';
-        bt.onclick=()=>{$('oc-url').value=d.index_url;$('oc-query').value=d.query||'';inspectOpen(d.index_url)};box.append(bt);
-      }
-    }else if(r.kind==='ckan-search'){
-      $('oc-status').textContent=(r.count||0)+' matches · choose a dataset ('+r.datasets.length+' on this page)';
-      for(const d of r.datasets){
-        const bt=document.createElement('button');bt.type='button';bt.textContent=d.title+' · '+d.license;bt.style.display='block';bt.style.margin='6px 0';
-        bt.onclick=()=>{$('oc-url').value=d.index_url;inspectOpen(d.index_url)};box.append(bt);
-      }
-      for(const [label,url] of [['Previous page',r.previous_url],['Next page',r.next_url]]){
-        if(!url)continue;
-        const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>inspectOpen(url);box.append(b);
-      }
-    }else{
-      $('oc-status').textContent=r.title+' · '+r.eligible_count+' eligible resources'+(r.truncated?' · showing first '+r.files.length:'');
-      for(const f of r.files){
-        const label=document.createElement('label');label.className='controls';label.style.margin='6px 0';
-        const chk=document.createElement('input');chk.type='checkbox';chk.value=f.id;chk.disabled=!f.eligible;chk.setAttribute('data-resource','1');label.append(chk);
-        const info=document.createElement('span');info.textContent=[f.title,f.format,f.license,f.language||"language unspecified",f.host,f.size_bytes!=null?cbGB(f.size_bytes):'size unknown',f.reason].filter(Boolean).join(' · ');
-        label.append(info);box.append(label);
-      }
-      const add=document.createElement('button');add.type='button';add.textContent='Add checked resources to mix';add.disabled=!r.eligible_count;
-      add.onclick=()=>{
-        const ids=new Set([...box.querySelectorAll('input[data-resource]:checked')].map(e=>e.value));
-        const picked=r.files.filter(f=>f.eligible&&ids.has(f.id));
-        if(!picked.length){$('oc-status').textContent='Select at least one eligible resource.';return;}
-        const spec={kind:'open',index_url:r.index_url,selection:Object.fromEntries(picked.map(f=>[f.id,f.pin])),text_field:picked[0].item.text_field,download_hosts:[...new Set(picked.map(f=>f.host))],weight:1};
-        if(spec.download_hosts.length>24||ocMix.length>=32){$('oc-status').textContent='Too many hosts or sources; narrow the selection.';return;}
-        ocMix.push({title:r.title+' ('+picked.length+' files)',spec});renderOpenMix();
-        $('oc-status').textContent='Source added. Prepare the mix when ready.';
-      };box.append(add);
-    }
-  }catch(e){$('oc-status').textContent=e.message}
-  finally{ocBusy=false;$('oc-inspect').disabled=false;renderOpenMix()}
-}
-$('oc-inspect').onclick=()=>inspectOpen($('oc-url').value.trim());
-$('oc-directory').onclick=()=>inspectOpen('');
-$('oc-wiki').onclick=()=>{
-  const wiki=$('cb-wiki').value.trim()||'dewiki',language=$('cb-language').value.trim()||'de';
-  if(ocMix.length>=32)return;
-  ocMix.push({title:'Wikimedia '+wiki,spec:{kind:'wikimedia',wiki,language,date:$('cb-date').value.trim()||'latest',weight:1}});renderOpenMix()
-};
-$('oc-build').onclick=()=>{
-  try{
-    if(!ocMix.length)return;
-    const tokens=Math.round(Number($('hf-budget-m').value)*1e6);
-    const target=$('cb-target').value?Math.round(Number($('cb-target').value)*1e9):Math.min(64e9,Math.max(4e6,tokens*8));
-    const max=$('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.min(64*1024**3,Math.max(512*1024**2,target*8));
-    const sources=ocMix.map(entry=>entry.spec);
-    if(sources.some(s=>!Number.isFinite(s.weight)||s.weight<=0||s.weight>1000))throw Error('Invalid source weights.');
-    corpusAction('start',{spec:{target_bytes:target,max_download_bytes:max,language:$('oc-language').value.trim(),worker:$('cb-worker').value||null,preserve_mix:true,sources}});
-  }catch(e){$('oc-status').textContent=e.message}
-};
-renderOpenMix();
+let cbBusy=false,cbSelected=null,gcInventory=null;
 const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
+async function loadGcInventory(){
+  if(!gcInventory)gcInventory=await api('/api/data/builder',{action:'inspect'});
+  const selected=gcInventory.domains.find(x=>x.id===$('gc-domain').value);
+  $('gc-inventory').textContent=gcInventory.title+' · '+gcInventory.revision.slice(0,12)+' · '+(selected?.files||0)+' pinned candidate files · '+cbGB(selected?.raw_bytes)+' available (not all downloaded)';
+}
+$('gc-domain').onchange=()=>loadGcInventory().catch(e=>$('gc-inventory').textContent=e.message);
 function cbSpec(){
-  const target=Number($('cb-target').value||4);
-  if(!Number.isFinite(target)||target<0.000001024||target>64)throw Error('Clean corpus target must be up to 64 GB.');
-  const language=$('cb-language').value.trim(),custom=$('cb-sources').value.trim();
-  const sources=custom?JSON.parse(custom):[{kind:'wikimedia',wiki:$('cb-wiki').value.trim(),date:$('cb-date').value.trim()||'latest',language:language}];
-  if(!Array.isArray(sources)||!sources.length)throw Error('Provide a JSON array of sources.');
-  const spec={target_bytes:Math.round(target*1e9),language,sources,worker:$('cb-worker').value||null};
-  spec.max_download_bytes=$('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.min(64*1024**3,Math.max(512*1024**2,spec.target_bytes*8));
-  return spec
+  const tokens=Math.round(Number($('hf-budget-m').value)*1e6);
+  const target=$('cb-target').value?Math.round(Number($('cb-target').value)*1e9):Math.min(64e9,Math.max(4e6,tokens*8));
+  const max=$('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.min(64*1024**3,Math.max(512*1024**2,target*8));
+  if(!Number.isSafeInteger(target)||target<1024||target>64e9||!Number.isSafeInteger(max)||max<1048576||max>64*1024**3)throw Error('Invalid clean/raw budget');
+  return {target_bytes:target,max_download_bytes:max,language:'de',worker:$('cb-worker').value||null,preserve_mix:true,sources:[{kind:'german-commons',domain:$('gc-domain').value,weight:1}]};
 }
 function renderCorpusBuilds(rows){
   const job=$('cb-jobs'),previous=job.value;
@@ -2781,7 +2708,6 @@ function renderCorpusBuilds(rows){
   cbSelected=rows.find(r=>r.id===job.value)||null;
   const s=cbSelected,running=rows.some(r=>r.status==='running');
   $('cb-start').disabled=running;
-  $('oc-build').disabled=running||ocBusy||!ocMix.length;
   $('cb-prepare').disabled=running;
   $('cb-cancel').disabled=!s||s.status!=='running';
   $('cb-resume').disabled=!s||running||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');
@@ -2789,12 +2715,12 @@ function renderCorpusBuilds(rows){
   if(!s){$('cb-status').textContent='No build selected.';$('cb-details').textContent='';$('cb-progress').value=0;return;}
   $('cb-progress').value=Math.min(1,(s.clean_bytes||0)/(s.target_bytes||1));
   $('cb-status').textContent=s.status+' · '+s.phase+' · '+cbGB(s.clean_bytes)+' / '+cbGB(s.target_bytes)+' clean text · '+(s.documents||0).toLocaleString()+' records · '+(s.tiles||0)+' tiles'+(s.message?' · '+s.message:'');
-  $('cb-details').textContent=[s.source,s.url,s.downloaded_bytes!=null?'Current raw download: '+cbGB(s.downloaded_bytes)+(s.download_total?' / '+cbGB(s.download_total):''):'',s.download_rate?'Rate: '+(s.download_rate/1e6).toFixed(2)+' MB/s':'',s.duplicates!=null?'Exact duplicate records removed: '+s.duplicates:'',...(s.tasks||[]).map(t=>[t.id,t.worker||'awaiting worker',t.status,t.phase,cbGB(t.clean_bytes)+' / '+cbGB(t.target_bytes),t.download_total?'raw '+cbGB(t.downloaded_bytes)+' / '+cbGB(t.download_total):'',t.message].filter(Boolean).join(' · '))].filter(Boolean).join(' · ');
+  $('cb-details').textContent=[s.origin_retry_at?'Origin cooldown until '+new Date(s.origin_retry_at*1000).toLocaleString():'',s.source,s.url,s.downloaded_bytes!=null?'Current raw download: '+cbGB(s.downloaded_bytes)+(s.download_total?' / '+cbGB(s.download_total):''):'',s.download_rate?'Rate: '+(s.download_rate/1e6).toFixed(2)+' MB/s':'',s.duplicates!=null?'Exact duplicate records removed: '+s.duplicates:'',...(s.tasks||[]).map(t=>[t.id,t.worker||'awaiting worker',t.status,t.phase,cbGB(t.clean_bytes)+' / '+cbGB(t.target_bytes),t.download_total?'raw '+cbGB(t.downloaded_bytes)+' / '+cbGB(t.download_total):'',t.retry_at?'next retry '+new Date(t.retry_at*1000).toLocaleString():'',t.http_status?'HTTP '+t.http_status:'',t.message].filter(Boolean).join(' · '))].filter(Boolean).join(' · ');
 }
 async function loadCorpusBuilds(){
   if(cbBusy||!$('cb-jobs'))return;
   cbBusy=true;
-  try{const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[])}
+  try{const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[]);await loadGcInventory()}
   catch(e){$('cb-details').textContent=e.message}
   finally{cbBusy=false}
 }
@@ -2826,8 +2752,6 @@ $('cb-activate').onclick=()=>{
   if(!Number.isSafeInteger(budget)||budget<1024){$('cb-details').textContent='Invalid token budget';return;}
   try{const data=readDataConfig(); if(!confirm('Activate this immutable prepared corpus for the next training run?'))return; corpusAction('activate',{id:$('cb-jobs').value,token_budget:budget,val_ratio:data.hf_dataset.val_ratio,seed:data.hf_dataset.seed,tokenizer_path:data.tokenizer.path,allow_partial:$('cb-partial').checked})}catch(e){$('cb-details').textContent=e.message}
 };
-$('cb-default').onclick=()=>{$('cb-sources').value=''};
-$('cb-template').onclick=()=>{$('cb-sources').value=JSON.stringify([{kind:'json',index_url:'https://example.org/catalog.json',items_path:'/items',next_path:'/next',fields:{url:'url',size_bytes:'size',sha256:'sha256',license:'license',language:'language',id:'id'},defaults:{format:'jsonl.gz',text_field:'text'},download_hosts:[],weight:1}],null,2)};
 setInterval(()=>{if(!document.hidden&&!$('page-data')?.hidden)loadCorpusBuilds()},3000);
 
 // ---- Modular Hugging Face Data Provider UI ----
@@ -2878,118 +2802,22 @@ function updateHfBudgetEstimate(){
   renderHfMixer();
 }
 
-function renderHfPresets(){
-  const el=$('hf-presets');
-  if(!el)return;
-  el.innerHTML=(hfPanelState.presets||[]).map((p,i)=>`<div class="hf-preset-card">
-    <div class="hf-preset-head"><b>${esc(p.label||p.repo_id)}</b><span class="hf-badges"><span class="pill">${esc(p.license||'unknown')}</span>${p.gated?'<span class="pill hf-gated">gated</span>':''}</span></div>
-    <div class="small muted">${esc(p.repo_id)} · ${esc(p.config||'default')} / ${esc(p.split||'train')}</div>
-    <div class="small">${esc(p.description||'')}</div>
-    <div style="margin-top:6px"><button type="button" data-hf-add-preset="${i}">+ Add to mix</button></div>
-  </div>`).join('')||'<span class="muted">No curated presets available.</span>';
-}
-
 function renderHfMixer(){
-  const bar=$('hf-mix-bar');
-  const list=$('hf-mix-list');
-  const sum=$('hf-mixer-summary');
-  const warn=$('hf-gated-warn');
+  const bar=$('hf-mix-bar'),list=$('hf-mix-list'),sum=$('hf-mixer-summary');
   if(!bar||!list)return;
   const srcs=hfPanelState.hf.sources||[];
-  if(!srcs.length){
-    bar.innerHTML='<div class="hf-mix-empty">No dataset sources selected</div>';
-    list.innerHTML='<p class="small muted">Add a curated source, search the Hub, or import a bulk manifest.</p>';
-    if(sum)sum.textContent='No datasets selected';
-    if(warn)warn.hidden=true;
-    return;
+  const total=srcs.reduce((n,x)=>n+(Number(x.weight)||1),0)||1;
+  bar.innerHTML=srcs.map((x,i)=>'<div class="hf-mix-seg" style="width:'+((Number(x.weight)||1)/total)*100+'%;background:'+HF_MIX_COLORS[i%HF_MIX_COLORS.length]+'"></div>').join('');
+  list.replaceChildren();
+  for(const x of srcs){
+    const row=document.createElement('p');row.className='small';
+    row.textContent=(x.origin_repo||x.repo_id)+' · '+(x.origin_config||x.config||'default')+' · '+(x.provider==='bulk'?(x.tiles||[]).length+' prepared tiles':'legacy source (re-prepare or replace)')+' · '+x.revision;
+    list.append(row);
   }
-  const totalW=srcs.reduce((a,s)=>a+Math.max(0.01,Number(s.weight)||1),0)||1;
-  const budgetM=(hfPanelState.hf.token_budget||0)/1e6;
-  bar.innerHTML=srcs.map((s,i)=>{
-    const pct=(Math.max(0.01,Number(s.weight)||1)/totalW)*100;
-    const col=HF_MIX_COLORS[i%HF_MIX_COLORS.length];
-    return `<div class="hf-mix-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${esc(s.origin_repo||s.repo_id)}: ${pct.toFixed(1)}%"></div>`;
-  }).join('');
-  list.innerHTML=srcs.map((s,i)=>{
-    const frac=Math.max(0.01,Number(s.weight)||1)/totalW;
-    const pct=(frac*100).toFixed(1);
-    const shareM=(budgetM*frac).toFixed(2);
-    const col=HF_MIX_COLORS[i%HF_MIX_COLORS.length];
-    return `<div class="hf-mix-row">
-      <div class="hf-mix-info">
-        <span class="hf-swatch" style="background:${col}"></span>
-        <div>
-          <b>${esc(s.origin_repo||s.repo_id)}</b> <span class="small muted">(${esc(s.origin_config||s.config||'default')} · ${esc(s.split||'train')} · field: ${esc(s.text_field||'text')})</span>
-          <div class="small muted">${pct}% sampling weight · ~${shareM}M target tokens</div>
-          <div class="controls" style="margin-top:4px">
-            ${s.provider==='bulk'?'<span class="pill">'+(s.tiles||[]).length+' verified tiles</span>':`<label class="small">Revision <input data-hf-revision="${i}" value="${esc(s.revision||'main')}" size="10"></label>`}
-            <label class="small">License allowlist <input data-hf-filter="license" data-hf-index="${i}" placeholder="public-domain, cc0" value="${esc((s.filters?.license||[]).join(', '))}"></label>
-            <label class="small">Language allowlist <input data-hf-filter="language" data-hf-index="${i}" placeholder="de, en" value="${esc((s.filters?.language||[]).join(', '))}"></label>
-          </div>
-        </div>
-      </div>
-      <div class="hf-mix-controls">
-        <input type="range" min="1" max="100" step="1" value="${Math.max(1,Math.round((Number(s.weight)||1)*10))}" data-hf-weight="${i}" aria-label="Weight for ${esc(s.repo_id)}">
-        <button type="button" data-hf-remove="${i}" title="Remove dataset">✕</button>
-      </div>
-    </div>`;
-  }).join('');
-  if(sum)sum.textContent=srcs.length+' dataset'+(srcs.length===1?'':'s')+' · '+budgetM.toFixed(2)+'M tokens total';
-  const gatedRepos=srcs.filter(s=>(hfPanelState.presets||[]).some(p=>p.repo_id===s.repo_id&&p.gated)||s.gated).map(s=>s.repo_id);
-  if(warn){
-    if(gatedRepos.length){
-      warn.hidden=false;
-      warn.textContent='Gated dataset selected ('+gatedRepos.join(', ')+'): the new prepared Hub importer currently accepts public datasets only.';
-    }else{
-      warn.hidden=true;
-    }
-  }
+  if(!srcs.length)list.textContent='No prepared corpus. Prepare German Commons, then activate it.';
+  if(sum)sum.textContent=srcs.length+' source(s)';
+  if($('hf-gated-warn'))$('hf-gated-warn').hidden=true;
 }
-
-function addHfSource(src){
-  const existing=(hfPanelState.hf.sources||[]).find(s=>s.repo_id===src.repo_id&&(s.config||'')===(src.config||''));
-  if(existing){
-    $('hf-save-status').textContent=src.repo_id+' is already in the corpus mix.';
-    return;
-  }
-  markDataDirty();
-  hfPanelState.hf.sources.push({
-    repo_id:src.repo_id,
-    config:src.config||'default',
-    split:src.split||'train',
-    text_field:src.text_field||'text',
-    weight:Number(src.weight)||1.0,
-    revision:src.revision||'main',
-    provider:src.provider||'huggingface',
-    ...(src.tiles?{tiles:clone(src.tiles)}:{}),
-    ...(src.filters?{filters:clone(src.filters)}:{}),
-  });
-  renderHfMixer();
-  refreshHfManifest().catch(()=>{});
-}
-
-async function refreshHfManifest(){
-  const pre=$('hf-manifest-preview');
-  if(!pre)return;
-  if(!(hfPanelState.hf.sources||[]).length){
-    hfPanelState.lastManifest=null;
-    pre.textContent='Add at least one dataset source to generate a manifest.';
-    return;
-  }
-  try{
-    const r=await api('/api/data/hf/manifest',{hf_dataset:hfPanelState.hf});
-    hfPanelState.lastManifest=r.manifest;
-    pre.textContent=JSON.stringify(r.manifest,null,2);
-    if($('hf-gated-warn')&&r.gated_warning){
-      $('hf-gated-warn').hidden=false;
-      $('hf-gated-warn').textContent=r.gated_warning;
-    }
-  }catch(err){
-    hfPanelState.lastManifest=null;
-    pre.textContent='Manifest error: '+err.message;
-  }
-}
-
 async function loadHfDataPanel(force=false){
   if(hfPanelState.dirty&&!force)return;
   const [r,t]=await Promise.all([api('/api/data/hf/presets'),api('/api/training')]);
@@ -3007,7 +2835,6 @@ async function loadHfDataPanel(force=false){
   setDataProviderTab(tr.data_provider||'local');
   $('hf-budget-m').value=hfPanelState.hf.token_budget/1e6;
   $('hf-seed').value=hfPanelState.hf.seed??42;
-  $('hf-token-env').value=hfPanelState.hf.hf_token_env??'HF_TOKEN';
   $('data-tokenizer-path').value=hfPanelState.tokenizerPath;
   $('data-tokenizer-path').disabled=tr.tokenizer.type!=='bpe';
   $('data-tokenizer-hint').textContent=tr.tokenizer.type==='bpe'?'Coordinator path to tokenizer.json; leave blank to resolve or train automatically.':'Byte tokenizer is built in; change type under Training Configuration.';
@@ -3018,7 +2845,7 @@ async function loadHfDataPanel(force=false){
   $('data-max-bytes').value=tr.corpus.max_bytes;
   document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{el.checked=(el.value===(hfPanelState.hf.mode||'distributed'));});
   hfPanelState.saved=clone({data_provider:tr.data_provider, hf_dataset:hfPanelState.hf,corpus:tr.corpus,tokenizer:{path:tr.tokenizer.path},hyperparameters:{train_val_split:tr.hyperparameters.train_val_split}});
-  renderHfPresets();updateHfBudgetEstimate();await refreshHfManifest();
+  updateHfBudgetEstimate();
 }
 function markDataDirty(){if(hfPanelState.loaded)hfPanelState.dirty=true}
 function readDataConfig(){
@@ -3035,7 +2862,7 @@ function readDataConfig(){
     const budget=Math.round(Number($('hf-budget-m').value)*1e6),seed=Number($('hf-seed').value);
     if(!Number.isSafeInteger(budget)||budget<1024||budget>10000000000000)throw Error('Invalid token budget.');
     if(!Number.isSafeInteger(seed)||seed<0||seed>2147483647)throw Error('Invalid dataset seed.');
-    data.hf_dataset={...clone(hfPanelState.hf),mode:'prepared',token_budget:budget,val_ratio:ratio,seed,hf_token_env:$('hf-token-env').value.trim()};
+    data.hf_dataset={...clone(hfPanelState.hf),mode:'prepared',token_budget:budget,val_ratio:ratio,seed};
   }
   return data;
 }
@@ -3056,146 +2883,10 @@ $('dp-tab-local').onclick=()=>chooseDataProvider('local');
 $('dp-tab-hf').onclick=()=>chooseDataProvider('huggingface');
 $('data-discard').onclick=()=>loadHfDataPanel(true).then(()=>$('hf-save-status').textContent='Data draft discarded.').catch(e=>$('hf-save-status').textContent=e.message);
 $('page-data').addEventListener('input',e=>{if(e.target.matches('input,select,textarea')&&!e.target.closest('#corpus-builder-card')&&e.target.type!=='file'&&e.target.type!=='search')markDataDirty()});
-if($('hf-presets'))$('hf-presets').onclick=e=>{
-  const btn=e.target.closest('[data-hf-add-preset]');
-  if(!btn)return;
-  const p=hfPanelState.presets[Number(btn.dataset.hfAddPreset)];
-  if(p)addHfSource(p);
-};
-
-if($('hf-mix-list')){
-  $('hf-mix-list').addEventListener('input',e=>{
-    const inp=e.target.closest('[data-hf-weight]');
-    if(!inp)return;
-    const idx=Number(inp.dataset.hfWeight);
-    if(hfPanelState.hf.sources[idx]){
-      hfPanelState.hf.sources[idx].weight=Math.max(0.1,Number(inp.value)/10);
-      renderHfMixer();
-    }
-  });
-  $('hf-mix-list').addEventListener('change',e=>{
-    const f=e.target.closest('[data-hf-filter]');
-    const rev=e.target.closest('[data-hf-revision]');
-    if(f){
-      const src=hfPanelState.hf.sources[Number(f.dataset.hfIndex)];
-      if(src){
-        src.filters=src.filters||{};
-        const values=f.value.split(',').map(x=>x.trim()).filter(Boolean);
-        if(values.length)src.filters[f.dataset.hfFilter]=values;else delete src.filters[f.dataset.hfFilter];
-        src.provider=src.provider||'huggingface';
-      }
-    }
-    if(rev){
-      const src=hfPanelState.hf.sources[Number(rev.dataset.hfRevision)];
-      if(src){src.revision=rev.value.trim()||'main';src.provider=src.provider||'huggingface';}
-    }
-    if(f||rev||e.target.closest('[data-hf-weight]'))refreshHfManifest().catch(()=>{});
-  });
-  $('hf-mix-list').onclick=e=>{
-    const btn=e.target.closest('[data-hf-remove]');
-    if(!btn)return;
-    markDataDirty();hfPanelState.hf.sources.splice(Number(btn.dataset.hfRemove),1);
-    renderHfMixer();
-    refreshHfManifest().catch(()=>{});
-  };
-}
-
 if($('hf-budget-m'))$('hf-budget-m').addEventListener('input',updateHfBudgetEstimate);
-if($('hf-budget-m'))$('hf-budget-m').addEventListener('change',()=>refreshHfManifest().catch(()=>{}));
 if($('hf-val-ratio'))$('hf-val-ratio').addEventListener('input',()=>{const v=Number($('hf-val-ratio').value);if(hfPanelState.dataProvider==='local')hfPanelState.localValRatio=v;else hfPanelState.hf.val_ratio=v;});
-$('hf-val-ratio').addEventListener('change',()=>{if(hfPanelState.dataProvider==='huggingface')refreshHfManifest().catch(()=>{})});
-if($('hf-seed'))$('hf-seed').addEventListener('change',()=>{hfPanelState.hf.seed=Math.max(0,Math.round(Number($('hf-seed').value)||0));refreshHfManifest().catch(()=>{});});
-if($('hf-token-env'))$('hf-token-env').addEventListener('change',()=>{hfPanelState.hf.hf_token_env=$('hf-token-env').value.trim();});
-document.querySelectorAll('input[name="hf-mode"]').forEach(el=>{
-  el.addEventListener('change',()=>{if(el.checked){hfPanelState.hf.mode=el.value;refreshHfManifest().catch(()=>{});}});
-});
-
-if($('hf-budget-auto'))$('hf-budget-auto').onclick=()=>{
-  const rec=hfPanelState.recommendation;
-  if(!rec)return;
-  const m=rec.recommended_tokens/1e6;markDataDirty();
-  if($('hf-budget-m'))$('hf-budget-m').value=m;
-  hfPanelState.hf.token_budget=rec.recommended_tokens;
-  updateHfBudgetEstimate();
-  refreshHfManifest().catch(()=>{});
-};
-
-async function runHfSearch(){
-  const q=($('hf-search-input')?.value||'').trim();
-  const st=$('hf-search-status');
-  const box=$('hf-search-results');
-  if(!box)return;
-  if(st)st.textContent='Searching Hugging Face Hub…';
-  try{
-    const r=await api('/api/data/hf/search?q='+encodeURIComponent(q)+'&limit=10');
-    const items=r.results||[];
-    if(st)st.textContent=items.length?(items.length+' dataset(s) found'):'No matching datasets found.';
-    box.innerHTML=items.map((it,i)=>`<div class="hf-result-row">
-      <div>
-        <b>${esc(it.repo_id)}</b>
-        <span class="hf-badges"><span class="pill">${esc(it.license||'unknown')}</span>${it.gated?'<span class="pill hf-gated">gated</span>':''}<span class="small muted">↓ ${(it.downloads||0).toLocaleString('en-US')}</span></span>
-        <div class="small muted">${esc(it.description||'')}</div>
-      </div>
-      <button type="button" data-hf-add-result="${esc(it.repo_id)}">+ Add</button>
-    </div>`).join('');
-  }catch(err){
-    if(st)st.textContent='Hugging Face Hub unreachable: '+err.message;
-    box.innerHTML='';
-  }
-}
-
-if($('hf-search-btn'))$('hf-search-btn').onclick=()=>{runHfSearch();};
-if($('hf-search-input'))$('hf-search-input').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runHfSearch();}});
-if($('hf-search-results'))$('hf-search-results').onclick=async e=>{
-  const btn=e.target.closest('[data-hf-add-result]');
-  if(!btn)return;
-  const rid=btn.dataset.hfAddResult;
-  btn.disabled=true;
-  try{
-    const info=await api('/api/data/hf/info?repo_id='+encodeURIComponent(rid));
-    addHfSource({
-      repo_id:rid,
-      config:info.suggested_config||'default',
-      split:info.suggested_split||'train',
-      text_field:info.suggested_text_field||'text',
-      gated:!!info.gated,
-      revision:info.revision||'main',
-    });
-  }catch(_){
-    addHfSource({repo_id:rid,config:'default',split:'train',text_field:'text'});
-  }finally{
-    btn.disabled=false;
-  }
-};
-
-if($('bulk-manifest-add'))$('bulk-manifest-add').onclick=async()=>{
-  const status=$('bulk-manifest-status');const file=$('bulk-manifest-file')?.files?.[0];
-  if(!file){status.textContent='Select a JSON manifest first.';return;}
-  if(file.size>2*1024*1024){status.textContent='Manifest exceeds 2 MB.';return;}
-  try{
-    const input=JSON.parse(await file.text());
-    const sources=Array.isArray(input)?input:(input.sources||[input]);
-    if(!Array.isArray(sources)||sources.length<1||sources.some(s=>s.provider!=='bulk'))throw new Error('Expected bulk source objects.');
-    // Validate via the same manifest endpoint before modifying the panel's mix.
-    const candidate=clone(hfPanelState.hf);
-    candidate.sources=[...candidate.sources,...sources];
-    await api('/api/data/hf/manifest',{hf_dataset:candidate});
-    for(const src of sources)addHfSource(src);
-    status.textContent='Manifest added. Review the mix and save.';
-  }catch(err){status.textContent='Import failed: '+err.message;}
-};
-
-if($('hf-manifest-refresh'))$('hf-manifest-refresh').onclick=()=>{refreshHfManifest();};
-if($('hf-manifest-copy'))$('hf-manifest-copy').onclick=async()=>{
-  if(!hfPanelState.lastManifest)return;
-  try{
-    await navigator.clipboard.writeText(JSON.stringify(hfPanelState.lastManifest,null,2));
-    $('hf-save-status').textContent='Manifest copied to clipboard.';
-  }catch(_){
-    $('hf-save-status').textContent='Copy failed; select text in the preview box.';
-  }
-};
-
+if($('hf-seed'))$('hf-seed').addEventListener('change',()=>{hfPanelState.hf.seed=Math.max(0,Math.round(Number($('hf-seed').value)||0));});
+if($('hf-budget-auto'))$('hf-budget-auto').onclick=()=>{const rec=hfPanelState.recommendation;if(!rec)return;markDataDirty();$('hf-budget-m').value=rec.recommended_tokens/1e6;updateHfBudgetEstimate();};
 if($('hf-save-btn'))$('hf-save-btn').onclick=async()=>{
   const st=$('hf-save-status');
   if(st)st.textContent='Saving data provider…';

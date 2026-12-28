@@ -143,7 +143,9 @@ class H:
                 action=d.get("action","start")
                 if action=="inspect":
                     import open_catalog
-                    if d.get("url","") == "":return s.send(open_catalog.source_index())
+                    if d.get("url","") == "":
+                        import german_commons
+                        return s.send(german_commons.summary())
                     try:
                         page={k:d[k] for k in ("offset","limit") if k in d}
                         return s.send(open_catalog.preview(d.get("url",""),d.get("query",""),d.get("text_field","text"),**page))
@@ -823,7 +825,7 @@ class H:
                     import server_corpus
                     # Bind advertised cache listener to the authenticated worker and observed private IP.
                     peer_matches = not req_peer_id or pref.get("peer_id") == req_peer_id
-                    if peer_matches and d.get("corpus_protocol") in (1,2,3):
+                    if peer_matches and d.get("corpus_protocol") in (1,2,3,4):
                         server_corpus.register_peer(name,request.remote_addr,d.get("corpus_peer"),req_peer_id)
                     can_take = (
                         peer_matches and pref["enabled"]
@@ -846,7 +848,7 @@ class H:
                         server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
-                    corpus_job = server_corpus.poll(name,req_peer_id,d.get("corpus_protocol",1)) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol") in (1,2,3) else None
+                    corpus_job = server_corpus.poll(name,req_peer_id,d.get("corpus_protocol",1)) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol") in (1,2,3,4) else None
                     return s.send({"job": job, "corpus_job": corpus_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)

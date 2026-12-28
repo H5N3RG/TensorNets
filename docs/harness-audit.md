@@ -91,3 +91,7 @@ agent). No training stage, provider, approval gate or event behavior was
 removed. The MCP and human service CLI retain their existing contracts;
 cross-domain config transactions and deeper protocol unification remain
 separate follow-up work.
+
+## Corpus workflow follow-up
+
+The default capability index no longer advertises legacy Hub search. Explicit legacy commands remain available via `tns help hf` for recovering existing configurations. `tns corpus inspect` now returns the fixed German Commons v1.1 inventory, not the old catalogue directory.

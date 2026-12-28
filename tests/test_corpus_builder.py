@@ -114,9 +114,10 @@ def test_wikimedia_v2_discovers_completed_snapshot_and_strips_wikitext(tmp_path)
     assert out[0]["source_url"]=="https://de.wikipedia.org/w/index.php?oldid=42"
 
 
-@pytest.mark.parametrize("open_source",[False,True])
+@pytest.mark.parametrize("open_source",[False,True,"german"])
 def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch,open_source):
     import time
+    import os
     import config
     import core
     import server
@@ -148,7 +149,33 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(server_state,"active_run_id",None)
     monkeypatch.setattr(server_state,"merge_running",False)
     origin,src,_=make_origin()
-    if open_source:
+    if open_source=="german":
+        import german_commons as gc
+        import pyarrow as pa, pyarrow.parquet as pq, urllib.error
+        from io import BytesIO
+        rawpath="subset=Legal/source=Deutsches Bundesrecht/part-0001.parquet"
+        stream=BytesIO()
+        rows=[f"Dokument {i}. "+"Dies ist ein deutscher wissenschaftlicher Text über viele Themen. "*20 for i in range(2600)]
+        pq.write_table(pa.table({"id":[str(i) for i in range(len(rows))],
+                    "source":["Deutsches Bundesrecht"]*len(rows),"subset":["Legal"]*len(rows),
+                    "text":rows,"license":[["https://spdx.org/licenses/CC0-1.0"]]*len(rows)}),stream)
+        raw=stream.getvalue()
+        if os.environ.get("TNS_GC_LIVE_FILE"):
+            raw=Path(os.environ["TNS_GC_LIVE_FILE"]).read_bytes()
+            expected=next(gc.files({"domain":"legal"}))
+            assert hashlib.sha256(raw).hexdigest()==expected["sha256"]
+        monkeypatch.setattr(gc,"_inventory",lambda:({"path":rawpath,"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"domain":"legal","source":"Deutsches Bundesrecht"},))
+        item=next(gc.files({"domain":"legal"}))
+        class RateOnce(Origin):
+            limited=True
+            def open(self,req,timeout=60):
+                if self.limited:
+                    self.limited=False
+                    raise urllib.error.HTTPError(req.full_url,429,"Too Many Requests",{"Retry-After":"600"},None)
+                return super().open(req,timeout)
+        origin=RateOnce({item["url"]:raw})
+        src={"kind":"german-commons","domain":"legal"}
+    elif open_source:
         import open_catalog
         root="https://catalog.example.org"
         raw=origin.objects[root+"/data.jsonl.gz"]
@@ -163,7 +190,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"builder-worker"/".tensornets")
     client=server.app.test_client();headers={"X-Token":server_state.TOKEN}
     assert client.post("/api/data/builder",json={"action":"start"}).status_code==403
-    response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":{"target_bytes":2_000_000,"tile_bytes":1024*1024,"language":"de","sources":[src],**({"preserve_mix":True,"max_download_bytes":1024**2} if open_source else {})}})
+    response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":{"target_bytes":2_000_000,"tile_bytes":1024*1024,"language":"de","sources":[src],**({"preserve_mix":True,"max_download_bytes":8*1024**2 if open_source=="german" else 1024**2} if open_source else {})}})
     assert response.status_code==200,response.data
     jid=response.json["id"]
     deadline=time.monotonic()+15
@@ -173,9 +200,31 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
             assert response.status_code==200,response.data
             return response.data
     while time.monotonic()<deadline:
-        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":5 if open_source else 3,"device":"cpu","corpus_protocol":3 if open_source else 1,"corpus_peer":peer.advertise()}))
+        if open_source=="german":
+            assert json.loads(call_worker("/api/poll",{"name":"worker","protocol":5,"device":"cpu","corpus_protocol":3,"corpus_peer":peer.advertise()})).get("corpus_job") is None
+        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":5 if open_source else 3,"device":"cpu","corpus_protocol":4 if open_source=="german" else 3 if open_source else 1,"corpus_peer":peer.advertise()}))
         if poll.get("corpus_job"):
-            corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
+            if open_source=="german" and origin.limited:
+                with pytest.raises(cb.SourceDeferred):
+                    corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
+                paused=client.get("/api/data/builder?id="+jid,headers=headers).json
+                assert paused["status"]=="running" and paused["phase"]=="retry_wait"
+                assert paused["tasks"][0]["http_status"]==429 and paused["tasks"][0]["retry_at"]>=time.time()+590
+                assert client.post("/api/poll",json={"name":"worker","protocol":5,"device":"cpu","corpus_protocol":4,"corpus_peer":peer.advertise()},headers=headers).json.get("corpus_job") is None
+                # Cancel/resume may not bypass the publisher minimum wait.
+                old_retry=paused["tasks"][0]["retry_at"]
+                assert client.post("/api/data/builder",headers=headers,json={"action":"cancel","id":jid}).status_code==200
+                assert client.post("/api/data/builder",headers=headers,json={"action":"resume","id":jid}).status_code==200
+                resumed=client.get("/api/data/builder?id="+jid,headers=headers).json
+                assert resumed["tasks"][0]["retry_at"]==old_retry and resumed["origin_retry_at"]==old_retry
+                assert client.post("/api/poll",json={"name":"worker","protocol":5,"device":"cpu","corpus_protocol":4,"corpus_peer":peer.advertise()},headers=headers).json.get("corpus_job") is None
+                # Simulate passage of time without sleeping real minutes.
+                with server_corpus._lock:
+                    job=server_corpus._active[jid]
+                    job["state"]["origin_retry_at"]=time.time()-1
+                    job["tasks"][0]["retry_at"]=time.time()-1
+            else:
+                corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
         state_now=client.get("/api/data/builder?id="+jid,headers=headers).json
         if state_now["status"]!="running":break
         time.sleep(.05)
@@ -197,7 +246,8 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
         with monkeypatch.context() as m:
             m.setattr(server_corpus,"start",lambda spec:spec)
             rep=server_corpus.prepare_configured(target_bytes=2_000_000,max_download_bytes=1024**2)
-            assert rep["sources"][0]["kind"]=="open" and rep["sources"][0]["selection"]==src["selection"]
+            if open_source=="german":assert rep["sources"][0]["kind"]=="german-commons" and rep["sources"][0]["revision"]==gc.REVISION
+            else:assert rep["sources"][0]["kind"]=="open" and rep["sources"][0]["selection"]==src["selection"]
     assert training["hf_dataset"]["val_ratio"]==0.1 and training["hf_dataset"]["seed"]==27
     token=tokenizer.ByteTokenizer()
     manifest=data_providers.build_dataset_manifest(training,token.sha256(),0,2)

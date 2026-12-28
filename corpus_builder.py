@@ -13,6 +13,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -104,7 +105,7 @@ def validate_spec(raw):
     language = language_code(raw.get("language","de"))
     if language and not re.fullmatch(r"[a-z]{2,12}", language):
         raise ValueError("Invalid language code (empty means any)")
-    srcs = raw.get("sources") or [{"kind":"wikimedia","wiki":"dewiki","language":"de"}]
+    srcs = raw.get("sources") or [{"kind":"german-commons","domain":"balanced"}]
     if not isinstance(srcs,list) or not 1<=len(srcs)<=32:
         raise ValueError("Provide 1–32 corpus sources")
     clean = []
@@ -115,6 +116,11 @@ def validate_spec(raw):
         weight = source.get("weight",1)
         if type(weight) not in (int,float) or not 0<weight<=1000:
             raise ValueError("Source weight must be positive")
+        if kind == "german-commons":
+            import german_commons
+            if language not in ("", "de"):raise ValueError("German Commons contains German text")
+            clean.append(german_commons.validate(source))
+            continue
         if kind == "huggingface":
             src=registry.validate_source({**source,"provider":"huggingface"})
             clean.append({"kind":kind,"repo_id":src["repo_id"],"config":src["config"],
@@ -356,12 +362,16 @@ def discover_wikimedia(source, fetcher):
 
 
 def source_hosts(source):
+    if source["kind"]=="german-commons":return {"huggingface.co"}
     if source["kind"]=="wikimedia":return {"dumps.wikimedia.org"}
     if source["kind"]=="huggingface":return {"huggingface.co"}
     return source["hosts"]
 
 
 def discover_source(source,fetcher):
+    if source["kind"]=="german-commons":
+        import german_commons
+        return german_commons.files(source)
     if source["kind"]=="wikimedia":return discover_wikimedia(source,fetcher)
     if source["kind"]=="huggingface":
         import hf_corpus
@@ -379,6 +389,22 @@ def hash_file(path):
         for chunk in iter(lambda:f.read(CHUNK),b""):
             h.update(chunk);size+=len(chunk)
     return h.hexdigest(),size
+
+
+class SourceDeferred(Exception):
+    """Retryable origin failure. The scheduler, not a blocking worker, waits."""
+    def __init__(self,url,message,delay=60,status=None):
+        super().__init__(message)
+        self.host=url_host(url)
+        self.delay=max(60,math.ceil(delay))
+        self.status=status
+
+
+def defer_http(url,ex):
+    wait=registry.retry_delay(ex.headers,1,max_wait=7*24*3600)
+    if wait is None:
+        raise ValueError(f"HTTP {ex.code}: origin requested a retry beyond seven days; inspect before resuming") from None
+    raise SourceDeferred(url,f"HTTP {ex.code}: origin unavailable",wait,ex.code) from None
 
 
 class DownloadBudgetExceeded(ValueError):
@@ -479,12 +505,16 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
             if ex.code==416 and part.is_file() and expected and hash_file(part)[0]==expected:
                 digest,n=hash_file(part);os.replace(part,dest);atomic_json(meta,{"sha256":digest,"size_bytes":n,"publisher_verified":True})
                 pmeta.unlink(missing_ok=True);return dest,digest
-            if ex.code not in (429,500,502,503,504) or attempt==4:raise
+            if ex.code not in (408,429,500,502,503,504):
+                if item.get("strict_document_license"):raise ValueError(f"Publisher download failed: HTTP {ex.code}") from None
+                raise
+            if item.get("strict_document_license") or attempt==4:defer_http(item["url"],ex)
             delay=registry.retry_delay(ex.headers,attempt,max_wait=120)
-            if delay is None:raise
+            if delay is None:defer_http(item["url"],ex)
             progress(phase="retry",http_status=ex.code,retry_s=delay);fetcher.sleep(delay)
-        except (urllib.error.URLError,TimeoutError,ConnectionError,http.client.HTTPException):
-            if attempt==4:raise
+        except (urllib.error.URLError,TimeoutError,ConnectionError, socket.gaierror,http.client.HTTPException) as ex:
+            if item.get("strict_document_license") or attempt==4:
+                raise SourceDeferred(item["url"],f"Origin connection interrupted ({type(ex).__name__})") from None
             fetcher.sleep(2**attempt)
     raise RuntimeError("Raw download failed")
 
@@ -552,7 +582,7 @@ def records(path,item):
     if fmt=="parquet":
         import pyarrow.parquet as pq
         pf=pq.ParquetFile(path)
-        fields=[k for k in (item["text_field"],"id","title","language","license","url") if k in pf.schema.names]
+        fields=[k for k in (item["text_field"],"id","title","language","license","url","source","subset") if k in pf.schema_arrow.names]
         if item["text_field"] not in fields:raise ValueError("Parquet text field missing")
         for batch in pf.iter_batches(batch_size=64,columns=fields):
             for row in batch.to_pylist():
@@ -621,16 +651,21 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
         tmp=None;file_bytes=0;encoded_bytes=0;tile_docs=0;group=None
     def candidate(row,item,raw_sha):
         lang=language_code(row.get("language") or item["language"])
-        license_=str(row.get("license") or item["license"]).lower().strip()
+        if item.get("strict_document_license"):
+            import german_commons
+            license_=german_commons.document_license(row.get("license"))
+            if row.get("source") != item.get("source_name"):raise ValueError("Publisher document source differs from pinned shard")
+        else:license_=str(row.get("license") or item["license"]).lower().strip()
         if license_ not in OPEN_LICENSES or (spec["language"] and lang!=spec["language"]):return
         body=clean_text(row["text"])
         if len(body)<100 or len(body)>MAX_RECORD-8192:return
         digest=hashlib.sha256(body.encode()).hexdigest()
         n=len(body.encode("utf-8"))
         rowid=str(row.get("document_id") or row.get("id") or item["document_id"]+":"+digest[:16])[:300]
+        if item.get("strict_document_license"):rowid=(item["source_name"]+":"+rowid)[:300]
         doc={"text":body,"id":rowid,"document_id":rowid,"language":lang or "unknown","license":license_,
              "source_url":provenance_url(row.get("source_url") or row.get("url") or item["url"],item["url"]),
-             "source_sha256":raw_sha,"title":str(row.get("title",""))[:300],"revision":str(row.get("revision",""))[:100],
+             "source_sha256":raw_sha,"title":str(row.get("title",""))[:300],"revision":str(row.get("revision") or item.get("revision",""))[:100],
              "origin_verification":row.get("origin_verification","full-file"),"attribution":str(row.get("attribution") or item.get("attribution",""))[:300]}
         return digest,n,(license_,lang or "unknown"),doc
     def write_candidate(c):
@@ -673,7 +708,13 @@ def build(spec, job_dir, cache_dir, *, progress=lambda **kw:None, cancelled=lamb
             cumulative+=source["weight"]
             quota=min(spec["target_bytes"],int(spec["target_bytes"]*cumulative/weights))
             before=total
-            fetcher=fetcher_factory(source_hosts(source))
+            if source["kind"]=="german-commons":
+                import german_commons
+                fetcher=german_commons.HubFetcher() if fetcher_factory is Fetcher else fetcher_factory(source_hosts(source))
+                if planned_items is not None:
+                    pinned={i["url"]:i for i in german_commons.files(source)}
+                    if any(pinned.get(i.get("url"))!=i for i in planned_items[source_idx]):raise ValueError("German Commons task differs from bundled pinned manifest")
+            else:fetcher=fetcher_factory(source_hosts(source))
             if source.get("download_auth") and source.get("auth_env"):
                 token=os.environ.get(source["auth_env"],"")
                 if token:

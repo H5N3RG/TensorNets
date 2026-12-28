@@ -232,13 +232,13 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "summary":"Inspect actual clean corpus size and background acquisition progress."},
     {"id":"corpus inspect","mode":"write","external":True,"topic":"corpus","aliases":(),
      "usage":"tns corpus inspect [<public HTTPS catalogue or manifest URL>] [--query <query>] [--text-field <column>] [--offset <n>] [--limit <n>]",
-     "summary":"Without a URL, list known source endpoints locally (READ). With a URL, inspect anonymous Croissant/CKAN metadata (EXTERNAL). Page resources with next_offset; default 8. No file acquisition."},
+     "summary":"Inspect the local pinned German Commons inventory (READ). Explicit legacy catalogue URL inspection remains compatible (EXTERNAL). No file acquisition."},
     {"id":"corpus prepare","mode":"write","external":True,"topic":"corpus","aliases":(),
      "usage":"tns corpus prepare [--target-gb <clean GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
      "summary":"Prepare the saved source mix through distributed pinned acquisition (including optional legacy Hub). Wait for completion, then activate. No training starts."},
     {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus build [--target-gb <GB>] [--download-gb <maximum raw GB>] [--worker <name>] [--language <code>] [--wiki <wiki>] [--date <latest|YYYY-MM-DD>] [--sources-json <JSON>] [--preserve-mix]",
-     "summary":"Pin a source manifest and dispatch resumable corpus preparation to enabled updated workers; does not activate data or start training."},
+     "usage":"tns corpus build [--domain <balanced|all|legal|political|cultural|scientific|economic|news>] [--target-gb <GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
+     "summary":"Prepare verified complete files from the pinned German Commons release on enabled updated workers. Legacy --sources-json or --wiki flags remain available for saved workflows; no training starts."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
      "summary":"Activate a verified prepared corpus; token budget is separate from clean byte target."},
@@ -422,6 +422,7 @@ def build_tns_index() -> str:
              "Use tns with one command string; no shell or chaining. READ is automatic; writes and external operations require approval in Ask mode.",
              "Use tns help <topic> or tns help <command> for exact options."]
     for topic in TOPICS:
+        if topic == "hf":continue  # legacy support is available through explicit tns help hf
         names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
         lines.append(f"{topic}: {names}")
     return "\n".join(lines)
@@ -705,7 +706,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--download-gb",type=float,default=None)
         p.add_argument("--worker",default=None)
         p.add_argument("--language",default="de")
-        p.add_argument("--wiki",default="dewiki")
+        p.add_argument("--wiki",default=None)
+        p.add_argument("--domain",choices=("balanced","all","legal","political","cultural","scientific","economic","news"),default="balanced")
         p.add_argument("--date",default="latest")
         p.add_argument("--sources-json",default="")
         p.add_argument("--preserve-mix",action="store_true",default=False)

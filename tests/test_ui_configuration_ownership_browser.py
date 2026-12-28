@@ -116,29 +116,16 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("#dp-tab-hf").click()
             assert page.locator("#corpus-builder-card").is_visible()
             # New anonymous catalogue controls use the real inspect endpoint.
-            import open_catalog
-            from test_open_catalog import fixture, URL
-            from test_corpus_builder import factory
-            page.locator("#oc-directory").click()
-            page.wait_for_function("document.getElementById('oc-status').textContent.includes('Metadata endpoints only')")
-            assert page.locator("#oc-results button").count() == len(open_catalog.source_index()["sources"])
-            origin,_,_=fixture()
-            real_preview=open_catalog.preview
-            monkeypatch.setattr(open_catalog,"preview",lambda url,query="",text_field="text",**page:real_preview(url,query,text_field,fetcher=factory(origin)({"catalog.example.org"}),**page))
-            page.locator("#oc-url").fill(URL)
-            page.locator("#oc-field").fill("body")
-            page.locator("#oc-inspect").click()
-            page.wait_for_function("document.getElementById('oc-status').textContent.includes('1 eligible')")
-            assert page.locator("#oc-results input[disabled]").count()==3
-            page.locator("#oc-results input[value=text]").check()
-            page.get_by_role("button",name="Add checked resources to mix").click()
+            # No legacy live-catalogue or speculative manifest controls.
+            page.wait_for_function("document.getElementById('gc-inventory').textContent.includes('German Commons v1.1')")
+            assert page.locator("#oc-directory, #oc-url, #hf-search-btn, #hf-manifest-preview").count()==0
+            page.locator("#gc-domain").select_option("legal")
             page.locator("#cb-target").fill("0.001")
-            page.locator("#oc-build").click()
+            page.locator("#cb-start").click()
             page.wait_for_function("document.getElementById('cb-details').textContent !== 'Submitting start…'")
             spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
-            assert spec["preserve_mix"] and spec["sources"][0]["kind"]=="open"
-            assert spec["sources"][0]["text_field"]=="body" and spec["sources"][0]["download_hosts"]==["catalog.example.org"]
-            assert "auth_env" not in spec["sources"][0]
+            assert spec["preserve_mix"] and spec["sources"]==[{"kind":"german-commons","domain":"legal","weight":1}]
+            assert spec["language"]=="de" and "auth_env" not in spec["sources"][0]
             page.locator("#hf-budget-m").fill("2")
             page.locator("#hf-val-ratio").fill("0.15")
             page.locator("#hf-seed").fill("1337")

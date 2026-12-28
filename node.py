@@ -26,6 +26,7 @@ import tokenizer
 import swarm
 import prepared_peer
 import corpus_worker
+from corpus_builder import SourceDeferred
 
 PROTOCOL = 5
 _swarm_cache = None
@@ -548,7 +549,7 @@ def main():
                 pending_done = None
             if a.stop_file and Path(a.stop_file).exists():
                 break
-            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":3 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
+            data = json.loads(call("/api/poll", {"name": a.name, "slot": a.slot, "device": dev, "protocol": PROTOCOL, "local_worker": a.local_worker, "capabilities": caps, "corpus_protocol":4 if _prepared_peer else 0, "corpus_peer":_prepared_peer.advertise() if _prepared_peer else None}))
             assignment = data.get("assignment")
             if assignment != last_assignment:
                 print("Panel assignment:", assignment, flush=True)
@@ -556,6 +557,8 @@ def main():
             if data.get("corpus_job"):
                 try:
                     corpus_worker.run(data["corpus_job"],_prepared_peer,call,stop_file=a.stop_file)
+                except SourceDeferred as ex:
+                    print("Corpus preparation deferred; coordinator schedules retry:",eventlog.clean_text(ex,500),flush=True)
                 except Exception as ex:
                     print("Corpus preparation stopped:",eventlog.clean_text(ex,500),flush=True)
             if data["job"]:

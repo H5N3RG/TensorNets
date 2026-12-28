@@ -159,30 +159,22 @@ def test_resource_level_dcat_license_and_html_landing_rejected(tmp_path):
         cb.download(file["item"],tmp_path,Landing(),max_bytes=1024**2)
 
 
-def test_bootstrap_index_api_and_agent_no_network(monkeypatch):
-    import agent_tns, server, server_agent, server_state
-
+def test_pinned_inventory_api_and_agent_no_network(monkeypatch):
+    import agent_tns, server, server_agent, server_state, german_commons
     def unexpected_fetch(*args, **kwargs):
-        pytest.fail("The local source directory must not contact external providers")
-
+        pytest.fail("The local inventory must not contact external providers")
     monkeypatch.setattr(oc, "preview", unexpected_fetch)
     client = server.app.test_client()
     request = {"action": "inspect", "url": ""}
     assert client.post("/api/data/builder", json=request).status_code == 403
-    response = client.post("/api/data/builder", json=request,
-                           headers={"X-Token": server_state.TOKEN})
-    assert response.status_code == 200 and response.json == oc.source_index()
-    report = response.json
-    assert report["kind"] == "source-index"
-    assert len({s["id"] for s in report["sources"]}) == len(report["sources"]) == 5
-    for source in report["sources"]:
-        assert cb.url_host(source["index_url"])
-        assert "eligible" not in source
-    assert "not an eligible" in next(s["note"] for s in report["sources"] if s["id"] == "commoncrawl")
+    response = client.post("/api/data/builder", json=request, headers={"X-Token": server_state.TOKEN})
+    assert response.status_code == 200 and response.json == german_commons.summary()
+    report=response.json
+    assert report["kind"]=="german-commons" and report["files"]==348
+    assert report["revision"]==german_commons.REVISION
     assert agent_tns.classify_tns_command("tns corpus inspect")["mode"] == "read"
-    for source in report["sources"]:
-        assert agent_tns.classify_tns_command("tns corpus inspect " + source["index_url"])["mode"] == "write"
-    assert server_agent._agent_tool_tns({"command": "tns corpus inspect"}) == report
+    assert agent_tns.classify_tns_command("tns corpus inspect https://example.org/croissant.json")["mode"] == "write"
+    assert server_agent._agent_tool_tns({"command":"tns corpus inspect"})==report
 
 
 def test_catalogue_page_retains_full_pins_and_total():

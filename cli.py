@@ -1100,10 +1100,10 @@ def cmd_corpus(args):
             if args.offset is not None:payload["offset"]=args.offset
             if args.limit is not None:payload["limit"]=args.limit
         elif act=="build":
-            sources=json.loads(args.sources_json) if args.sources_json else [{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}]
+            sources=json.loads(args.sources_json) if args.sources_json else ([{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}] if args.wiki else [{"kind":"german-commons","domain":args.domain}])
             target=round(args.target_gb*1e9)
             limit=round(args.download_gb*1e9) if args.download_gb is not None else min(64*1024**3,max(512*1024**2,target*8))
-            payload["spec"]={"target_bytes":target,"max_download_bytes":limit,"language":args.language,"sources":sources,"worker":args.worker,"preserve_mix":args.preserve_mix or any(isinstance(x,dict) and x.get("kind")=="open" for x in sources)}
+            payload["spec"]={"target_bytes":target,"max_download_bytes":limit,"language":args.language,"sources":sources,"worker":args.worker,"preserve_mix":args.preserve_mix or any(isinstance(x,dict) and x.get("kind") in ("open","german-commons") for x in sources)}
         elif act=="prepare":
             if args.worker:payload["worker"]=args.worker
             if args.target_gb is not None:payload["target_bytes"]=round(args.target_gb*1e9)
@@ -1853,7 +1853,8 @@ def build_parser():
     cb.add_argument("--download-gb",type=float,default=None)
     cb.add_argument("--worker",default=None)
     cb.add_argument("--language",default="de")
-    cb.add_argument("--wiki",default="dewiki")
+    cb.add_argument("--wiki",default=None)
+    cb.add_argument("--domain",choices=("balanced","all","legal","political","cultural","scientific","economic","news"),default="balanced")
     cb.add_argument("--date",default="latest")
     cb.add_argument("--sources-json",default="")
     cb.add_argument("--preserve-mix",action="store_true")
@@ -1863,7 +1864,7 @@ def build_parser():
     cp.add_argument("--download-gb",type=float,default=None)
     cp.add_argument("--worker",default=None)
     cp.set_defaults(func=cmd_corpus)
-    ci=corpus_sub.add_parser("inspect",help="List known endpoints or inspect anonymous Croissant/CKAN metadata")
+    ci=corpus_sub.add_parser("inspect",help="Inspect the pinned German Commons inventory (legacy URL inspection is supported)")
     ci.add_argument("catalog_url", nargs="?", default="")
     ci.add_argument("--query",default="")
     ci.add_argument("--text-field",default="text")
