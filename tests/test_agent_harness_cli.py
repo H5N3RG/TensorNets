@@ -299,6 +299,10 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
         # help, status, config get, presets, workers, runs, index, hf presets, hf manifest
         h = self._run_tns("tns help")
         self.assertIn("=== TensorNets `tns` CLI Manual ===", h["manual"])
+        self.assertLess(len(json.dumps(h)), agent.MAX_TOOL_RESULT_CHARS)
+        scoped = self._run_tns("tns help arch")
+        self.assertTrue(scoped["commands"])
+        self.assertTrue(all(c["topic"] == "arch" for c in scoped["commands"]))
 
         st = self._run_tns("tns status")
         self.assertIn("preset", st)
@@ -324,6 +328,12 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
 
         dis = self._run_tns("tns worker disable local")
         self.assertFalse(dis["enabled"])
+        reenabled = self._run_tns("tns worker set local --enabled --slots expert0")
+        self.assertTrue(reenabled["enabled"])
+        self.assertEqual(reenabled["slot_name"], "expert0")
+        disabled = self._run_tns("tns worker set local --disabled")
+        self.assertFalse(disabled["enabled"])
+
 
         # Config set: shorthand key, preset, and json
         self._run_tns("tns config set n_layers=6 d_model=128")
@@ -631,3 +641,27 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_canonical_worker_aliases_and_compact_discovery():
+    assert len(agent_tns.list_commands()) == 40
+    assert len(agent_tns.build_tns_index()) < 1000
+    assert agent_tns.parse_tns_command("tns worker set local --enabled --slots 0")["args"] == agent_tns.parse_tns_command("tns worker enable local --slots 0")["args"]
+    assert agent_tns.parse_tns_command("tns worker slots local 0")["command_id"] == "worker set"
+    assert agent_tns.parse_tns_command("tns worker disable local")["args"]["enabled"] is False
+    for cmd in ("tns worker set local", "tns worker set local --enabled --disabled", "tns worker set local --slots ''"):
+        assert not agent_tns.classify_tns_command(cmd)["valid"]
+    assert agent_tns.classify_tns_command("tns worker set local --disabled")["mode"] == "write"
+    assert agent_tns.classify_tns_command("tns corpus inspect")["mode"] == "read"
+    for cmd in ("tns corpus inspect https://example.org/croissant.json --limit 0", "tns corpus inspect https://example.org/croissant.json --offset -1"):
+        assert not agent_tns.classify_tns_command(cmd)["valid"]
+
+
+def test_truncated_result_is_valid_json_and_bounded():
+    data = {"rows": ['\"\\\n' * 10000]}
+    result = agent._truncate_json(data)
+    assert len(result) <= agent.MAX_TOOL_RESULT_CHARS
+    obj = json.loads(result)
+    assert obj["truncated"] and obj["original_chars"] > len(result)
+    assert obj["preview"]
+    assert json.loads(agent._truncate_json({"ok": True})) == {"ok": True}

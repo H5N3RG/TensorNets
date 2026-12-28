@@ -130,7 +130,7 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "or starting/stopping training), explain clearly what will change and why. Be concise, accurate, and practical. "
     "Full training workflow: "
     "1) Inspect fleet and readiness with `tns workers`, `tns preflight`, and `tns config get`. "
-    "If a worker is disabled or has no slot, use `tns worker enable local --slots all` or `tns worker slots <worker> <slot>`. "
+    "If a worker is disabled or has no slot, use `tns worker set local --enabled --slots all` or `tns worker set <worker> --slots <slot>`. "
     "2) Configure architecture with `tns presets`, `tns config set`, or `tns arch inspect/use`. For data, list known public endpoints with `tns corpus inspect`, then inspect a URL and prepare selected licensed resources. "
     "For optional legacy Hub sources use prepared mode, then `tns corpus prepare`, wait for the background job, "
     "and `tns corpus activate <build_id>`. Verify preflight before starting training. Do not retry legacy direct Hub streams on GPU workers. "

@@ -72,3 +72,22 @@ CLI: for example its start/stop manage the service, not training jobs.
 No existing command is removed by the source-directory increment. The
 consolidation above is a proposed follow-up; measure compatibility and
 regression coverage before any migration.
+
+## Implemented consolidation
+
+After the source directory increment, the agent has **40 canonical commands**
+(22 READ, 18 WRITE/EXTERNAL at registry level) and 12 compatibility aliases.
+Architecture inspect now owns the six identical preview operations; create
+owns import. Worker set replaces enable/disable/slots with one transactional
+assignment; old syntax maps to the same handler. Terminal arch export retains
+its bare JSON output. Existing APIs accept legacy action names.
+
+The per-model-call capability map is 723 characters instead of the baseline
+7,309-character manual; detailed usage is available on demand. Topic help
+returns scoped command metadata, default help avoids repeating descriptions,
+and oversized results have an explicit, valid JSON truncation envelope.
+Catalogue previews support bounded pages (eight entries by default in the
+agent). No training stage, provider, approval gate or event behavior was
+removed. The MCP and human service CLI retain their existing contracts;
+cross-domain config transactions and deeper protocol unification remain
+separate follow-up work.

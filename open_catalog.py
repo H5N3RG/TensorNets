@@ -301,13 +301,22 @@ def inspect(url,query="",text_field="text",*,fetcher=None):
     return report
 
 
-def preview(url,query="",text_field="text",*,fetcher=None):
+def preview(url,query="",text_field="text",*,fetcher=None,offset=0,limit=MAX_SELECTION):
+    if type(offset) is not int or not 0 <= offset <= MAX_FILES:
+        raise ValueError("Invalid metadata page offset")
+    if type(limit) is not int or not 1 <= limit <= MAX_SELECTION:
+        raise ValueError("Invalid metadata page size")
     result=inspect(url,query,text_field,fetcher=fetcher)
-    # Keep responses bounded for the panel and for agent context.
-    if "files" in result and len(result["files"])>MAX_SELECTION:
-        result["file_count"]=len(result["files"])
-        result["files"]=result["files"][:MAX_SELECTION]
-        result["truncated"]=True
+    key = "files" if "files" in result else ("datasets" if "datasets" in result else "")
+    if key:
+        rows = result[key]
+        total = len(rows)
+        if offset or total > limit:
+            result["file_count" if key == "files" else "page_dataset_count"] = total
+            result[key] = rows[offset:offset+limit]
+            result["offset"] = offset
+            result["next_offset"] = offset+limit if offset+limit < total else None
+            result["truncated"] = offset > 0 or offset+limit < total
     return result
 
 

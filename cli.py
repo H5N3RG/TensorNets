@@ -1097,6 +1097,8 @@ def cmd_corpus(args):
         payload={"action":"start" if act=="build" else act}
         if act=="inspect":
             payload.update(url=args.catalog_url,query=args.query,text_field=args.text_field)
+            if args.offset is not None:payload["offset"]=args.offset
+            if args.limit is not None:payload["limit"]=args.limit
         elif act=="build":
             sources=json.loads(args.sources_json) if args.sources_json else [{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}]
             target=round(args.target_gb*1e9)
@@ -1865,6 +1867,8 @@ def build_parser():
     ci.add_argument("catalog_url", nargs="?", default="")
     ci.add_argument("--query",default="")
     ci.add_argument("--text-field",default="text")
+    ci.add_argument("--offset",type=int,default=None)
+    ci.add_argument("--limit",type=int,default=None)
     ci.set_defaults(func=cmd_corpus)
     cs=corpus_sub.add_parser("status")
     cs.add_argument("--id",default="")
@@ -1894,7 +1898,7 @@ def build_parser():
             if not command["id"].startswith("arch "):
                 continue
             action = command["id"].split(" ", 1)[1]
-            parser = arch_sub.add_parser(action, help=command["summary"], description=command["summary"])
+            parser = arch_sub.add_parser(action, aliases=[a.split(" ", 1)[1] for a in command.get("aliases", [])], help=command["summary"], description=command["summary"])
             agent_tns.add_arch_arguments(parser, action, allow_file=True)
             parser.add_argument("--url", default="", help="Coordinator URL (defaults to local instance)")
             parser.add_argument("--json", action="store_true", help="Print JSON (default)")

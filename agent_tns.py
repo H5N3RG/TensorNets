@@ -31,9 +31,10 @@ _MAX_COMMAND_LEN = 4096
 # Declarative architecture documents can be larger than ordinary single commands.
 _MAX_ARCH_COMMAND_LEN = 65_536
 _MAX_ARCH_SPEC_BYTES = 1_048_576
-_ARCH_ACTIONS = ("list", "inspect", "create", "import", "edit", "validate", "resolve", "estimate", "export", "plan", "use")
-_ARCH_WRITES = frozenset({"create", "import", "edit", "use"})
-_ARCH_SAVES = frozenset({"create", "import", "edit"})
+_ARCH_ALIASES = {a: "inspect" for a in ("validate", "resolve", "estimate", "export", "plan")}
+_ARCH_ALIASES["import"] = "create"
+_ARCH_ACTIONS = ("list", "inspect", "create", "edit", "use", *_ARCH_ALIASES)
+_ARCH_SAVES = frozenset({"create", "edit"})
 
 # Secret patterns that must never appear in tns command outputs or error messages.
 _SECRET_VALUE_RE = re.compile(
@@ -230,8 +231,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect actual clean corpus size and background acquisition progress."},
     {"id":"corpus inspect","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus inspect [<public HTTPS catalogue or manifest URL>] [--query <query>] [--text-field <column>]",
-     "summary":"Without a URL, list known source endpoints locally (READ). With a URL, inspect anonymous Croissant/CKAN metadata (EXTERNAL). No file acquisition."},
+     "usage":"tns corpus inspect [<public HTTPS catalogue or manifest URL>] [--query <query>] [--text-field <column>] [--offset <n>] [--limit <n>]",
+     "summary":"Without a URL, list known source endpoints locally (READ). With a URL, inspect anonymous Croissant/CKAN metadata (EXTERNAL). Page resources with next_offset; default 8. No file acquisition."},
     {"id":"corpus prepare","mode":"write","external":True,"topic":"corpus","aliases":(),
      "usage":"tns corpus prepare [--target-gb <clean GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
      "summary":"Prepare the saved source mix through distributed pinned acquisition (including optional legacy Hub). Wait for completion, then activate. No training starts."},
@@ -249,31 +250,15 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"arch list","mode":"read","topic":"arch","aliases":(),
      "usage":"tns arch list",
      "summary":"List built-in architecture profiles, saved definitions, registry components and active specification."},
-    {"id":"arch inspect","mode":"read","topic":"arch","aliases":(),
+    {"id":"arch inspect","mode":"read","topic":"arch",
+     "aliases":tuple("arch "+a for a,t in _ARCH_ALIASES.items() if t=="inspect"),
      "usage":"tns arch inspect [<id> | --spec '<JSON>']",
-     "summary":"Inspect the active, saved or inline declarative architecture and its compatibility plan.",
-     "details":"Without a selector, previews use the active architecture. --spec accepts only a quoted JSON object; agent commands cannot read local files."},
-    {"id":"arch validate","mode":"read","topic":"arch","aliases":(),
-     "usage":"tns arch validate [<id> | --spec '<JSON>']",
-     "summary":"Validate a candidate using the shared architecture resolver, without allocating model weights."},
-    {"id":"arch resolve","mode":"read","topic":"arch","aliases":(),
-     "usage":"tns arch resolve [<id> | --spec '<JSON>']",
-     "summary":"Resolve a declarative specification into canonical architecture and manifest."},
-    {"id":"arch estimate","mode":"read","topic":"arch","aliases":(),
-     "usage":"tns arch estimate [<id> | --spec '<JSON>']",
-     "summary":"Calculate analytical parameter counts and resource estimates via the architecture core."},
-    {"id":"arch plan","mode":"read","topic":"arch","aliases":(),
-     "usage":"tns arch plan [<id> | --spec '<JSON>']",
-     "summary":"Preview a compatible training/partition plan and unsupported-topology reasons; does not launch training."},
-    {"id":"arch export","mode":"read","topic":"arch","aliases":(),
-     "usage":"tns arch export [<id> | --spec '<JSON>']",
-     "summary":"Return a JSON architecture definition suitable for import; no filesystem writes."},
-    {"id":"arch create","mode":"write","topic":"arch","aliases":(),
+     "summary":"Validate and resolve the architecture; return its specification, manifest, parameter/resource estimates and partition plan.",
+     "details":"Without a selector, use the active architecture. --spec accepts only a quoted JSON object. Compatibility aliases: tns arch validate, tns arch resolve, tns arch estimate, tns arch plan, tns arch export. The ordinary CLI still exports bare JSON via its export alias."},
+    {"id":"arch create","mode":"write","topic":"arch","aliases":("arch import",),
      "usage":"tns arch create <id> --spec '<JSON>'",
-     "summary":"Save a new validated architecture definition; does not activate or train it."},
-    {"id":"arch import","mode":"write","topic":"arch","aliases":(),
-     "usage":"tns arch import <id> --spec '<JSON>'",
-     "summary":"Import a declarative architecture or raw Hugging Face config JSON; no downloads or remote code."},
+     "summary":"Save a new validated native or supported declarative Hugging Face architecture definition; no downloads, activation or training.",
+     "details":"Compatibility alias: tns arch import."},
     {"id":"arch edit","mode":"write","topic":"arch","aliases":(),
      "usage":"tns arch edit <id> --spec '<JSON>'",
      "summary":"Save a revised architecture definition; existing runs remain pinned.",
@@ -317,28 +302,13 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "details": "Shorthand keys: n_layers, d_model, n_heads, n_kv_heads, ctx_len, arch_type, lr, batch_size, steps, experts, data_provider, device, precision, or full dotted keys.",
     },
     {
-        "id": "worker enable",
+        "id": "worker set",
         "mode": "write",
         "topic": "workers",
-        "aliases": (),
-        "usage": "tns worker enable <id_or_name> [--slots <slots>]",
-        "summary": "Enable a worker (use 'local' for local worker) and optionally assign its slot.",
-    },
-    {
-        "id": "worker disable",
-        "mode": "write",
-        "topic": "workers",
-        "aliases": (),
-        "usage": "tns worker disable <id_or_name>",
-        "summary": "Disable a worker.",
-    },
-    {
-        "id": "worker slots",
-        "mode": "write",
-        "topic": "workers",
-        "aliases": (),
-        "usage": "tns worker slots <id_or_name> <slot_or_count>",
-        "summary": "Assign expert slot to a worker (e.g. expert0, 0, all, or slot count).",
+        "aliases": ("worker enable", "worker disable", "worker slots"),
+        "usage": "tns worker set <id_or_name> [--enabled | --disabled] [--slots <slots>]",
+        "summary": "Change a worker's enabled state and/or slot in one assignment. Slots alone enable the worker as before.",
+        "details": "Use local or a registered worker name. Compatibility: tns worker enable <worker> [--slots <slots>], tns worker disable <worker>, tns worker slots <worker> <slot>."
     },
     {
         "id": "hf use",
@@ -429,8 +399,10 @@ class _SafeArgumentParser(argparse.ArgumentParser):
         raise TnsParseError(f"{msg}. Run 'tns help {self._tns_topic}' for usage.")
 
 
-def list_commands() -> List[Dict[str, Any]]:
+def list_commands(topic: str = "") -> List[Dict[str, Any]]:
     """Return serializable metadata for every registered tns command."""
+    t = str(topic or "").strip().lower()
+    selected = [c for c in COMMAND_REGISTRY if c["topic"] == t] if t in TOPICS else ([_COMMAND_LOOKUP[t]] if t in _COMMAND_LOOKUP else ([] if t else COMMAND_REGISTRY))
     return [
         {
             "id": c["id"],
@@ -440,8 +412,19 @@ def list_commands() -> List[Dict[str, Any]]:
             "usage": c["usage"],
             "summary": c["summary"],
         }
-        for c in COMMAND_REGISTRY
+        for c in selected
     ]
+
+
+def build_tns_index() -> str:
+    """Small capability map for every model call; resolve flag grammar on demand."""
+    lines = ["=== TensorNets `tns` CLI Manual ===",
+             "Use tns with one command string; no shell or chaining. READ is automatic; writes and external operations require approval in Ask mode.",
+             "Use tns help <topic> or tns help <command> for exact options."]
+    for topic in TOPICS:
+        names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
+        lines.append(f"{topic}: {names}")
+    return "\n".join(lines)
 
 
 def build_tns_manual(topic: str = "") -> str:
@@ -582,10 +565,16 @@ def _check_shell_safety(raw: str) -> None:
         i += 1
 
 
+def canonical_arch_action(action):
+    """Normalize legacy spellings shared by CLI, harness and coordinator."""
+    return _ARCH_ALIASES.get(action, action)
+
+
 def add_arch_arguments(parser, action: str, *, allow_file=False):
     """Common CLI/harness argument grammar; no architecture validation here."""
     if action not in _ARCH_ACTIONS:
         raise TnsParseError("Unknown architecture action.")
+    action = canonical_arch_action(action)
     parser.allow_abbrev = False
     if action == "list":
         return
@@ -625,6 +614,7 @@ def arch_payload(action: str, args: dict, *, allow_file=False) -> dict:
     """Normalize selectors and inline JSON to the shared /api/arch envelope."""
     if action not in _ARCH_ACTIONS:
         raise TnsParseError("Unknown architecture action.")
+    action = canonical_arch_action(action)
     payload = {"action": action}
     if action == "list":
         return payload
@@ -704,6 +694,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("catalog_url", nargs="?", default="")
         p.add_argument("--query",default="")
         p.add_argument("--text-field",default="text")
+        p.add_argument("--offset",type=int,default=0)
+        p.add_argument("--limit",type=int,default=8)
     elif cmd_id == "corpus prepare":
         p.add_argument("--target-gb",type=float,default=None)
         p.add_argument("--download-gb",type=float,default=None)
@@ -749,6 +741,12 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("pairs", nargs="*", default=[])
         p.add_argument("--preset", default="")
         p.add_argument("--json", dest="json_patch", default="")
+    elif cmd_id == "worker set":
+        p.add_argument("worker_id")
+        group=p.add_mutually_exclusive_group()
+        group.add_argument("--enabled", dest="enabled", action="store_true", default=None)
+        group.add_argument("--disabled", dest="enabled", action="store_false")
+        p.add_argument("--slots", default=None)
     elif cmd_id == "worker enable":
         p.add_argument("worker_id")
         p.add_argument("--slots", default=None)
@@ -807,6 +805,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
 
     head = tokens[0].lower()
     spec = None
+    matched_id = head
     rest: List[str] = []
 
     # Try two-word command first if head is a known group prefix or has a matching 2-word entry.
@@ -814,6 +813,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
         two = f"{head} {tokens[1].lower()}"
         if two in _COMMAND_LOOKUP:
             spec = _COMMAND_LOOKUP[two]
+            matched_id = two
             rest = tokens[2:]
 
     if spec is None and head in _COMMAND_LOOKUP:
@@ -840,7 +840,8 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     if mode not in ("read", "write"):
         mode = "write"
 
-    parser = _build_subparser(cmd_id, topic)
+    grammar_id = matched_id if matched_id in ("worker enable", "worker disable", "worker slots") else cmd_id
+    parser = _build_subparser(grammar_id, topic)
     try:
         ns = parser.parse_args(rest)
     except argparse.ArgumentError as ex:
@@ -852,8 +853,11 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}
-    elif cmd_id == "corpus inspect" and not parsed_args.get("catalog_url"):
-        mode = "read"
+    elif cmd_id == "corpus inspect":
+        if not 0 <= parsed_args["offset"] <= 8192 or not 1 <= parsed_args["limit"] <= 32:
+            raise TnsParseError("Invalid metadata page; use offset 0..8192 and limit 1..32. Run 'tns help corpus' for usage.")
+        if not parsed_args.get("catalog_url"):
+            mode = "read"
     elif cmd_id == "infer":
         parsed_args["prompt"] = " ".join(parsed_args["prompt"]).strip()
         if not parsed_args["prompt"]:
@@ -900,11 +904,25 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
             if not isinstance(patch_obj, dict):
                 raise TnsParseError("--json must be a JSON object. Run 'tns help config' for usage.")
         parsed_args = {"updates": kv_updates, "preset": preset, "json_patch": patch_obj}
-    elif cmd_id == "worker enable":
+    elif cmd_id == "worker set":
+        if grammar_id == "worker enable":
+            parsed_args["enabled"] = True
+        elif grammar_id == "worker disable":
+            parsed_args["enabled"] = False
+        elif grammar_id == "worker slots":
+            parsed_args["slots"] = parsed_args.pop("slot")
+            parsed_args["enabled"] = True
         raw_slots = parsed_args.get("slots")
         if raw_slots is not None:
             parts = [s.strip() for s in str(raw_slots).split(",") if s.strip()]
-            parsed_args["slots"] = parts if len(parts) > 1 else (parts[0] if parts else None)
+            if not parts:
+                raise TnsParseError("Slots must not be empty. Run 'tns help workers' for usage.")
+            parsed_args["slots"] = parts if len(parts) > 1 else parts[0]
+        if parsed_args.get("enabled") is None and raw_slots is None:
+            raise TnsParseError("Specify --enabled, --disabled or --slots. Run 'tns help workers' for usage.")
+        if parsed_args.get("enabled") is None:
+            # Preserve the historical behavior of assigning slots.
+            parsed_args["enabled"] = True
     elif cmd_id == "metrics":
         if parsed_args.get("limit") is not None and parsed_args["limit"] < 1:
             raise TnsParseError("--limit must be >= 1. Run 'tns help runs' for usage.")
@@ -1004,12 +1022,16 @@ def dispatch_tns_command(
 
     if cmd_id == "help":
         topic = parsed["args"].get("topic", "")
+        commands = list_commands(topic)
+        if not topic:
+            # The full text already includes descriptions/usage. Avoid transmitting it twice.
+            commands = [{k: c[k] for k in ("id", "mode", "topic", "aliases")} for c in commands]
         result = {
             "command": parsed["normalized"],
             "mode": "read",
             "manual": build_tns_manual(topic),
             "topics": list(TOPICS),
-            "commands": list_commands(),
+            "commands": commands,
         }
         return sanitize_output(result, extra_secrets=extra_secrets)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from flask import request
 import architecture
+from agent_tns import canonical_arch_action
 import config
 import corpus_builder
 import server_auth
@@ -63,7 +64,7 @@ def _row(id,info):
 
 def dispatch(payload):
     if not isinstance(payload,dict):raise ValueError("Architecture request must be an object")
-    action=payload.get("action","list");id=payload.get("id");spec=payload.get("spec")
+    action=canonical_arch_action(payload.get("action","list"));id=payload.get("id");spec=payload.get("spec")
     if action=="list":
         profiles=[_row(k,_get(k)) for k in architecture.profiles()]
         with _lock:
@@ -75,9 +76,9 @@ def dispatch(payload):
                         except (ValueError,OSError,KeyError):continue
         with server_state.lock:active=architecture.from_training(server_state.settings["training"])
         return {"profiles":profiles,"saved":rows,"components":architecture.component_catalog(),"active":active}
-    if action in ("inspect","resolve","validate","estimate","plan","export"):
+    if action == "inspect":
         return _get(id,spec)
-    if action in ("create","import","edit"):
+    if action in ("create","edit"):
         name=_id(id)
         if name in architecture.profiles():raise ValueError("Built-in profiles are immutable; save a new ID")
         if spec is None:raise ValueError("A specification is required")

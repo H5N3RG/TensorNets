@@ -48,15 +48,18 @@ def test_arch_registry_classification(action, args, mode):
     classified = agent_tns.classify_tns_command(raw)
     assert classified["valid"]
     assert classified["mode"] == mode
-    assert classified["command_id"] == f"arch {action}"
+    canonical = agent_tns.canonical_arch_action(action)
+    assert classified["command_id"] == f"arch {canonical}"
     assert f"tns arch {action}" in agent_tns.build_tns_manual("arch")
     payload = agent_tns.parse_tns_command(raw)["args"]
-    assert payload["action"] == action
+    assert payload["action"] == canonical
     if args:
         assert payload["id"] == "demo"
     if "--spec" in args:
         assert payload["spec"] == json.loads(args[-1])
-    assert f"arch {action}" in server_agent._TNS_HANDLERS
+    assert f"arch {canonical}" in server_agent._TNS_HANDLERS
+    if action != canonical:
+        assert f"arch {action}" not in server_agent._TNS_HANDLERS
 
 
 @pytest.mark.parametrize("raw", [
@@ -161,7 +164,7 @@ def test_cli_export_file_roundtrip_never_sends_file_path(architecture_api, capsy
     assert cli.main(["arch", "import", "test-copy", "--file", str(path), "--url", url]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["spec"] == SPEC
-    assert requests[-1] == {"action": "import", "id": "test-copy", "spec": SPEC}
+    assert requests[-1] == {"action": "create", "id": "test-copy", "spec": SPEC}
     assert str(path) not in json.dumps(requests)
 
 
@@ -218,7 +221,7 @@ def test_arch_writes_are_approval_gated_in_real_harness(architecture_api, monkey
             time.sleep(.02)
         pytest.fail(f"Session did not reach {status}: {h.get_session(sid)}")
     s = wait("awaiting_approval")
-    assert received == [{"action": "validate", "spec": SPEC}]
+    assert received == [{"action": "inspect", "spec": SPEC}]
     assert s["pending_approval"]["command"] == "tns arch use demo"
     h.approve_tool(sid, True, approval_id=s["pending_approval"]["approval_id"])
     done = wait("idle")

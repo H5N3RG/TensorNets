@@ -97,7 +97,7 @@ def test_api_and_harness_inspect_are_admin_and_external(monkeypatch):
     import server,server_state,server_agent,agent_tns
     origin,_,_=fixture()
     real=oc.preview
-    monkeypatch.setattr(oc,"preview",lambda url,query="",text_field="text":real(url,query,text_field,fetcher=factory(origin)({"catalog.example.org"})))
+    monkeypatch.setattr(oc,"preview",lambda url,query="",text_field="text",**page:real(url,query,text_field,fetcher=factory(origin)({"catalog.example.org"}),**page))
     client=server.app.test_client();hdr={"X-Token":server_state.TOKEN}
     assert client.post("/api/data/builder",json={"action":"inspect","url":URL}).status_code==403
     res=client.post("/api/data/builder",headers=hdr,json={"action":"inspect","url":URL,"text_field":"body"})
@@ -183,3 +183,16 @@ def test_bootstrap_index_api_and_agent_no_network(monkeypatch):
     for source in report["sources"]:
         assert agent_tns.classify_tns_command("tns corpus inspect " + source["index_url"])["mode"] == "write"
     assert server_agent._agent_tool_tns({"command": "tns corpus inspect"}) == report
+
+
+def test_catalogue_page_retains_full_pins_and_total():
+    origin, _, _ = fixture()
+    fetcher = factory(origin)({"catalog.example.org"})
+    full = oc.preview(URL, text_field="body", fetcher=fetcher)
+    first = oc.preview(URL, text_field="body", fetcher=fetcher, offset=0, limit=2)
+    second = oc.preview(URL, text_field="body", fetcher=fetcher, offset=first["next_offset"], limit=2)
+    assert first["file_count"] == 4 and first["eligible_count"] == full["eligible_count"]
+    assert first["files"] + second["files"] == full["files"]
+    assert second["next_offset"] is None
+    with pytest.raises(ValueError, match="page size"):
+        oc.preview(URL, fetcher=fetcher, limit=0)

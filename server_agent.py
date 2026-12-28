@@ -388,7 +388,7 @@ def _parse_slot_request(slots, n_exp):
     return "keep", None
 
 
-def _set_worker_enabled_impl(args, *, keep_enabled_if_omitted=False):
+def _agent_tool_set_worker_enabled(args):
     a = args or {}
     name = _resolve_worker_id(a.get("worker_id", a.get("worker", a.get("name"))))
     enabled = a.get("enabled")
@@ -409,10 +409,7 @@ def _set_worker_enabled_impl(args, *, keep_enabled_if_omitted=False):
             raise RuntimeError(f"Worker '{name}' is still training; stop it before changing its assignment.")
         pref = dict(server_state.settings["workers"][name])
         if enabled is None:
-            enabled = bool(pref.get("enabled")) if keep_enabled_if_omitted else True
-            if keep_enabled_if_omitted and not enabled:
-                # Assigning slots to a disabled worker enables it so the assignment takes effect.
-                enabled = True
+            enabled = True
         mode, slot = _parse_slot_request(slots, n_exp)
         current = pref.get("slot")
         if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
@@ -465,17 +462,6 @@ def _set_worker_enabled_impl(args, *, keep_enabled_if_omitted=False):
             + (f" with expert slot {new_slot}." if new_slot is not None else " without a slot.")
         ),
     }
-
-
-def _agent_tool_set_worker_enabled(args):
-    return _set_worker_enabled_impl(args)
-
-
-def _agent_tool_assign_worker_slots(args):
-    a = dict(args or {})
-    if "slots" not in a and "slot" not in a:
-        raise ValueError("slots is required (list of slot names such as ['trunk', 'baseline', 'expert0'], or 'all').")
-    return _set_worker_enabled_impl(a, keep_enabled_if_omitted=True)
 
 
 def _corpus_status(training):
@@ -1016,13 +1002,6 @@ def _tns_wait(args):
     }
 
 
-def _tns_worker_slots(args):
-    a = args or {}
-    wid = a.get("worker_id")
-    raw_slot = str(a.get("slot") or "").strip()
-    return _agent_tool_assign_worker_slots({"worker_id": wid, "slots": raw_slot})
-
-
 def _tns_metrics(args):
     a = args or {}
     res = _agent_tool_get_run_metrics({"run_id": a.get("run_id") or ""})
@@ -1428,7 +1407,7 @@ def _tns_files_delete(args):
 
 def _tns_corpus_inspect(args):
     a=args or {}
-    return _internal_api("POST","/api/data/builder",{"action":"inspect","url":a.get("catalog_url",""),"query":a.get("query",""),"text_field":a.get("text_field","text")})
+    return _internal_api("POST","/api/data/builder",{"action":"inspect","url":a.get("catalog_url",""),"query":a.get("query",""),"text_field":a.get("text_field","text"),"offset":a.get("offset",0),"limit":a.get("limit",8)})
 
 
 def _tns_corpus_build(args):
@@ -1477,16 +1456,7 @@ _TNS_HANDLERS = {
     "config get": _agent_tool_get_training_config,
     "config set": _tns_config_set,
     "workers": _agent_tool_list_workers,
-    "worker enable": lambda a: _agent_tool_set_worker_enabled({
-        "worker_id": a.get("worker_id"),
-        "enabled": True,
-        "slots": a.get("slots"),
-    }),
-    "worker disable": lambda a: _agent_tool_set_worker_enabled({
-        "worker_id": a.get("worker_id"),
-        "enabled": False,
-    }),
-    "worker slots": _tns_worker_slots,
+    "worker set": _agent_tool_set_worker_enabled,
     "runs": _agent_tool_list_runs,
     "metrics": _tns_metrics,
     "logs": _agent_tool_get_logs,

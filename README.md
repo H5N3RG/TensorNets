@@ -369,6 +369,28 @@ Per-run JSONL is bounded by the existing log retention limit. The worker's
 diagnostic buffer is bounded too; events may be lost after a sudden process
 exit, so consult local stdout for the last emitted phase if necessary.
 
+### Agent command surface
+
+The built-in agent exposes one in-process `tns(command)` tool, with 40 canonical
+commands (22 READ, 18 WRITE/EXTERNAL at registry level) plus 12 compatibility
+aliases. Its compact capability index is loaded automatically. Use
+`tns help <topic>` for actual argument grammar, or `tns help <command>` for a
+specific operation. For example, inside the agent:
+
+```text
+tns help workers
+tns worker set local --enabled --slots all
+tns worker set local --disabled
+tns arch inspect native-modern
+tns corpus inspect
+```
+
+Old worker enable/disable/slots commands still work. The separate terminal CLI
+manages the service with start/stop, while agent start/stop manage training jobs.
+The external MCP server remains a separate, smaller compatibility interface.
+See [harness inventory](docs/harness-audit.md) for the consolidation and remaining
+protocol differences.
+
 ### Open corpus acquisition: Croissant and CKAN
 
 Under **Training data → Remote datasets → Open data sources**, enter a public
@@ -414,6 +436,9 @@ tns corpus inspect https://ckan.govdata.de/api/3/action/package_search --query K
 tns corpus inspect 'https://example.org/croissant.json' --text-field text
 ```
 
+The agent receives eight catalogue entries per page by default. Follow the
+returned `next_offset` with `--offset`, or request fewer entries with `--limit`
+if the result is too large; CKAN search also supplies the next catalogue URL.
 Choose the returned eligible resource IDs and pins (the inspected text field
 must match). The JSON used by `tns corpus build --sources-json` can contain
 several open sources and Wikimedia sources:
@@ -608,17 +633,17 @@ tns arch list
 tns arch inspect native-modern
 tns arch export native-custom > architecture.json
 tns arch create experiment --file architecture.json
-tns arch validate experiment
-tns arch estimate experiment
-tns arch plan experiment
+tns arch inspect experiment # validation, resolved spec, resource estimate, partition plan
 tns arch edit experiment --file architecture.json
 tns arch inspect experiment@1
 tns arch use experiment
 ```
 
 All responses are JSON; `arch export` on the shell emits a reimportable spec.
-Mutation commands are WRITE actions in Ask mode. Use `arch import` for JSON
-TNS or supported Hugging Face configuration data (not Python code).
+Mutation commands are WRITE actions in Ask mode. Use `arch create` for JSON
+TNS or supported Hugging Face configuration data (not Python code). Legacy
+`arch validate/resolve/estimate/plan/export` and `arch import` remain compatible aliases;
+`arch export` on the terminal preserves the bare JSON format.
 The active model is also editable through existing training controls; old
 architecture hashes remain byte-for-byte compatible. Each new run pins
 `architecture-manifest.json` (schema, component registry, resolved components,
