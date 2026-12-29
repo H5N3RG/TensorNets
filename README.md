@@ -464,8 +464,15 @@ Executable profiles:
   Per-layer overrides may vary norm, activation, attention, FFN width,
   epsilon and biases; the positional encoding and hidden size remain shared.
   Custom workers require protocol 4 (update every node).
+- **Native Dense** is a genuine zero-expert strategy on the native classic,
+  modern or custom Transformer. The modern BPE reference profile
+  `native-dense` is trainable; no expert slot, router, comparison baseline or
+  expert merge is needed. The worker trains the full dense model in one job.
+  Evaluation exports a self-describing Safetensors snapshot. Dense workers
+  require protocol 7; update coordinator and workers together. Existing
+  trunk-expert architecture hashes and checkpoints are unchanged.
 - **HF configuration templates/imports** (Llama, Mistral, Qwen2/Qwen3,
-  GPT-2 and Mixtral) and native dense/layer-MoE/hybrid topology templates
+  GPT-2 and Mixtral) and native layer-MoE/hybrid topology templates
   are explicitly **preview-only**. The resolver validates declared dimensions,
   but will not activate them or execute remote code. A future backend must
   register a factory and a tested partition strategy before it can train.
@@ -473,12 +480,32 @@ Executable profiles:
 
 The native Partition Planner produces a frozen-trunk dependency graph:
 trunk → independent experts → coordinator merge/router, with a separate
-comparison baseline. The current coordinator executes that registered native
-strategy only. Training, inference, evaluation and merged-model reconstruction
+comparison baseline. Dense registers an independent fit → evaluate/export plan. The coordinator
+selects the initial stage and expert dependencies from the pinned plan. Training, inference, evaluation and merged-model reconstruction
 use the Model Factory and the same resolved architecture. The planned artifacts
 describe module-scoped weights and resume-only optimizer state, but the
 existing checkpoint and private swarm transport has **not** yet been migrated
 to separate, content-addressed weight/optimizer shards.
+
+For a native dense run after activating a corpus:
+
+```bash
+tns arch use native-dense
+tns worker set local --enabled --slots dense
+tns preflight
+tns start --type dense --node local --steps 100
+# After the checkpoint is verified:
+tns start --type export
+# Or run both stages automatically:
+tns pipeline --steps 100
+```
+
+The existing native checkpoint transport uses `trunk.pt` and
+`merged.safetensors` for both strategies; dense snapshots contain only
+backbone tensors and no expert or router tensors. The playground labels them
+as Dense model. Recipe keys `steps.trunk`, `lr.trunk`, and `batch_size.trunk`
+control dense pretraining; the panel hides unrelated expert/router settings.
+This is single-worker dense training, not distributed data-parallel training.
 
 CLI / agent examples (the shell also supports `--file path.json`; chat
 uses inline JSON only):

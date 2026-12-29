@@ -242,8 +242,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "write",
         "topic": "core",
         "aliases": (),
-        "usage": "tns start [--preset <name>] [--type <trunk|expert|baseline|merge>] [--node <name>] [--slot <n> | --all] [--steps <n>] [--new-run] [--resume [<run_id>]]",
-        "summary": "Start training (default: trunk). Supports --slot <n> or --all for experts; trunk/baseline starts create a fresh run when artifacts exist unless --resume is given.",
+        "usage": "tns start [--preset <name>] [--type <dense|export|trunk|expert|baseline|merge>] [--node <name>] [--slot <n> | --all] [--steps <n>] [--new-run] [--resume [<run_id>]]",
+        "summary": "Start training (default: trunk; use dense/export for native dense). Supports --slot <n> or --all for experts; trunk/baseline starts create a fresh run when artifacts exist unless --resume is given.",
     },
     {
         "id": "pipeline",
@@ -251,7 +251,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "runs",
         "aliases": (),
         "usage": "tns pipeline [--preset <name>] [--steps <n>] [--new-run] [--resume [<run_id>]] [--no-merge]",
-        "summary": "Run an end-to-end training pipeline: trunk -> all experts (0..N-1) -> merge across available workers.",
+        "summary": "Run the selected native architecture plan: dense fit/export or trunk -> experts -> merge.",
         "details": "Distributes experts automatically across enabled workers (1-worker sequential or multi-worker parallel). Cancel anytime with 'tns stop'.",
     },
     {
@@ -668,7 +668,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--poll", type=float, default=2.0)
     elif cmd_id == "start":
         p.add_argument("--preset", default="")
-        p.add_argument("--type", dest="job_type", default="trunk", choices=("trunk", "expert", "baseline", "merge"))
+        p.add_argument("--type", dest="job_type", default="trunk", choices=("dense", "export", "trunk", "expert", "baseline", "merge"))
         p.add_argument("--node", default="")
         p.add_argument("--slot", type=int, default=None)
         p.add_argument("--all", dest="all_experts", action="store_true", default=False)

@@ -28,7 +28,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 6
+PROTOCOL = 7
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -274,8 +274,8 @@ def run(job):
     training = config.validate_training(job["training"]) if job.get("training") else config.default_training()
     run_id = job.get("run_id")
     pinned=job.get("architecture_manifest")
-    if training["model"]["arch_type"]=="custom" and pinned is None:
-        raise ValueError("Custom architecture requires a pinned architecture manifest")
+    if (training["model"]["arch_type"]=="custom" or not training["experts"]) and pinned is None:
+        raise ValueError("Custom or dense architecture requires a pinned architecture manifest")
     factory=core.ModelFactory(training,manifest=pinned)
     stage_id=f"expert{slot}" if t=="expert" else t
     stage=next((x for x in factory.plan["stages"] if x["id"]==stage_id and x["type"]==t),None)
@@ -316,7 +316,7 @@ def run(job):
     min_lr_ratio = hp.get("min_lr_ratio", 1.0)
 
     shard = job.get("shard")
-    shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else n_experts
+    shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else max(1,n_experts)
     dataset_manifest = job.get("dataset_manifest")
     if isinstance(dataset_manifest, dict) and dataset_manifest.get("schema")==1:
         if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":

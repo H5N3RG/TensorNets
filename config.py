@@ -73,7 +73,7 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "Wait for the background job, "
     "and `tns corpus activate <build_id>`. Verify preflight before starting training. Training uses prepared tiles. "
     "3) Launch training: use `tns pipeline` for a full automated run (trunk -> all experts -> merge across available workers), "
-    "or `tns start` for individual stages (`--type trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
+    "or `tns start` for individual stages (`--type dense|export|trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
     "Run isolation: trunk/baseline starts automatically create a fresh run when the active run already has artifacts; "
     "use `--new-run` to force a new run or `--resume [<run_id>]` to continue from saved checkpoints. "
     "4) Monitor and wait cleanly with `tns wait`, `tns status`, `tns metrics`, and `tns logs` (check `tns logs` and `worker_errors` on failure). "
@@ -422,8 +422,8 @@ def validate_training(raw):
     }
 
     experts = merged.get('experts')
-    if not isinstance(experts, list) or not 1 <= len(experts) <= 64:
-        raise ValueError('training.experts must be a list of 1 to 64 experts.')
+    if not isinstance(experts, list) or not 0 <= len(experts) <= 64:
+        raise ValueError('training.experts must be a list of 0 to 64 experts; an empty list selects native dense.')
     clean_experts = []
     for idx, exp in enumerate(experts):
         if not isinstance(exp, dict):
@@ -1292,7 +1292,7 @@ def schema_fields():
         _field('training.tokenizer.type', 'choice', 'Tokenizer type', 'byte (UTF-8 bytes, 256 vocab) or bpe (subword ByteLevel BPE).', 'advanced', tk['type'], 'tokenizer', choices=list(TOKENIZER_TYPES)),
         _field('training.tokenizer.vocab_size', 'integer', 'Tokenizer vocab size', 'Vocabulary size for BPE tokenization (256 for byte).', 'advanced', tk['vocab_size'], 'tokenizer', min=256, max=1_000_000),
         _field('training.tokenizer.path', 'string', 'Tokenizer path', 'Optional path to a pre-trained tokenizer.json file.', 'advanced', tk['path'], 'tokenizer', max_length=512),
-        _field('training.experts', 'expert_list', 'Experts', 'Ordered list of experts; the list index is the worker slot. CLI accepts comma-separated widths (128,384,896) or a JSON list.', 'beginner', copy.deepcopy(d['experts']), 'experts', min_items=1, max_items=64, item={'name': {'type': 'string', 'max_length': 40}, 'width': {'type': 'integer', 'min': 4, 'max': 65536}}),
+        _field('training.experts', 'expert_list', 'Experts', 'Ordered list of experts; an empty list selects native dense with no worker slots. Otherwise the list index is the worker slot. CLI accepts comma-separated widths (128,384,896) or a JSON list.', 'beginner', copy.deepcopy(d['experts']), 'experts', min_items=0, max_items=64, item={'name': {'type': 'string', 'max_length': 40}, 'width': {'type': 'integer', 'min': 4, 'max': 65536}}),
     ]
     step_help = {
         'trunk': 'Training steps for the shared trunk.',
@@ -1476,7 +1476,10 @@ def reconcile_worker_slots(workers, n):
     out = {}
     for wn, pref in workers.items():
         wp = dict(pref)
-        if wp.get('slot') is not None and wp['slot'] >= n:
+        if n == 0:
+            # Dense trains on any enabled worker; no dummy expert assignment.
+            wp['slot'] = None
+        elif wp.get('slot') is None or wp['slot'] >= n:
             wp['slot'] = None
             wp['enabled'] = False
         out[wn] = wp
@@ -1593,11 +1596,7 @@ def set_value(cfg, key, text):
     section = key.split('.')[0]
     if section == 'training':
         new['training'] = validate_training(new['training'])
-        n = len(new['training']['experts'])
-        for wp in (new.get('workers') or {}).values():
-            if wp.get('slot') is not None and wp['slot'] >= n:
-                wp['slot'] = None
-                wp['enabled'] = False
+        new['workers'] = reconcile_worker_slots(new.get('workers', {}), len(new['training']['experts']))
     elif section == 'hardware':
         field = key.split('.', 1)[1] if '.' in key else ''
         if field not in ('device', 'precision', 'merge_device'):

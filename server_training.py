@@ -153,7 +153,7 @@ def prepare_run_tokenizer(training, run_dir):
         raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
     cp = corpus_path(t)
     if is_prepared_corpus(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
-        manifest=corpus_tokens.build_manifest(t,AUTO_BPE_PENDING_HASH,shard_index=0,shard_count=len(t["experts"]))
+        manifest=corpus_tokens.build_manifest(t,AUTO_BPE_PENDING_HASH,shard_index=0,shard_count=max(1,len(t["experts"])))
         server_state.event("Coordinator",f"Training BPE tokenizer from prepared corpus for {rdir.name}")
         samples=corpus_tokens.samples(manifest,Path(server_state.ROOT)/".tensornets"/"dataset_cache",acquire=_swarm_bulk_fetch(rdir))
         if not samples:
@@ -408,7 +408,7 @@ def num_experts():
 
 def shards(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
-    n = len(t["experts"])
+    n = max(1,len(t["experts"]))
     hp = t["hyperparameters"]
     if is_prepared_corpus(t):
         rdir = run_dir or active_run_dir()
@@ -461,10 +461,11 @@ def merge(run_id):
         mprec_resolved, mnote = core.resolve_precision(mprec, mdev)
         server_state.event("Merge", f"Merge and evaluation on {mdev} ({core.backend_of(mdev)}), precision {mprec_resolved}" + (f" ({mnote})" if mnote else ""))
         server_state.result["device"] = mdev
-        server_state.result["status"] = "Evaluating experts …"
-        server_state.event("Merge", "Evaluating experts against the trunk")
         meta = load_run_meta(run_id)
         training = meta["training"]
+        dense = not training["experts"]
+        server_state.result["status"] = "Evaluating dense model …" if dense else "Evaluating experts …"
+        server_state.event("Merge", "Evaluating and exporting dense weights" if dense else "Evaluating experts against the trunk")
         factory=core.ModelFactory(training,meta.get("architecture_manifest"))
         rdir = run_dir_for(run_id)
         n_experts = len(training["experts"])
@@ -532,9 +533,9 @@ def merge(run_id):
                 min_lr_ratio=hp.get("min_lr_ratio", 1.0),
             )
         server_state.result["stamm"] = core.evaluate(lambda x: factory.forward(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-        server_state.result["merged"] = core.evaluate(lambda x: factory.forward(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        server_state.result["merged"] = core.evaluate(lambda x: factory.forward(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed) if n_experts else server_state.result["stamm"]
         base = rdir / "baseline.pt"
-        if base.exists():
+        if n_experts and base.exists():
             m = core.unpack(
                 factory.create("baseline"),
                 base.read_bytes(),
@@ -554,7 +555,7 @@ def merge(run_id):
             corpus_sha256=meta.get("corpus_sha256") or corpus_sha256(training),
             tokenizer_sha256=run_tok.sha256(),
         )
-        server_state.result["status"] = f"Done: {len(good)} experts accepted; Safetensors saved."
+        server_state.result["status"] = f"Done: {len(good)} experts accepted; Safetensors saved." if n_experts else "Done: Dense model evaluated; Safetensors saved."
         val_losses = {
             "trunk": round(float(server_state.result["stamm"]), 6),
             "merged": round(float(server_state.result["merged"]), 6),
@@ -760,7 +761,15 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
 
     Returns (response_dict, http_status_code). Raises ValueError on invalid input.
     """
-    typ = d["type"]
+    requested = d["type"]
+    if not isinstance(requested,str):raise ValueError("Unknown job type")
+    typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
+    current_plan=architecture.manifest_for_training(server_state.settings["training"])["plan"]
+    dense=current_plan["strategy"]=="tns-native-dense-v1"
+    if requested in ("dense","export") and not dense:
+        raise ValueError("Select the native dense architecture first")
+    if not any(st["type"]==typ for st in current_plan["stages"]):
+        raise ValueError("Requested training stage is incompatible with active architecture")
     if typ not in {"trunk", "expert", "baseline", "merge"}:
         raise ValueError("Unknown job type")
     if not corpus_ready():
@@ -789,9 +798,9 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             event_id = job_events.begin("merge", run_id=rid, type="merge")
             server_state.merge_running = True
             server_state.merge_event_id = event_id
-        server_state.event("Coordinator", "Merge started")
+        server_state.event("Coordinator", "Dense evaluation/export started" if dense else "Merge started")
         threading.Thread(target=merge_job, args=(rid, event_id, pipeline_id), daemon=True).start()
-        return {"run_id": rid, "event_id": event_id, "type": "merge"}, 200
+        return {"run_id": rid, "event_id": event_id, "type": "merge", "strategy":current_plan["strategy"], "requested_type":requested}, 200
     with server_state.lock:
         if typ == "expert":
             rdir = active_run_dir()
@@ -799,8 +808,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
                 return {"error": "Train the trunk first"}, 409
         name = valid_name(d["node"])
         pref = server_state.settings["workers"].get(name)
-        if not pref or not pref["enabled"] or (pref["slot"] is None and not (typ == "expert" and d.get("slot") is not None)):
-            return {"error": "Enable the worker and assign a slot first"}, 409
+        if not pref or not pref["enabled"] or (not dense and pref["slot"] is None and not (typ == "expert" and d.get("slot") is not None)):
+            return {"error": "Enable the worker first" if dense else "Enable the worker and assign a slot first"}, 409
         if name not in server_state.nodes or time.time() - server_state.nodes[name]["seen"] >= 15:
             return {"error": "Worker offline"}, 409
         role = server_state.settings["roles"]
@@ -812,7 +821,11 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
             return {"error": "Worker or merge is busy"}, 409
         t = server_state.settings["training"]
+        if dense != (not t["experts"]):
+            return {"error":"Architecture changed during job preparation; retry"},409
         ah = config.arch_hash(t)
+        if dense and server_state.nodes[name].get("protocol",1)<7:
+            return {"error":"Native dense training requires updated worker protocol 7"},409
         if is_prepared_corpus(t) and server_state.nodes[name].get("protocol",1)<6:
             return {"error":"Prepared dataset training requires updated worker protocol 6"},409
         if t["model"]["arch_type"]=="custom" and server_state.nodes[name].get("protocol",1)<4:
@@ -827,7 +840,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             slot = explicit_slot
         else:
             slot = pref["slot"]
-        if slot is None or not 0 <= slot < n_exp:
+        if dense:
+            if explicit_slot is not None:raise ValueError("Dense training has no expert slot")
+            slot=None
+        elif slot is None or not 0 <= slot < n_exp:
             return {"error": f"Worker slot {slot} is out of range for {n_exp} experts"}, 409
         label = f"expert{slot}" if typ == "expert" else typ
         if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
@@ -884,7 +900,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         steps = explicit_steps if "steps" in d else default_steps
         if type(steps) is not int or not 1 <= steps <= 500_000:
             raise ValueError("Steps: 1–500000")
-        start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot}
+        start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot, "strategy":current_plan["strategy"], "requested_type":requested}
         record_run_corpus_ref(rdir_active)
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
@@ -909,7 +925,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         dataset_manifest = corpus_tokens.build_manifest(
             run_training_copy,
             tok_hash,
-            shard_index=slot,
+            shard_index=0 if dense else slot,
             shard_count=max(1, len(run_training_copy["experts"])),
         )
         canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
@@ -999,6 +1015,8 @@ def _available_enabled_workers_locked():
         if wn in server_state.active or wn in server_state.jobs or server_corpus.worker_busy(wn):
             continue
         t=server_state.settings["training"]
+        if not t["experts"] and node_info.get("protocol",1)<7:
+            continue
         if is_prepared_corpus(t) and node_info.get("protocol",1)<6:
             continue
         if t["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
@@ -1091,6 +1109,9 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         partition=architecture.manifest_for_training(server_state.settings["training"])["plan"]
         slots=[st["slot"] for st in partition["stages"] if st["type"]=="expert"]
         n_exp=len(slots)
+        if experts_only and not slots:raise ValueError("Native dense has no expert stages")
+        first_stage=next((st for st in partition["stages"] if not st["depends_on"] and not st.get("optional")),None)
+        if not first_stage:raise ValueError("No executable initial training stage")
         pid = f"p-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
 
     if experts_only:
@@ -1125,7 +1146,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         server_state.event("Coordinator", f"Expert batch {pid} started for {n_exp} expert(s)")
         return {"pipeline": snap, "dispatched": dispatched}
 
-    trunk_payload = {"type": "trunk", "node": free_workers[0]}
+    trunk_payload = {"type": first_stage["type"], "node": free_workers[0]}
     if steps is not None:
         trunk_payload["steps"] = int(steps)
     if new_run:
@@ -1148,7 +1169,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             "partition_strategy":partition["strategy"],
             "partition_manifest_sha256":architecture.manifest_for_training(server_state.settings["training"])["manifest_sha256"],
             "dispatched_experts": {},
-            "no_merge": bool(no_merge),
+            "no_merge": bool(no_merge or not any(st["type"]=="merge" for st in partition["stages"])),
             "steps": int(steps) if steps is not None else None,
             "new_run": bool(new_run),
             "resume": bool(resume or resume_run_id),

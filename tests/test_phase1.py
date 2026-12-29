@@ -124,8 +124,7 @@ class ConfigV2Test(unittest.TestCase):
             config.validate_training({"model": {"d_model": 30, "n_heads": 4}})
         with self.assertRaises(ValueError):
             config.validate_training({"model": {"vocab_size": 512}})
-        with self.assertRaises(ValueError):
-            config.validate_training({"experts": []})
+        self.assertEqual(config.validate_training({"experts": []})["experts"], [])
         with self.assertRaises(ValueError):
             config.validate_training({"hyperparameters": {"train_val_split": 1.0}})
         with self.assertRaises(ValueError):

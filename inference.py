@@ -161,12 +161,12 @@ def available(run, training=None):
     n_experts = len(t["experts"])
     models = []
     if (run / "trunk.pt").is_file():
-        models.append({"id": "trunk", "label": "Trunk only"})
+        models.append({"id": "trunk", "label": "Dense model (checkpoint)" if not n_experts else "Trunk only"})
         for s in range(n_experts):
             if (run / f"expert{s}.pt").is_file():
                 models.append({"id": f"expert{s}", "label": f"Trunk + Expert {s}"})
     if (run / "merged.safetensors").is_file():
-        models.insert(0, {"id": "merged", "label": "Merged model (Safetensors)"})
+        models.insert(0, {"id": "merged", "label": "Dense model (Safetensors)" if not n_experts else "Merged model (Safetensors)"})
     if (run / "baseline.pt").is_file():
         models.append({"id": "baseline", "label": "Centrally trained baseline"})
     return models

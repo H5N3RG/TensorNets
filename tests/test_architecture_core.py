@@ -159,7 +159,7 @@ def test_custom_real_pipeline_checkpoint_manifest_and_inference(isolated,tmp_pat
         d=client.post("/api/job-done",headers=h,json={"name":"worker-a","job_id":job["job_id"],"event_id":job["event_id"]})
         assert d.status_code==200
     end=time.monotonic()+20
-    while time.monotonic()<end and server_state.merge_running:time.sleep(.03)
+    while time.monotonic()<end and server_training.pipeline_snapshot()["status"]=="running":time.sleep(.03)
     assert server_training.pipeline_snapshot()["status"]=="completed",server_training.pipeline_snapshot()
     tr,experts,rtr,slots=inference.load_variant(rdir,"merged")
     assert torch.isfinite(core.logits(tr,torch.tensor([[1,2,3]]),experts,rtr)).all()

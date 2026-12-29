@@ -349,7 +349,7 @@ def _parse_slot_request(slots, n_exp):
         items = [slots]
     else:
         raise ValueError("slots must be a list of slot names, a slot name, or 'all'.")
-    valid = ", ".join(["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)])
+    valid = ", ".join(["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)]) if n_exp else "dense"
     expert_idx = []
     saw_all = False
     saw_pipeline = False
@@ -363,7 +363,7 @@ def _parse_slot_request(slots, n_exp):
             if name == "all":
                 saw_all = True
                 continue
-            if name in ("trunk", "baseline", "stamm"):
+            if name in (("trunk", "baseline", "stamm") if n_exp else ("dense","trunk")):
                 saw_pipeline = True
                 continue
             m = re.fullmatch(r"(?:expert|slot)?(\d+)", name)
@@ -415,7 +415,9 @@ def _agent_tool_set_worker_enabled(args):
         if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
             current = None
         note = ""
-        if mode == "set":
+        if n_exp == 0:
+            new_slot = None
+        elif mode == "set":
             new_slot = slot
         else:
             new_slot = current
@@ -427,7 +429,7 @@ def _agent_tool_set_worker_enabled(args):
                 free = [i for i in range(n_exp) if i not in taken]
                 new_slot = free[0] if free else 0
                 note = f"Worker had no slot; auto-assigned expert slot {new_slot}."
-        if enabled and new_slot is None:
+        if enabled and new_slot is None and n_exp:
             raise ValueError("Enabled workers require a slot.")
         workers = {**server_state.settings["workers"], name: {**pref, "slot": new_slot, "enabled": enabled}}
         config.save({**server_state.settings, "workers": workers})
@@ -437,7 +439,9 @@ def _agent_tool_set_worker_enabled(args):
     if cancelled:
         server_training.advance_pipeline(completed_job=cancelled, error="Worker assignment changed", worker_name=name)
     server_state.event(name, f"Slot {new_slot if new_slot is not None else '-'} | {'enabled' if enabled else 'disabled'} (agent)")
-    if new_slot is None:
+    if n_exp == 0:
+        assigned = ["dense"] if enabled else []
+    elif new_slot is None:
         assigned = []
     elif enabled:
         assigned = ["trunk", "baseline", f"expert{new_slot}"]
@@ -512,7 +516,7 @@ def _agent_tool_training_preflight(args):
         busy = {n: bool(server_state.active.get(n) or n in server_state.jobs) for n in workers_cfg}
         rid = server_state.active_run_id
     n_exp = len(training["experts"])
-    required = ["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)]
+    required = ["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)] if n_exp else ["dense"]
     now = time.time()
     enabled_workers, disabled_workers, worker_infos = [], [], []
     slot_owner = {}
@@ -536,7 +540,9 @@ def _agent_tool_training_preflight(args):
         worker_infos.append(info)
         if pref.get("enabled"):
             enabled_workers.append(n)
-            if slot is None:
+            if n_exp==0:
+                if v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
+            elif slot is None:
                 blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
             elif not 0 <= slot < n_exp:
                 blockers.append(f"Worker '{n}' has slot {slot}, which is out of range for {n_exp} expert(s)")
@@ -559,10 +565,10 @@ def _agent_tool_training_preflight(args):
     assigned = []
     missing = []
     pipeline_ok = any(
-        pref.get("enabled") and pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp
+        pref.get("enabled") and (not n_exp or (pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp))
         for pref in workers_cfg.values()
     )
-    for part in ("trunk", "baseline"):
+    for part in (("trunk", "baseline") if n_exp else ("dense",)):
         (assigned if pipeline_ok else missing).append(part)
     for i in range(n_exp):
         if slot_owner.get(i):
@@ -573,7 +579,7 @@ def _agent_tool_training_preflight(args):
             missing.append(f"expert{i}")
             warnings.append(f"Slot 'expert{i}' has no enabled worker assigned")
     if not pipeline_ok and workers_cfg:
-        blockers.append("No enabled worker with a slot is available to train trunk/baseline")
+        blockers.append("No enabled worker with a slot is available to train trunk/baseline" if n_exp else "No enabled worker is available to train dense")
     corpus = _corpus_status(training)
     tokenizer_auto_train = False
     if not corpus["ready"]:
@@ -725,7 +731,7 @@ def _tns_start(args):
     node = str(a.get("node") or "").strip()
     if node:
         payload["node"] = _resolve_worker_id(node)
-    elif job_type != "merge":
+    elif job_type not in ("merge","export"):
         with server_state.lock:
             enabled_workers = [
                 wn for wn, pref in server_state.settings.get("workers", {}).items()

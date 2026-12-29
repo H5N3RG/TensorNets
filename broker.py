@@ -849,6 +849,8 @@ class BrokerService:
 
         requester_id = str(body.get("requester_network_id", "") or "").strip()
         n_experts = len(training["experts"])
+        if n_experts == 0:
+            raise ValueError("Native dense currently trains on one worker; federated expert leases require trunk-expert architecture.")
         raw_slots = body.get("requested_slots")
         if raw_slots is None:
             slots = list(range(n_experts))

@@ -745,7 +745,7 @@ class H:
                 n_exp = server_training.num_experts()
                 if type(enabled) is not bool or (slot is not None and (type(slot) is not int or not 0 <= slot < n_exp)):
                     raise ValueError(f"Invalid worker selection (slot must be 0..{n_exp - 1})")
-                if enabled and slot is None:
+                if enabled and slot is None and n_exp:
                     raise ValueError("Enabled workers require a slot")
                 with server_state.lock:
                     if name not in server_state.settings["workers"]:
@@ -769,7 +769,10 @@ class H:
                 slot = d.get("slot")
                 proto = d.get("protocol", 1)
                 n_exp = server_training.num_experts()
-                if slot is not None and (type(slot) is not int or not 0 <= slot < n_exp):
+                if n_exp == 0:
+                    # An older worker's retained --slot value is not a dense assignment.
+                    slot=None
+                elif slot is not None and (type(slot) is not int or not 0 <= slot < n_exp):
                     raise ValueError(f"Invalid slot (expected 0..{n_exp - 1})")
                 with server_state.lock:
                     if req_peer_id and name not in server_state.settings["workers"]:
@@ -812,7 +815,9 @@ class H:
                     job = None
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
-                        if proto<4 and candidate.get("training",{}).get("model",{}).get("arch_type")=="custom":
+                        if proto<7 and candidate.get("training",{}).get("experts")==[]:
+                            server_state.event(name,"Worker must update to protocol 7 for native dense","WARN")
+                        elif proto<4 and candidate.get("training",{}).get("model",{}).get("arch_type")=="custom":
                             server_state.event(name,"Worker must update to protocol 4 for custom architecture","WARN")
                         elif proto<6 and (candidate.get("dataset_manifest") or {}).get("schema")==1:
                             server_state.event(name,"Worker must update to protocol 6 for prepared dataset training","WARN")

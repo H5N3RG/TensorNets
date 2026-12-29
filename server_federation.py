@@ -61,6 +61,8 @@ def advertised_index_runs():
             return []
         training = meta["training"]
         n_exp = len(training["experts"])
+        if n_exp == 0:
+            return []  # dense runs have no federatable expert slots
         jobs = [j for j in [*server_state.jobs.values(), *server_state.active.values()] if isinstance(j, dict)]
         run_jobs = [j for j in jobs if j.get("run_id", rid) == rid]
         busy_slots = {j.get("slot") for j in run_jobs if j.get("type") == "expert"}

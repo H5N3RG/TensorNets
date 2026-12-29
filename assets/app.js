@@ -523,27 +523,32 @@ function renderRunControls(s){
   const select=$('run-worker');
   if(!select)return;
   const previous=select.value;
-  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&v.slot!==null&&!v.busy&&!v.corpus_busy);
+  const dense=s.training?.experts?.length===0;
+  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&(dense||v.slot!==null)&&!v.busy&&!v.corpus_busy);
   // Use registered names to identify queued work (not a worker-supplied label).
   const available=workers.filter(([n])=>!s.queued[n]);
-  setHtmlIfChanged(select,available.length?available.map(([n,v])=>`<option value="${esc(n)}">${esc(workerLabel(n))} · slot ${esc(v.slot)}</option>`).join(''):'<option value="">No eligible worker</option>');
+  setHtmlIfChanged(select,available.length?available.map(([n,v])=>`<option value="${esc(n)}">${esc(workerLabel(n))}${dense?' · Dense':' · slot '+esc(v.slot)}</option>`).join(''):'<option value="">No eligible worker</option>');
   if(available.some(([n])=>n===previous))select.value=previous;
   const active=!!(s.roles?.coordinator&&s.corpus_ready&&!s.merge_running&&s.pipeline?.status!=='running');
   for(const btn of document.querySelectorAll('[data-training-stage]')){
     const stage=btn.dataset.trainingStage;
-    btn.disabled=!active||!select.value||(stage==='expert'&&!s.files.includes('trunk'));
+    btn.hidden=dense&&stage!=='trunk';
+    if(stage==='trunk')btn.textContent=dense?'Train dense model':'Train trunk';
+    btn.disabled=btn.hidden||!active||!select.value||(stage==='expert'&&!s.files.includes('trunk'));
   }
+  $('merge').textContent=dense?'Evaluate & export Safetensors':'Evaluate & merge experts';
   $('merge').disabled=!active||!s.files.includes('trunk')||Object.keys(s.queued).length>0||Object.values(s.nodes).some(v=>v.busy);
   $('run-context').textContent=(s.run_id?'Active run: '+s.run_id:'No active run')+(s.corpus_ready?' · Data ready':' · Configure training data first')+(s.run_id&&recipeAppliesToNextRun?' · Updated recipe applies to the next new run.':'');
 }
 async function start(type,node) {
+  if(lastState?.training?.experts?.length===0){if(type==='trunk')type='dense';else if(type==='merge')type='export'}
   const status=$('run-status');
   try {
     if((typeof trainingDirty!=='undefined'&&trainingDirty)||(typeof archStudio!=='undefined'&&archStudio.busy))
       throw Error('Apply or discard your training configuration changes before launching a job.');
     if(dataPanelState.dirty)throw Error('Save or discard your data configuration changes before launching a job.');
     const body={type};
-    if(type!=='merge'){
+    if(type!=='merge'&&type!=='export'){
       if(!node)throw Error('Select an available worker.');
       body.node=node;
       const steps=stepsOverride();
@@ -735,6 +740,7 @@ function updateInferSelection(s) {
   $('infer-model').disabled = inferRunning || !inferCatalog.length;
   $('infer-run-select').disabled = inferRunning;
   $('infer-button').disabled = inferRunning || !model || remote || !allowed;
+  $('compare-button').hidden=lastState?.training?.experts?.length===0;
   $('compare-button').disabled = inferRunning || !allowed || !has('trunk') || !has('merged');
   $('download-model').disabled = !allowed || !has('merged');
   $('infer-play-pill').textContent = inferRunning ? 'Generating…' : (remote ? 'Remote API only' : (model ? (allowed ? 'Ready' : 'Coordinator busy') : 'No model'));
@@ -1256,7 +1262,7 @@ function render(s) {
   trainingFromState(s);
   draw(s.curves);
 setHtmlIfChanged($('quick-workers'),list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.');
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>No slot</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button></div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy||s.training?.experts?.length===0)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>${s.training?.experts?.length===0?'Dense · no slot required':'No slot'}</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button></div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
 const r=s.result;
 setHtmlIfChanged($('res'),(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.');
   const onlineCount=list.filter(([,v])=>v.online).length;
@@ -1292,7 +1298,8 @@ function renderArchitecture(s){const ex=(s.training&&s.training.experts)||[];con
 const parts=['trunk',...ex.map((_,i)=>'expert'+i)];
 $('trunk').classList.toggle('done',s.files.includes('trunk'));
 $('model-count').textContent=parts.filter(f=>s.files.includes(f)).length+'/'+(n+1)+' weights';
-$('arch-diagram').setAttribute('aria-label','Trunk and '+n+' expert'+(n===1?'':'s'));
+$('arch-diagram').setAttribute('aria-label',n?'Trunk and '+n+' expert'+(n===1?'':'s'):'Dense transformer');
+$('arch-trunk-label').textContent=n?'Trunk':'Dense model';
 const maxW=Math.max(1,...ex.map(e=>e.width));const key=JSON.stringify(ex);
 if(g.dataset.key!==key){g.dataset.key=key;const fs=n>8?8:11;
 g.innerHTML=ex.map((e,i)=>{const x=n===1?200:36+328*i/(n-1);const y=n>1&&i%2===1?44:30;const sw=(3+17*e.width/maxW).toFixed(1);
@@ -1306,7 +1313,7 @@ if(s.training) {
 }
 }
 function trainingSpec(t){
-  return structuralSpec({schema_version:1,backend:'tns-native',topology:'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
+  return structuralSpec({schema_version:1,backend:'tns-native',topology:t.experts?.length===0?'dense':'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
 }
 function recipeFromTraining(t){
   const hyperparameters=clone(t.hyperparameters||{});
@@ -1346,7 +1353,8 @@ function trainingInputFor(f,value,shortLabel){
 function renderRecipe(){
   if(!schema||!trainingRecipe)return;
   const fields=(schema.fields||[]).filter(f=>(f.section==='hyperparameters'&&f.key!=='training.hyperparameters.train_val_split')||f.key==='training.model.grad_checkpointing');
-  const stages=['trunk','expert','router','baseline'];
+  const dense=archStudio.draft?.topology==='dense'&&archStudio.draft?.backend==='tns-native';
+  const stages=dense?['trunk']:['trunk','expert','router','baseline'];
   const stageKeys=new Set();
   $('training-stage-fields').innerHTML=stages.map(stage=>{
     const row=['steps','lr','batch_size'].map(key=>{
@@ -1354,9 +1362,9 @@ function renderRecipe(){
       if(!f)return '';
       stageKeys.add(f.key);return trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)),{steps:'Steps',lr:'Learning rate',batch_size:'Batch size'}[key])
     }).join('');
-    return `<fieldset class="training-stage"><legend>${stage[0].toUpperCase()+stage.slice(1)}</legend><div class="arch-field-grid">${row}</div></fieldset>`
+    return `<fieldset class="training-stage"><legend>${dense?'Dense pretraining':stage[0].toUpperCase()+stage.slice(1)}</legend><div class="arch-field-grid">${row}</div></fieldset>`
   }).join('');
-  $('training-hyper').innerHTML=fields.filter(f=>!stageKeys.has(f.key)).map(f=>trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)))).join('');
+  $('training-hyper').innerHTML=fields.filter(f=>!stageKeys.has(f.key)&&!/^training\.hyperparameters\.(steps|lr|batch_size)\./.test(f.key)).map(f=>trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)))).join('');
   archRenderButtons()
 }
 function renderPresets(){
@@ -3692,7 +3700,7 @@ function archRenderButtons(){
   $('arch-create').disabled=archStudio.busy||!draft||!saving||saved;
   $('arch-edit').disabled=archStudio.busy||!draft||!saving||!saved;
   $('arch-use').disabled=archStudio.busy||!trainingRecipe||!current||archStudio.analysis?.valid!==true||archStudio.analysis?.plan?.trainable!==true;
-  $('arch-add-expert').disabled=archStudio.busy||!draft||archStudio.draft?.backend!=='tns-native'||(archStudio.draft.experts?.length||0)>=64;
+  $('arch-add-expert').disabled=archStudio.busy||!draft||archStudio.draft?.backend!=='tns-native'||archStudio.draft?.topology==='dense'||(archStudio.draft.experts?.length||0)>=64;
   $('training-preset').disabled=archStudio.busy;
   $('training-recipe').querySelectorAll('input,select').forEach(el=>el.disabled=archStudio.busy||!trainingRecipe);
   $('arch-save-info').textContent=saved?'Saved profile '+saved.id+(saved.revision!=null?' · revision '+saved.revision:'')+'. Save new revision to preserve past versions.':'Choose an unused registry ID to save an architecture (including an imported JSON draft). This does not apply the configuration.';
@@ -3804,7 +3812,7 @@ function archRenderTopology(plan){
       const deps=(stage.depends_on||[]).map(String);
       if(deps.length)graph.append(archNode('div','↓ '+deps.join(' + '),'arch-dep'));
       const tile=archNode('div',null,'arch-stage');
-      tile.append(archNode('strong',stage.id||stage.type||'Stage'));
+      tile.append(archNode('strong',stage.label||stage.id||stage.type||'Stage'));
       tile.append(archNode('small',[stage.type,stage.artifact||stage.output,stage.placement||stage.worker||stage.assignment,stage.optional?'optional':null].filter(x=>typeof x==='string').join(' · ')||'Training stage'));
       if(typeof stage.parameters==='number')tile.append(archNode('div',archCount(stage.parameters)+' parameters','small'));
       if(Array.isArray(stage.trainable_modules)&&stage.trainable_modules.length)tile.append(archNode('div','Train: '+stage.trainable_modules.join(', '),'small muted'));
@@ -3840,7 +3848,7 @@ function archRenderAnalysis(){
 }
 function archAcceptAnalysis(result,{apply=false,dirty=archStudio.dirty}={}){
   if(apply&&result?.spec)archWriteDraft(result.spec);
-  archStudio.analysis=result;archStudio.analyzed=archDraftFingerprint(archStudio.draft);archStudio.dirty=dirty;archRenderAnalysis();
+  renderRecipe();archStudio.analysis=result;archStudio.analyzed=archDraftFingerprint(archStudio.draft);archStudio.dirty=dirty;archRenderAnalysis();
 }
 async function archRequest(action,payload={}){
   return api('/api/arch',{action,...payload});
@@ -3923,12 +3931,16 @@ $('page-training').addEventListener('change',e=>{
       }else if(value!=='custom')archSet(draft,'model.components',undefined);
     }
     archSet(draft,path,value);
+    if(path==='topology'&&draft.backend==='tns-native'){
+      if(value==='dense')draft.experts=[];
+      if(value==='trunk-expert'&&!draft.experts?.length)draft.experts=[{name:'expert0',width:128}];
+    }
     // One vocabulary control drives both tokenizer and embedding dimensions.
     if(path==='tokenizer.type'){
       const vocab=value==='byte'?256:((draft.tokenizer?.vocab_size||0)>=258?draft.tokenizer.vocab_size:32000);
       archSet(draft,'tokenizer.vocab_size',vocab);archSet(draft,'model.vocab_size',vocab);
     }else if(path==='tokenizer.vocab_size'){archSet(draft,'model.vocab_size',value)}
-    archWriteDraft(draft);archSetDraftDirty();archStatus('Specification changed. Analyze to validate.')
+    archWriteDraft(draft);renderRecipe();archSetDraftDirty();archStatus('Specification changed. Analyze to validate.')
   }catch(err){archStatus(err.message,true)}
 });
 $('arch-json').addEventListener('input',()=>{

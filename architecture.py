@@ -114,7 +114,7 @@ def layer_components(comp,index):
 def from_training(training):
     import config
     t=config.validate_training(training)
-    return {"schema_version":VERSION,"backend":NATIVE,"topology":"trunk-expert",
+    return {"schema_version":VERSION,"backend":NATIVE,"topology":"trunk-expert" if t["experts"] else "dense",
             "model":copy.deepcopy(t["model"]),"tokenizer":copy.deepcopy(t["tokenizer"]),"experts":copy.deepcopy(t["experts"])}
 
 
@@ -167,6 +167,7 @@ def resolve(raw):
     # Unsupported topology can still be inspected with zero experts. Use a
     # temporary validator placeholder, never a fake runnable configuration.
     if not experts and topology=="trunk-expert":raise ValueError("Trunk-expert requires at least one expert")
+    if topology=="dense" and experts:raise ValueError("Dense architecture must have zero experts")
     if backend=="huggingface":
         family=raw.get("family") or (raw.get("hf_config") or {}).get("model_type")
         if family not in HF_FAMILIES:raise ValueError("Unsupported Hugging Face model family")
@@ -188,7 +189,7 @@ def resolve(raw):
         return {"schema_version":VERSION,"backend":backend,"topology":topology,"model":model,
                 "tokenizer":tok,"experts":copy.deepcopy(experts),"family":family,"hf_config":copy.deepcopy(hf)}
     training=config.validate_training({"model":model,"tokenizer":raw.get("tokenizer",{}),
-                      "experts":experts or [{"name":"placeholder","width":4}]})
+                      "experts":experts})
     spec=from_training(training);spec["topology"]=topology
     if not experts:spec["experts"]=[]
     return spec
@@ -222,10 +223,26 @@ def estimate(spec):
 
 
 def plan(spec):
-    compatible=spec["backend"]==NATIVE and spec["topology"]=="trunk-expert"
+    compatible=spec["backend"]==NATIVE and spec["topology"] in ("trunk-expert","dense")
     if not compatible:
         return {"trainable":False,"strategy":None,"stages":[],"reason":"No verified partition/training strategy for this backend/topology. Preview only."}
-    e=estimate(spec);stages=[{"id":"trunk","type":"trunk","depends_on":[],"trainable_modules":["trunk"],
+    e=estimate(spec)
+    if spec["topology"]=="dense":
+        # Reuse the exact checkpoint-compatible dense backbone and the existing
+        # worker/artifact transport. The plan has no expert/router/baseline jobs.
+        return {"trainable":True,"strategy":"tns-native-dense-v1","reason":"","stages":[
+            {"id":"trunk","type":"trunk","label":"Dense pretraining","operation":"fit_dense",
+             "depends_on":[],"trainable_modules":["trunk"],"frozen_modules":[],"parameters":e["total"],"artifact":"trunk",
+             "artifact_contract":{"weights":{"module":"trunk","kind":"model-weights","digest":"sha256-at-publication"},
+                 "optimizer":{"module":"trunk","kind":"training-state","required_for":"resume","currently":"checkpoint-envelope"},"dependencies":[]}},
+            {"id":"merge","type":"merge","label":"Evaluate and export dense weights","operation":"export_dense",
+             "depends_on":["trunk"],"trainable_modules":[],"frozen_modules":["trunk"],"parameters":0,
+             "artifact":"merged","placement":"coordinator","optional":True,
+             "artifact_contract":{"weights":{"module":"merged","kind":"model-weights","digest":"sha256-at-publication"},
+                 "optimizer":None,"dependencies":["trunk"]}}],
+             "transfer_contract":{"version":1,"weights":"module-scoped","optimizer":"separate-future","identity":"sha256-content-addressing-future",
+                                  "transport":"existing checkpoints, safetensors export and private swarm"}}
+    stages=[{"id":"trunk","type":"trunk","depends_on":[],"trainable_modules":["trunk"],
                              "frozen_modules":[],"parameters":e["trunk"],"artifact":"trunk"}]
     for i,p in enumerate(e["experts"]):
         stages.append({"id":f"expert{i}","type":"expert","slot":i,"depends_on":["trunk"],"trainable_modules":[f"expert{i}"],
@@ -282,8 +299,10 @@ def profiles():
     for fam in sorted(HF_FAMILIES):
         hf={"model_type":fam,"hidden_size":512,"num_attention_heads":8,"num_hidden_layers":6,"max_position_embeddings":2048,"vocab_size":32000}
         out[f"hf-{fam}"]=(f"{fam} configuration template (preview)",import_hf(hf))
-    for topo in ("dense","layer-moe","hybrid"):
+    dense=copy.deepcopy(modern);dense["topology"]="dense";dense["experts"]=[]
+    dense["tokenizer"].update(type="bpe",vocab_size=8192);dense["model"]["vocab_size"]=8192
+    out["native-dense"]=("Native Dense Transformer",dense)
+    for topo in ("layer-moe","hybrid"):
         p=copy.deepcopy(custom);p["topology"]=topo
-        if topo=="dense":p["experts"]=[]
         out[f"native-{topo}-preview"]=(f"Native {topo} (preview)",p)
     return out

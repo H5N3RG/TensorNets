@@ -1907,7 +1907,7 @@ def build_parser():
         tp.add_argument("--json", action="store_true", help="Print as JSON")
         tp.set_defaults(func=cmd_train)
     tstart = tsub.add_parser("start", help="Start a training or merge job")
-    tstart.add_argument("job_type", choices=("trunk", "expert", "baseline", "merge"), help="Job type")
+    tstart.add_argument("job_type", choices=("dense", "export", "trunk", "expert", "baseline", "merge"), help="Job type")
     tstart.add_argument("--node", default=None, help="Target worker name")
     tstart.add_argument("--steps", type=int, default=None, help="Optional step override")
     tstart.add_argument("--url", default="", help="Coordinator URL")

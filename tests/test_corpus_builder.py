@@ -92,7 +92,8 @@ def test_unbounded_persisted_file_cursor(tmp_path,monkeypatch):
     assert config.validate_training(t)["corpus"]["token_budget"]==20_000_000_000
 
 
-def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch):
+@pytest.mark.parametrize("dense",[False,True])
+def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch,dense):
     import time
     import os
     import config
@@ -113,7 +114,10 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     cfg["training"]["tokenizer"].update(type="bpe",vocab_size=512)
     cfg["training"]["experts"]=[{"name":"expert0","width":32},{"name":"expert1","width":32}]
     cfg["training"]["hyperparameters"]["batch_size"].update(trunk=2,expert=2)
-    cfg["workers"]={"worker":{"enabled":True,"slot":0}}
+    if dense:
+        cfg["training"]["experts"]=[]
+        cfg["training"]["model"]["arch_type"]="modern"
+    cfg["workers"]={"worker":{"enabled":True,"slot":None if dense else 0}}
     cfg["roles"]["coordinator"]=True
     cfg["training"]=config.validate_training(cfg["training"])
     config.save(cfg)
@@ -122,9 +126,10 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(server_state,"settings",cfg)
     monkeypatch.setattr(server_state,"active",{})
     monkeypatch.setattr(server_state,"jobs",{})
-    monkeypatch.setattr(server_state,"nodes",{"worker":{"seen":time.time(),"protocol":6,"device":"cpu"}})
+    monkeypatch.setattr(server_state,"nodes",{"worker":{"seen":time.time(),"protocol":7 if dense else 6,"device":"cpu"}})
     monkeypatch.setattr(server_state,"active_run_id",None)
     monkeypatch.setattr(server_state,"merge_running",False)
+    monkeypatch.setattr(server_state,"pipeline",None)
     origin,spec,raw=make_origin(monkeypatch)
     import prepared_peer, corpus_worker
     real_plan=server_corpus.discover_plan
@@ -143,7 +148,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
             assert response.status_code==200,response.data
             return response.data
     while time.monotonic()<deadline:
-        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":6,"device":"cpu","corpus_peer":peer.advertise()}))
+        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":7 if dense else 6,"device":"cpu","corpus_peer":peer.advertise()}))
         if poll.get("corpus_job"):
             corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
         state_now=client.get("/api/data/builder?id="+jid,headers=headers).json
@@ -166,14 +171,25 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     assert abs(training["hyperparameters"]["train_val_split"]-.9)<1e-8 and training["hyperparameters"]["seed"]==27
     assert training["corpus"]["source"]=="prepared"
     token=tokenizer.ByteTokenizer()
-    manifest=corpus_tokens.build_manifest(training,token.sha256(),0,2)
+    manifest=corpus_tokens.build_manifest(training,token.sha256(),0,1 if dense else 2)
     # Start/dispatch creates the canonical run manifest authorizing internal tile requests.
-    result,code=server_training.enqueue_training_job({"type":"trunk","node":"worker","steps":2})
-    assert code==200,result
+    if dense:
+        assert server_agent._agent_tool_training_preflight({})["ready"]
+        assert server_agent._agent_tool_training_preflight({})["required_slots"]==["dense"]
+        assert agent_tns.classify_tns_command("tns start --type dense --steps 2")["mode"]=="write"
+        assert client.post("/api/start",headers=headers,json={"type":"expert","node":"worker","steps":2}).status_code==400
+        assert client.post("/api/worker",headers=headers,json={"name":"worker","slot":None,"enabled":True}).status_code==200
+        result=server_training.start_pipeline(steps=2)
+    else:
+        result,code=server_training.enqueue_training_job({"type":"trunk","node":"worker","steps":2})
+        assert code==200,result
     rid=result["run_id"]
     assert (run/rid/"tokenizer.json").is_file()
     assert json.loads((run/rid/"run.json").read_text())["tokenizer_source"]=="prepared-corpus-sample"
-    job=client.post("/api/poll",json={"name":"worker","protocol":6,"device":"cpu"},headers=headers).json["job"]
+    job=client.post("/api/poll",json={"name":"worker","protocol":7 if dense else 6,"device":"cpu"},headers=headers).json["job"]
+    if dense:
+        assert job["slot"] is None and job["dataset_manifest"]["shard_count"]==1
+        assert job["architecture_manifest"]["plan"]["strategy"]=="tns-native-dense-v1"
     digest=manifest["tiles"][0]["sha256"]
     path=f"/api/runs/{rid}/prepared/{digest}"
     assert client.get(path).status_code==403
@@ -202,6 +218,29 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(node,"call",call)
     node.run(job)
     assert all("/prepared/" in p for p in paths)
+    if dense:
+        import inference,torch
+        # The worker upload must be committed before pipeline export.
+        done=client.post("/api/job-done",headers=headers,json={"name":"worker","job_id":job["job_id"],"event_id":job["event_id"]})
+        assert done.status_code==200,done.data
+        until=time.monotonic()+25
+        while time.monotonic()<until and server_training.pipeline_snapshot()["status"]=="running":time.sleep(.03)
+        assert server_training.pipeline_snapshot()["status"]=="completed",server_training.pipeline_snapshot()
+        rdir=run/rid
+        assert (rdir/"merged.safetensors").is_file()
+        assert not list(rdir.glob("expert*.pt")) and not (rdir/"baseline.pt").exists()
+        tr,ex,router,slots=inference.load_variant(rdir,"merged")
+        assert ex==slots==[] and router is None
+        torch.testing.assert_close(core.logits(tr,torch.tensor([[1,2,3]])),core.logits(inference.load_variant(rdir,"trunk")[0],torch.tensor([[1,2,3]])))
+        assert server_training.load_run_eval(rid)["val_losses"]["merged"]>0
+        generated=inference.generate(rdir,"merged","Test",max_bytes=4,temperature=0)
+        assert generated["tokenizer_type"]=="bpe" and generated["generated_tokens"]>0 and generated["expert_slots"]==[]
+        # Resume without requiring a slot or a fake expert.
+        res=client.post("/api/start",headers=headers,json={"type":"dense","node":"worker","steps":1,"resume_run_id":rid})
+        assert res.status_code==200,res.data
+        resumed=client.post("/api/poll",headers=headers,json={"name":"worker","protocol":7,"device":"cpu"}).json["job"]
+        assert resumed["resume"] and resumed["slot"] is None
+        node.run(resumed)
     peer.close()
     checkpoint=run/rid/"trunk.pt"
     assert checkpoint.is_file()

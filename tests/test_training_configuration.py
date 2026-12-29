@@ -139,7 +139,7 @@ def test_tokenizer_compatibility_and_legacy_arch_use(isolated):
 def test_invalid_or_preview_spec_and_invalid_recipe_fail_atomically(isolated):
     before = state_copy()
     spec = arch_from_training(config.default_training())
-    preview = {**spec, "topology": "dense"}
+    preview = {**spec, "topology": "layer-moe"}
     for body in (
         {"architecture": preview},
         {"architecture": spec, "training": {"hyperparameters": {"lr": {"expert": -1}}}},

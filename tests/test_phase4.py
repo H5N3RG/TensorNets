@@ -260,6 +260,10 @@ def test_broker_run_validation_matching_decline_rematch_and_artifacts():
         json={"training": config.default_training(), "code": "print('nope')"},
     ).status_code == 400
 
+    dense_spec=copy.deepcopy(config.default_training())
+    dense_spec["experts"]=[]
+    dense_request=client.post("/api/broker/v1/runs/request",headers=hdr,json={"training":dense_spec,"requester_network_id":req_net})
+    assert dense_request.status_code==400 and "dense" in dense_request.get_json()["error"].lower()
     # Valid run request for 1 slot
     t_spec = config.default_training()
     r = client.post(

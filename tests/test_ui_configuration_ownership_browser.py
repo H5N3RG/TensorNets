@@ -37,7 +37,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     cfg["setup_completed"] = True
     for key, value in {
         "ROOT": tmp_path, "RUN": run_dir, "settings": cfg, "active": {}, "jobs": {},
-        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 4}},
+        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 7}},
         "pipeline": None, "merge_running": False, "active_run_id": None, "curves": {},
         "result": {"status": "Ready"}, "worker_errors": {}, "event": lambda *a, **kw: None,
     }.items():
@@ -52,7 +52,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
         return {
             "run_id": server_state.active_run_id, "roles": {"coordinator": True},
             "training": t, "arch_hash": config.arch_hash(t), "result": {"status": "Ready"},
-            "nodes": {"test-worker": {"online": True, "enabled": True, "slot": 0, "device": "cpu"}},
+            "nodes": {"test-worker": {"online": True, "enabled": True, "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu"}},
             "queued": server_state.jobs, "curves": {}, "files": [], "inference_models": [],
             "runs": [], "corpus_ready": t["corpus"]["source"] != "prepared", "merge_running": False,
         }
@@ -157,6 +157,26 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             job = server_state.jobs["test-worker"]
             assert job["steps"] == 2 and job["training"]["hyperparameters"]["train_val_split"] == 0.85
             assert (run_dir/job["run_id"]/"architecture-manifest.json").exists()
+            # Switch topology using the real unified editor; clear the queued
+            # test job without pretending it trained.
+            server_state.jobs.clear()
+            page.wait_for_function("!archStudio.busy")
+            page.locator("#arch-topology").select_option("dense")
+            page.locator("#arch-analyze").click()
+            page.wait_for_function("archStudio.analysis?.plan?.strategy === 'tns-native-dense-v1' && !archStudio.busy")
+            assert page.locator("#arch-add-expert").is_disabled()
+            page.locator("#arch-use").click()
+            page.wait_for_function("lastState?.training?.experts?.length === 0 && !archStudio.busy")
+            assert server_state.settings["workers"]["test-worker"]=={"slot":None,"enabled":True}
+            assert page.locator('[data-training-stage="expert"]').is_hidden()
+            assert page.locator('[data-training-stage="baseline"]').is_hidden()
+            assert page.locator("#training-stage-fields fieldset").count()==1
+            assert page.locator("#run-worker").input_value()=="test-worker"
+            page.locator('[data-training-stage="trunk"]').click()
+            page.wait_for_function("document.getElementById('run-status').textContent.includes('Submitted dense')")
+            dense_job=server_state.jobs["test-worker"]
+            assert dense_job["slot"] is None and dense_job["training"]["experts"]==[]
+            assert dense_job["architecture_manifest"]["plan"]["strategy"]=="tns-native-dense-v1"
             assert not errors, errors
         finally:
             browser.close()
