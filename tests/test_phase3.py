@@ -120,7 +120,7 @@ class DetectionTest(unittest.TestCase):
         caps = core.collect_capabilities("auto")
         for key in ("backend", "device", "device_name", "vram_gb", "ram_gb", "cpu_count", "precision_supported", "torch_version"):
             self.assertIn(key, caps)
-        self.assertIn(caps["backend"], ("cuda", "rocm", "xpu", "mps", "cpu"))
+        self.assertIn(caps["backend"], ("cuda", "rocm", "xpu", "mps", "vulkan", "cpu"))
         self.assertIn("fp32", caps["precision_supported"])
         self.assertIsInstance(caps["ram_gb"], float)
         self.assertGreater(caps["ram_gb"], 0)
@@ -426,7 +426,7 @@ class NodeAndSetupTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = subprocess.run(["bash", "setup.sh", "--detect-torch-backend"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(r.stdout.strip(), ("cpu", "cuda", "rocm", "xpu", "mps"))
+        self.assertIn(r.stdout.strip(), ("cpu", "cuda", "rocm", "xpu", "mps", "vulkan"))
         r = subprocess.run(["bash", "setup.sh", "--torch-backend", "tpu"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("--torch-backend", subprocess.run(["bash", "setup.sh", "--help"], cwd=ROOT, capture_output=True, text=True).stdout)

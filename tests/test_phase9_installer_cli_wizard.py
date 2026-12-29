@@ -156,7 +156,7 @@ class HardwareAuditDecisionMatrixTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         data = json.loads(r.stdout)
         self.assertIn("recommendation", data)
-        self.assertIn(data["recommendation"]["backend"], ("cpu", "cuda", "rocm", "xpu", "mps"))
+        self.assertIn(data["recommendation"]["backend"], ("cpu", "cuda", "rocm", "xpu", "mps", "vulkan"))
 
 
 class SetupShRootlessInstallerTest(unittest.TestCase):
@@ -243,8 +243,8 @@ class TnsCliTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "tn_cli"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "corpus_store.py", "hardware.py", "tns"):
-            shutil.copy2(ROOT / name, self.root / name)
+        for source in (*ROOT.glob("*.py"), ROOT / "tns"):
+            shutil.copy2(source, self.root / source.name)
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
     def tearDown(self):
@@ -409,8 +409,8 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "tn_cli"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "corpus_store.py", "hardware.py", "tns"):
-            shutil.copy2(ROOT / name, self.root / name)
+        for source in (*ROOT.glob("*.py"), ROOT / "tns"):
+            shutil.copy2(source, self.root / source.name)
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
     def tearDown(self):
@@ -546,8 +546,8 @@ class TnsStartTokenOutputTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "tn_cli"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "corpus_store.py", "hardware.py", "tns"):
-            shutil.copy2(ROOT / name, self.root / name)
+        for source in (*ROOT.glob("*.py"), ROOT / "tns"):
+            shutil.copy2(source, self.root / source.name)
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
     def tearDown(self):
@@ -834,6 +834,8 @@ class TnsUpdateTest(unittest.TestCase):
         again = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(source))
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn(f"Already up to date ({new_commit[:7]}).", again.stdout)
+        self.assertIn("Hardware audit:", again.stdout)
+        self.assertIn("migration skipped (--no-deps)", again.stdout)
         self.assert_user_state_preserved(prefix)
 
         chk2 = self.run_installed(prefix, "update", "--check", "--source", str(source))

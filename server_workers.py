@@ -43,7 +43,7 @@ def clean_capabilities(raw):
         out["precision_supported"] = [p for p in prec if p in ("fp32", "bf16", "fp16")][:3]
     avail = raw.get("available_backends")
     if isinstance(avail, list):
-        out["available_backends"] = [b for b in avail if isinstance(b, str) and b in server_state._CAP_BACKENDS][:5]
+        out["available_backends"] = [b for b in avail if isinstance(b, str) and b in server_state._CAP_BACKENDS][:6]
     return out or None
 
 

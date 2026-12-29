@@ -304,7 +304,7 @@ active_run_id = None
 pipeline = None
 
 # Phase 3: worker capability reports
-_CAP_BACKENDS = {"cuda", "rocm", "xpu", "mps", "cpu"}
+_CAP_BACKENDS = {"cuda", "rocm", "xpu", "mps", "vulkan", "cpu"}
 coordinator_capabilities = None
 
 broker_service = broker.BrokerService(

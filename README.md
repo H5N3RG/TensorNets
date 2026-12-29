@@ -10,7 +10,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture, sche
 
 Every machine runs the same installation. Roles are independent toggles under **Instance roles** (or in `.tensornets/config.json`):
 
-- **Worker:** Executes compute jobs (trunk, expert, baseline) on CUDA/ROCm, Intel XPU, Apple MPS, or CPU, and reports hardware capabilities (backend, device name, VRAM/RAM, precision) to its Coordinator.
+- **Worker:** Executes compute jobs (trunk, expert, baseline) on CUDA/ROCm, Intel XPU, Apple MPS, experimental Vulkan, or CPU, and reports hardware capabilities (backend, device name, VRAM/RAM, precision) to its Coordinator.
 - **Coordinator:** Owns a local/private network of Workers, manages training runs (`run/<run_id>/`), corpus, checkpoints, merging, inference, and the control panel. **Fully autonomous** — solo and LAN users never need a Broker.
 - **Broker:** Optional federation control plane. Autonomous Coordinators register aggregate capacity, request federated runs using declarative training specs, and match leases across networks. Bulk weights and corpora always transfer **directly** between Coordinators using lease-scoped tokens and sha256 verification — never through the Broker.
 
@@ -46,7 +46,7 @@ From a local checkout, TensorNets installs into user space without `sudo`:
 ./setup.sh --uninstall            # Remove ~/.local/bin/tns and user systemd service
 ```
 
-Before installing PyTorch, `setup.sh` runs the stdlib-only hardware audit (`hardware.py`) to inspect CPU/SIMD, RAM, free disk space, NVIDIA CUDA (VRAM & compute capability), AMD ROCm (`/dev/kfd`, runtime, VRAM), Intel XPU / Vulkan, and Apple Silicon MPS. Heavy CUDA/ROCm wheels are only recommended when VRAM and free disk space meet minimum thresholds; otherwise lightweight CPU PyTorch is selected automatically.
+Before installing PyTorch, `setup.sh` runs the stdlib-only hardware audit (`hardware.py`) to inspect CPU/SIMD, RAM, free disk space, NVIDIA CUDA (VRAM & compute capability), AMD ROCm (`/dev/kfd`, runtime, VRAM), Intel XPU / Vulkan, and Apple Silicon MPS. Heavy CUDA/ROCm wheels are only recommended when VRAM and free disk space meet minimum thresholds; otherwise a physical Vulkan 1.3 GPU can qualify for experimental training, with lightweight CPU PyTorch as the fallback.
 
 Key installer flags:
 - `--prefix DIR` — app & venv location (default: `${XDG_DATA_HOME:-~/.local/share}/tensornets`)
@@ -58,6 +58,43 @@ Key installer flags:
 - `--dev`, `--yes`, `--non-interactive`, `--dry-run`, `--no-systemd`, `--skip-wizard`, `--uninstall`
 
 Legacy local-checkout flags (`--init-only`, `--no-install`, `--systemd`, `--worker`, `--preset`, `--sample-corpus`, `--detect-torch-backend`) remain supported.
+
+### Experimental Vulkan training (Linux x86_64)
+
+TensorNets uses [torchvulkan](https://github.com/zainsharief/torchvulkan), a separate
+PyTorch training extension, **not** PyTorch's built-in mobile inference backend.
+The installer uses CPU PyTorch 2.16.x and torchvulkan 0.3.3, verifies matching
+binary wheels, discovers Vulkan 1.3 hardware through the system driver (no
+`vulkaninfo` required), and excludes software devices such as lavapipe.
+CUDA, ROCm, XPU and MPS take priority when recommended. The experimental
+candidate is activated only after a strict FP32 TensorNets Transformer training
+step (forward, backward, AdamW, portable checkpoint roundtrip) succeeds.
+Missing operators fail the test instead of silently falling back to CPU.
+A failed automatic Vulkan installation retains the previous environment or
+installs the CPU runtime on a fresh machine. An explicitly requested Vulkan
+installation fails without replacing the existing venv.
+
+Every real `tns update` (even when already up to date) repeats the hardware audit.
+Explicit installer backend choices are retained; legacy installations without
+a saved choice use auto. Runtime migrations are deferred while TensorNets is
+running. Finish jobs before updating:
+
+```sh
+tns stop
+tns update
+tns doctor
+tns config set hardware.device auto
+tns start
+```
+
+To explicitly try Vulkan, run the rootless installer with
+`--backend vulkan --repair-venv` while stopped; use `--backend auto` to return
+to automatic hardware selection. The Roles panel and CLI accept `vulkan` and
+the indexed form `vulkan:N`. Existing explicitly configured device preferences
+are not overridden by an update. Vulkan training currently uses FP32;
+actual speed, memory limits and model-size support depend on the driver and GPU.
+`tns update --check` remains read-only; `--no-deps` audits but skips runtime
+migration. No global drivers or system Python packages are installed.
 
 ## `tns` CLI & First-Run Wizard
 
@@ -173,7 +210,7 @@ Connect a standalone Worker manually:
 TN_TOKEN='<coordinator-token>' python node.py http://<coordinator-ip>:8700 --device auto
 ```
 
-Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda:0|xpu|mps`.
+Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda:0|xpu|mps|vulkan|vulkan:0`.
 
 ## Training data: prepare once, train from verified shards
 

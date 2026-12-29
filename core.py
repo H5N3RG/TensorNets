@@ -643,33 +643,33 @@ def unpack(m, raw, *, expected_training=None, label="checkpoint"):
 # Phase 3: hardware and backend abstraction
 # ---------------------------------------------------------------------------
 
-BACKENDS = ("cuda", "xpu", "mps", "cpu")
+BACKENDS = ("cuda", "xpu", "mps", "vulkan", "cpu")
 PRECISIONS = ("auto", "fp32", "bf16", "fp16")
-_DEVICE_RE = re.compile(r"^(auto|cpu|cuda|rocm|xpu|mps)(?::(\d+))?$")
+_DEVICE_RE = re.compile(r"^(auto|cpu|cuda|rocm|xpu|mps|vulkan)(?::(\d+))?$")
 
 
 
 def parse_device_pref(pref):
     """Return (backend, index) for a device preference string.
 
-    Accepts auto, cpu, cuda, rocm (alias of cuda), xpu, mps and indexed forms such as
-    cuda:0 or xpu:1. Raises ValueError with a clear message otherwise.
+    Accepts auto, cpu, cuda, rocm (alias of cuda), xpu, mps, vulkan and indexed forms such as
+    cuda:0, xpu:1 or vulkan:0. Raises ValueError with a clear message otherwise.
     """
     if pref is None:
         pref = "auto"
     if not isinstance(pref, str):
-        raise ValueError(f"Invalid device preference {pref!r}; expected a string such as auto, cpu, cuda, cuda:0, xpu, mps.")
+        raise ValueError(f"Invalid device preference {pref!r}; expected a string such as auto, cpu, cuda, cuda:0, xpu, mps, vulkan.")
     text = pref.strip().lower()
     m = _DEVICE_RE.match(text)
     if not m:
         raise ValueError(
-            f"Unknown device {pref!r}. Use auto, cpu, cuda, cuda:<index>, xpu, xpu:<index> or mps."
+            f"Unknown device {pref!r}. Use auto, cpu, cuda, cuda:<index>, xpu, xpu:<index>, mps, vulkan or vulkan:<index>."
         )
     backend, index = m.group(1), m.group(2)
     if backend == "rocm":
         backend = "cuda"
     if index is not None and backend in ("auto", "cpu", "mps"):
-        raise ValueError(f"Device {pref!r} does not support an index; use cuda:<index> or xpu:<index>.")
+        raise ValueError(f"Device {pref!r} does not support an index; use cuda:<index>, xpu:<index> or vulkan:<index>.")
     return backend, (int(index) if index is not None else None)
 
 
@@ -695,6 +695,9 @@ def _backend_available(backend):
         if backend == "mps":
             mps = getattr(torch.backends, "mps", None)
             return bool(mps is not None and mps.is_available())
+        if backend == "vulkan":
+            from vulkan_backend import physical_indices
+            return bool(physical_indices())
         if backend == "cpu":
             return True
     except Exception:
@@ -708,6 +711,10 @@ def _device_count(backend):
             return int(torch.cuda.device_count())
         if backend == "xpu":
             return int(torch.xpu.device_count())
+        if backend == "vulkan":
+            from vulkan_backend import extension
+            module = extension()
+            return module.device_count() if module else 0
         if backend in ("mps", "cpu"):
             return 1 if _backend_available(backend) else 0
     except Exception:
@@ -715,11 +722,19 @@ def _device_count(backend):
     return 0
 
 
+def _vulkan_device(index=None):
+    from vulkan_backend import physical_indices
+    indices = physical_indices()
+    if index is None:
+        return f"vulkan:{indices[0]}" if indices else None
+    return f"vulkan:{index}" if index in indices else None
+
+
 def available_backends():
     """Backends usable on this machine, in detection order."""
     out = []
     for b in BACKENDS:
-        if b == "cpu" or (_backend_available(b) and _probe(b)):
+        if b == "cpu" or (_backend_available(b) and _probe(_vulkan_device() if b == "vulkan" else b)):
             out.append("rocm" if b == "cuda" and is_rocm() else b)
     return out
 
@@ -727,14 +742,16 @@ def available_backends():
 def device(want="auto"):
     """Resolve a device preference to a torch device string.
 
-    auto probes cuda (incl. ROCm) -> xpu -> mps -> cpu, verifying each candidate with a
+    auto probes cuda (incl. ROCm) -> xpu -> mps -> vulkan -> cpu, verifying each candidate with a
     tiny tensor operation. An explicit backend that is unavailable raises ValueError.
     """
     backend, index = parse_device_pref(want)
     if backend == "auto":
-        for cand in ("cuda", "xpu", "mps"):
-            if _backend_available(cand) and _probe(cand):
-                return cand
+        for cand in ("cuda", "xpu", "mps", "vulkan"):
+            if _backend_available(cand):
+                resolved = _vulkan_device() if cand == "vulkan" else cand
+                if resolved is not None and _probe(resolved):
+                    return resolved
         return "cpu"
     if backend == "cpu":
         return "cpu"
@@ -744,7 +761,11 @@ def device(want="auto"):
             f"Requested device {want!r} is not available: the {label} backend is not usable with this PyTorch "
             f"({torch.__version__}). Available: {', '.join(available_backends())}. Use --device auto or cpu."
         )
-    if index is not None:
+    if backend == "vulkan":
+        dev = _vulkan_device(index)
+        if dev is None:
+            raise ValueError(f"Requested Vulkan device {want!r} is not a physical Vulkan 1.3 GPU.")
+    elif index is not None:
         count = _device_count(backend)
         if index >= count:
             raise ValueError(f"Requested device {want!r} is not available: only {count} {label} device(s) found.")
@@ -850,6 +871,11 @@ def collect_capabilities(device_pref="auto"):
             name = getattr(props, "name", None)
             mem = getattr(props, "total_memory", None)
             vram = round(mem / (1024 ** 3), 2) if mem else None
+        elif t == "vulkan":
+            from vulkan_backend import extension
+            props = extension().get_device_properties(idx)
+            name = props.name
+            vram = round(props.total_memory / (1024 ** 3), 2)
         elif t == "mps":
             name = f"Apple {platform.machine()} GPU (MPS)"
         else:

@@ -582,10 +582,9 @@ def cmd_doctor(args):
     if importlib.util.find_spec("torch") is not None:
         try:
             import torch
-            cuda_ok = bool(torch.cuda.is_available())
-            mps_ok = bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
-            b_txt = "cuda" if cuda_ok else ("mps" if mps_ok else "cpu")
-            add_check("torch", "ok", f"PyTorch {torch.__version__} (active backend: {b_txt})")
+            import core
+            b_txt = core.backend_of(core.device("auto"))
+            add_check("torch", "ok", f"PyTorch {torch.__version__} (auto-selected backend: {b_txt})")
         except Exception as e:
             add_check("torch", "fail", f"PyTorch import failed: {e}")
     else:
@@ -719,7 +718,7 @@ def cmd_init(args):
         cfg["roles"] = {"coordinator": False, "worker": False, "broker": True, "worker_target": "local"}
 
     cfg = config.apply_preset(cfg, preset)
-    device_pref = getattr(args, "device", None) or rec.get("device_pref", "auto")
+    device_pref = getattr(args, "device", None) or "auto"
     cfg["hardware"] = config.validate_hardware({"device": device_pref}, base=cfg.get("hardware"))
     cfg["firewall"] = config.validate_firewall({"mode": fw_mode, "max_peers": max_peers}, base=cfg.get("firewall"))
 
@@ -1309,6 +1308,26 @@ def _install_requirements(args, changed: bool) -> str:
     return "installed"
 
 
+def _refresh_runtime(args, meta=None):
+    """Always re-read hardware, even when the source revision is unchanged."""
+    import subprocess
+    helper = config.ROOT / "runtime_env.py"
+    if not helper.is_file():
+        return "runtime audit unavailable"
+    policy = (meta or _read_install_metadata()).get("backend_request", "auto")
+    if policy not in ("auto", "cpu", "cuda", "rocm", "xpu", "mps", "vulkan"):
+        policy = "auto"
+    cmd = [sys.executable, str(helper), "reconcile", "--app-dir", str(config.ROOT),
+           "--backend", policy, "--update"]
+    if getattr(args, "no_deps", False):
+        cmd.append("--no-deps")
+    try:
+        r = subprocess.run(cmd, check=False)
+        return "hardware re-audited" if r.returncode == 0 else f"runtime audit/migration failed (exit {r.returncode}); previous venv retained"
+    except OSError as exc:
+        return f"runtime audit failed: {exc}"
+
+
 def _resolve_update_source(args, meta: dict):
     source = getattr(args, "source", None) or meta.get("source_repo") or DEFAULT_UPDATE_SOURCE
     branch = getattr(args, "branch", None) or meta.get("branch") or "main"
@@ -1551,10 +1570,13 @@ def _update_git_checkout(args):
     if new == old:
         print(f"Already up to date ({_short(old)}).")
         if not getattr(args, "force", False):
+            print(f"  Runtime      : {_refresh_runtime(args)}")
             return 0
     else:
         print(f"Updated TensorNets: {_short(old)} -> {_short(new)}")
     deps = _install_requirements(args, _file_sha256(req) != old_req)
+    runtime = _refresh_runtime(args)
+    print(f"  Runtime      : {runtime}")
     restart = _restart_after_update(args) if new != old or getattr(args, "force", False) else "not needed"
     print(f"  Dependencies : {deps}")
     print(f"  Service      : {restart}")
@@ -1592,6 +1614,7 @@ def _update_copied_install(args):
             src_root, new_commit = _fetch_update_source(source, branch, Path(tmpdir))
             if new_commit and installed and new_commit == installed and not getattr(args, "force", False):
                 print(f"Already up to date ({_short(installed)}).")
+                print(f"  Runtime      : {_refresh_runtime(args, meta)}")
                 return 0
             changed, total = _sync_update_files(src_root, root)
     except Exception as exc:  # noqa: BLE001
@@ -1617,6 +1640,8 @@ def _update_copied_install(args):
     print(f"  Source       : {source} (branch {branch})")
     print(f"  Files updated: {changed} of {total} checked")
     deps = _install_requirements(args, _file_sha256(req) != old_req)
+    runtime = _refresh_runtime(args, new_meta)
+    print(f"  Runtime      : {runtime}")
     restart = _restart_after_update(args) if changed or (new_commit and new_commit != installed) else "not needed"
     print(f"  Dependencies : {deps}")
     print(f"  Service      : {restart}")
@@ -1800,7 +1825,7 @@ def build_parser():
         wz.add_argument("--max-peers", type=int, default=None, help="Maximum approved peers")
         wz.add_argument("--host", default=None, help="Bind host IPv4")
         wz.add_argument("--port", type=int, default=None, help="Bind port")
-        wz.add_argument("--device", default=None, help="Preferred compute device (auto/cpu/cuda/xpu/mps)")
+        wz.add_argument("--device", default=None, help="Preferred compute device (auto/cpu/cuda/xpu/mps/vulkan)")
         wz.add_argument("--json", action="store_true", help="Print saved summary as JSON")
         wz.set_defaults(func=cmd_init)
 

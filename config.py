@@ -601,22 +601,22 @@ def baseline_steps(training):
 # Phase 3: hardware settings validation
 # ---------------------------------------------------------------------------
 
-DEVICE_CHOICES = ('auto', 'cpu', 'cuda', 'mps', 'xpu')
+DEVICE_CHOICES = ('auto', 'cpu', 'cuda', 'mps', 'xpu', 'vulkan')
 PRECISION_CHOICES = ('auto', 'fp32', 'bf16', 'fp16')
-_DEVICE_PREF_RE = re.compile(r'^(auto|cpu|cuda|rocm|xpu|mps)(?::(\d+))?$')
+_DEVICE_PREF_RE = re.compile(r'^(auto|cpu|cuda|rocm|xpu|mps|vulkan)(?::(\d+))?$')
 
 
 def validate_device_pref(value, name='hardware.device'):
-    """Validate auto, cpu, cuda, xpu, mps (rocm accepted as alias of cuda) and indexed cuda:N / xpu:N."""
+    """Validate auto, cpu, cuda, xpu, mps, vulkan (rocm alias of cuda) and indexed GPUs."""
     if not isinstance(value, str):
-        raise ValueError(f"{name} must be a string such as auto, cpu, cuda, cuda:0, xpu or mps.")
+        raise ValueError(f"{name} must be a string such as auto, cpu, cuda, cuda:0, xpu, mps or vulkan.")
     text = value.strip().lower()
     m = _DEVICE_PREF_RE.match(text)
     if not m:
-        raise ValueError(f"{name} must be one of: auto, cpu, cuda, cuda:<index>, xpu, xpu:<index>, mps (got {value!r}).")
+        raise ValueError(f"{name} must be one of: auto, cpu, cuda, cuda:<index>, xpu, xpu:<index>, mps, vulkan, vulkan:<index> (got {value!r}).")
     backend, index = m.group(1), m.group(2)
-    if index is not None and backend not in ('cuda', 'rocm', 'xpu'):
-        raise ValueError(f"{name}: {value!r} does not support an index; use cuda:<index> or xpu:<index>.")
+    if index is not None and backend not in ('cuda', 'rocm', 'xpu', 'vulkan'):
+        raise ValueError(f"{name}: {value!r} does not support an index; use cuda:<index>, xpu:<index> or vulkan:<index>.")
     if backend == 'rocm':
         backend = 'cuda'
     return backend if index is None else f'{backend}:{int(index)}'
@@ -1322,9 +1322,9 @@ def schema_fields():
         _field('training.corpus.shards_dir', 'string', 'Pre-tokenized shards dir', 'Optional directory containing manifest.json and .bin memmap token shards.', 'advanced', c['shards_dir'], 'corpus', max_length=512),
         _field('training.corpus.min_bytes', 'integer', 'Minimum corpus size', 'Smallest accepted corpus in bytes.', 'advanced', c['min_bytes'], 'corpus', min=64, max=500_000_000),
         _field('training.corpus.max_bytes', 'integer', 'Maximum corpus size', 'Largest accepted corpus in bytes.', 'advanced', c['max_bytes'], 'corpus', min=64, max=2_000_000_000),
-        _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu or mps; indexed GPUs such as cuda:0 or xpu:1 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
+        _field('hardware.device', 'choice', 'Compute device', 'Preferred device for the local worker: auto, cpu, cuda, xpu, mps or vulkan; indexed GPUs such as cuda:0, xpu:1 or vulkan:0 are also accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu', 'vulkan'], allow_indexed=True),
         _field('hardware.precision', 'choice', 'Precision', 'Training precision.', 'advanced', 'auto', 'hardware', choices=['auto', 'fp32', 'fp16', 'bf16']),
-        _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu'], allow_indexed=True),
+        _field('hardware.merge_device', 'choice', 'Merge device', 'Device used for merge and evaluation on the coordinator; falls back to cpu if unavailable. Indexed GPUs such as cuda:0 are accepted.', 'advanced', 'auto', 'hardware', choices=['auto', 'cpu', 'cuda', 'mps', 'xpu', 'vulkan'], allow_indexed=True),
         _field('network.private_swarm', 'boolean', 'Private training swarm', 'Opt in to trusted LAN/Tailnet BitTorrent cache sharing; HTTP remains available.', 'advanced', False, 'network'),
         _field('network.checkpoint_upload_limit_bytes', 'integer', 'Checkpoint upload limit (bytes)', 'Maximum size in bytes of a checkpoint upload, including optimizer state. Other API requests remain limited to 50 MB. Takes effect without restart.', 'advanced', DEFAULT_CHECKPOINT_UPLOAD_LIMIT, 'network', min=MIN_CHECKPOINT_UPLOAD_LIMIT, max=MAX_CHECKPOINT_UPLOAD_LIMIT),
         _field('setup_completed', 'boolean', 'Setup completed', 'Whether the first-run setup wizard has been completed.', 'advanced', False, 'instance'),

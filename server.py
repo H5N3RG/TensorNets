@@ -70,7 +70,7 @@ if __name__ == "__main__":
     ap.add_argument("--print-token", action="store_true", help="Explicitly display the token in the terminal")
     ap.add_argument("--no-local-worker", action="store_true", help="Run as coordinator only")
     ap.add_argument("--local-worker-name", default=f"{socket.gethostname()} (lokal)")
-    ap.add_argument("--local-worker-device", type=str, default="auto", help="auto, cpu, cuda, cuda:<index>, xpu, xpu:<index> or mps")
+    ap.add_argument("--local-worker-device", type=str, default="auto", help="auto, cpu, cuda, cuda:<index>, xpu, xpu:<index>, mps or vulkan:<index>")
     a = ap.parse_args()
     server_state.local_worker_name = server_training.valid_name(a.local_worker_name)
     if a.no_local_worker:

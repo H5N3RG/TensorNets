@@ -52,6 +52,11 @@ TORCH_WHEEL_INFO = {
         "wheel_size_mb": 350,
         "label": "Apple Silicon MPS",
     },
+    "vulkan": {
+        "index_url": "https://download.pytorch.org/whl/cpu",
+        "wheel_size_mb": 280,
+        "label": "Experimental Vulkan training (torchvulkan)",
+    },
     "cpu": {
         "index_url": "https://download.pytorch.org/whl/cpu",
         "wheel_size_mb": 250,
@@ -455,20 +460,16 @@ def probe_amd() -> dict[str, Any]:
 
 def probe_intel_vulkan() -> dict[str, Any]:
     """Detect Vulkan capability and Intel GPUs (including discrete Intel Arc/XPU)."""
-    vulkan_available = False
-    vulkan_devices: list[str] = []
-    if shutil.which("vulkaninfo"):
-        rc, out, _ = _run_cmd(["vulkaninfo", "--summary"])
-        if rc == 0 and out:
-            for line in out.splitlines():
-                m = re.search(r"deviceName\s*=\s*(.+)", line)
-                if m:
-                    dev = m.group(1).strip()
-                    if dev and dev not in vulkan_devices:
-                        vulkan_devices.append(dev)
-            if vulkan_devices:
-                vulkan_available = True
-
+    # Probe the loader directly: vulkan-tools may not be installed.
+    rc, out, _ = _run_cmd([sys.executable, str(Path(__file__).with_name("vulkan_backend.py")),
+                           "--probe-driver"], timeout=12)
+    try:
+        devices = json.loads(out) if rc == 0 else []
+    except (ValueError, TypeError):
+        devices = []
+    vulkan_devices = [d["name"] for d in devices]
+    vulkan_available = bool(devices)
+    vulkan_training_candidate = any(d["training_candidate"] for d in devices)
     intel_gpus: list[str] = []
     intel_xpu_capable = shutil.which("xpu-smi") is not None
     if shutil.which("lspci"):
@@ -484,6 +485,8 @@ def probe_intel_vulkan() -> dict[str, Any]:
     return {
         "vulkan_available": vulkan_available,
         "vulkan_devices": vulkan_devices,
+        "vulkan_training_candidate": vulkan_training_candidate,
+        "vulkan_details": devices,
         "intel_xpu_capable": intel_xpu_capable,
         "intel_gpus": intel_gpus,
     }
@@ -618,6 +621,12 @@ def recommend_backend(probes: dict[str, Any]) -> dict[str, Any]:
 
     # 5. Lightweight CPU / Vulkan fallback
     vulkan_avail = bool(iv.get("vulkan_available"))
+    if (selected == "cpu" and iv.get("vulkan_training_candidate")
+            and (probes.get("os") or {}).get("arch") == "x86_64"
+            and (probes.get("os") or {}).get("system") == "Linux"):
+        selected = "vulkan"
+        reasons.append("Physical Vulkan 1.3 GPU detected; trying torchvulkan with CPU PyTorch.")
+        warnings.append("Experimental backend: install only after a real Transformer training smoke test.")
     if selected == "cpu":
         if not reasons:
             reasons.append(
@@ -628,7 +637,7 @@ def recommend_backend(probes: dict[str, Any]) -> dict[str, Any]:
             devs = ", ".join((iv.get("vulkan_devices") or [])[:2])
             reasons.append(
                 f"Vulkan-capable GPU detected ({devs or 'Vulkan device'}); "
-                "lightweight CPU PyTorch is installed for training and Vulkan is noted for future lightweight inference backends."
+                "no supported physical Vulkan 1.3 training candidate was verified; retaining CPU training."
             )
 
     wheel = dict(TORCH_WHEEL_INFO[selected])
@@ -680,6 +689,11 @@ def recommend_preset(probes: dict[str, Any], backend_rec: dict[str, Any]) -> dic
             precision = "auto"
             reason = "Dedicated GPU detected; desktop-gpu is a safe starting point."
         device_pref = "cuda" if backend in ("cuda", "rocm") else backend
+    elif backend == "vulkan":
+        preset = "laptop-cpu"
+        precision = "fp32"
+        reason = "Experimental Vulkan backend: start with a small FP32 model."
+        device_pref = "auto"
     elif backend == "mps":
         if ram_gib >= 16:
             preset = "desktop-gpu"

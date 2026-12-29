@@ -17,6 +17,7 @@ prefix=""
 bin_dir=""
 config_dir=""
 backend="auto"
+backend_explicit=0
 dev_mode=0
 non_interactive=0
 dry_run=0
@@ -88,8 +89,8 @@ while (($#)); do
     --bin-dir=*) bin_dir=${1#*=}; installer_mode=1; shift;;
     --config-dir) (($# >= 2)) || { usage >&2; exit 2; }; config_dir=$2; installer_mode=1; shift 2;;
     --config-dir=*) config_dir=${1#*=}; installer_mode=1; shift;;
-    --backend|--torch-backend) (($# >= 2)) || { usage >&2; exit 2; }; backend=$2; shift 2;;
-    --backend=*|--torch-backend=*) backend=${1#*=}; shift;;
+    --backend|--torch-backend) (($# >= 2)) || { usage >&2; exit 2; }; backend=$2; backend_explicit=1; shift 2;;
+    --backend=*|--torch-backend=*) backend=${1#*=}; backend_explicit=1; shift;;
     --python) (($# >= 2)) || { usage >&2; exit 2; }; runtime_python=$2; shift 2;;
     --python=*) runtime_python=${1#*=}; shift;;
     --repair-venv) repair_venv=1; shift;;
@@ -160,10 +161,9 @@ if ((detect_only)); then
 fi
 
 prepare_runtime() {
-  local target=$1 want=$2
-  local args=(prepare --app-dir "$target" --python "$runtime_python" --backend "$want")
+  local target=$1
+  local args=(reconcile --app-dir "$target" --python "$runtime_python" --backend "$backend")
   ((repair_venv)) && args+=(--repair-venv)
-  [[ $backend != auto ]] || args+=(--preserve-backend)
   "$PYTHON" "$SOURCE_DIR/runtime_env.py" "${args[@]}"
 }
 
@@ -270,6 +270,13 @@ else
   install_kind="copy into $PREFIX"
 fi
 
+if ((!backend_explicit)) && [[ -f "$app_dir/.tensornets-install.json" ]]; then
+  saved_backend=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("backend_request","auto"))' "$app_dir/.tensornets-install.json" 2>/dev/null || echo auto)
+  case "$saved_backend" in auto|cpu|cuda|rocm|vulkan|xpu|mps) backend="$saved_backend";; esac
+  selected_backend="$backend"
+  [[ "$selected_backend" != auto ]] || selected_backend="$recommended_backend"
+fi
+
 systemd_unit_path="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/tensornets.service"
 systemd_plan="disabled (--no-systemd)"
 if ((!no_systemd)); then
@@ -346,7 +353,7 @@ fi
 # Record install metadata so 'tns update' can self-update copied (rootless) installs.
 write_install_metadata() {
   local mode="$1" dest="$2"
-  TN_META_MODE="$mode" TN_META_SRC_DIR="$SOURCE_DIR" TN_META_DEST="$dest/.tensornets-install.json" \
+  TN_META_BACKEND="$backend" TN_META_MODE="$mode" TN_META_SRC_DIR="$SOURCE_DIR" TN_META_DEST="$dest/.tensornets-install.json" \
   "$PYTHON" - <<'PY'
 import json, os, re, subprocess
 from datetime import datetime, timezone
@@ -385,6 +392,7 @@ branch = git("rev-parse", "--abbrev-ref", "HEAD")
 commit = git("rev-parse", "HEAD")
 meta = {
     "mode": os.environ["TN_META_MODE"],
+    "backend_request": os.environ["TN_META_BACKEND"],
     "source_repo": source_repo or default_source,
     "branch": branch if branch and branch != "HEAD" else "main",
     "commit": commit,

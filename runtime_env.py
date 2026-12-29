@@ -17,6 +17,8 @@ import sys
 import time
 import uuid
 
+from vulkan_backend import EXTENSION, TORCH_REQUIREMENT
+
 
 PREFERRED = ("3.13", "3.12")
 TORRENT = "libtorrent>=2.0.11,<3"
@@ -43,7 +45,7 @@ def pip(py, *args, check=True, capture=False, timeout=None):
 
 
 def wheel_available(py, requirement, index=None):
-    if requirement == TORRENT:
+    if requirement in (TORRENT, EXTENSION, TORCH_REQUIREMENT):
         args = ["install", "--dry-run", "--no-deps", "--only-binary=:all:", requirement, "--timeout", "8", "--retries", "1"]
     else:
         args = ["index", "versions", requirement, "--only-binary=:all:", "--timeout", "8", "--retries", "1"]
@@ -165,15 +167,11 @@ def torch_index(py, backend):
     return None  # Apple MPS: ordinary PyPI Torch wheel.
 
 
-def normalize_backend(backend):
-    return "cpu" if backend == "vulkan" else backend
-
-
 def existing_backend(py):
     try:
         r = execute([py, "-c", "import torch; print('rocm' if torch.version.hip else "
                      "'cuda' if torch.version.cuda else 'xpu' if getattr(torch.version,'xpu',None) "
-                     "else 'mps' if hasattr(torch.backends,'mps') and torch.backends.mps.is_available() else 'cpu')"],
+                     "else 'mps' if hasattr(torch.backends,'mps') and torch.backends.mps.is_available() else 'vulkan' if __import__('importlib.util', fromlist=['find_spec']).find_spec('torchvulkan') else 'cpu')"],
                     capture=True, timeout=30)
         return r.stdout.strip()
     except (OSError, subprocess.SubprocessError):
@@ -183,7 +181,13 @@ def existing_backend(py):
 def smoke(py, backend):
     # All training/data libraries, dependency consistency and one real tensor
     # operation on the selected backend must pass before exposing the venv.
-    device = {"rocm": "cuda", "vulkan": "cpu"}.get(backend, backend)
+    if backend == "vulkan":
+        execute([py, Path(__file__).with_name("vulkan_backend.py"), "--physical"],
+                env={**os.environ, "TORCHVULKAN_STRICT": "1"}, timeout=240)
+        execute([py, "-c", IMPORTS], timeout=30)
+        pip(py, "check")
+        return
+    device = {"rocm": "cuda"}.get(backend, backend)
     execute([py, "-c", IMPORTS + f"; x=torch.ones(1, device={device!r}); assert (x+1).item()==2; "
              "print('Verified:', torch.__version__, x.device)"])
     pip(py, "check")
@@ -291,8 +295,10 @@ def preflight(app, path, version, backend):
         raise RuntimeError(f"Candidate does not contain Python {version}")
     index = torch_index(py, backend)
     print(f"Checking {backend} Torch and dependency wheels for Python {version}.", flush=True)
-    if backend != "cuda" and not wheel_available(py, "torch", index):
+    if backend != "cuda" and not wheel_available(py, TORCH_REQUIREMENT if backend == "vulkan" else "torch", index):
         raise RuntimeError(f"No matching {backend} Torch wheel for Python {version}")
+    if backend == "vulkan" and not wheel_available(py, EXTENSION, "https://pypi.org/simple"):
+        raise RuntimeError(f"No matching {EXTENSION} wheel for Python {version}")
     # Resolve all non-Torch required packages first without downloading a huge
     # GPU wheel. The Torch channel is handled separately, never through PyPI
     # fallback. Pip dry-run resolves transitive wheel dependencies too.
@@ -308,7 +314,10 @@ def build_candidate(py, index, deps, torrent, backend):
         args += ["--index-url", index]
     # CUDA resolution is isolated already; prevent extra pip indexes choosing
     # CPU or unrelated variants of Torch.
-    pip(py, "--isolated", *args, "torch")
+    pip(py, "--isolated", *args, TORCH_REQUIREMENT if backend == "vulkan" else "torch")
+    if backend == "vulkan":
+        pip(py, "--isolated", "install", "--no-deps", "--only-binary=:all:",
+            "--index-url", "https://pypi.org/simple", EXTENSION)
     pip(py, "install", "--only-binary=:all:", *deps)
     smoke(py, backend)
     install_optional(py, known_available=torrent)
@@ -321,17 +330,25 @@ def prepare(app, version, backend, repair=False, preserve_backend=False):
     current = python_version(old_py)
     old_backend = existing_backend(old_py) if current else None
     if (current and old_backend and not repair and (version == "auto" or version == current)
-            and (preserve_backend or old_backend == normalize_backend(backend))):
+            and (preserve_backend or old_backend == backend)):
         # A working environment is not replaced under an ordinary reinstall.
-        # Avoid overwriting its selected Torch wheel.
+        # Never change an existing Vulkan/Torch ABI pair in place.
         print(f"Keeping existing Python {current} and {old_backend} PyTorch.", flush=True)
-        pip(old_py, "install", "-r", app / "requirements.txt")
-        smoke(old_py, old_backend)
-        install_optional(old_py)
-        return
+        if old_backend == "vulkan":
+            try:
+                smoke(old_py, old_backend)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                print(f"Existing Vulkan runtime failed its gate; building a separate candidate: {exc}", flush=True)
+            else:
+                install_optional(old_py)
+                return
+        else:
+            pip(old_py, "install", "-r", app / "requirements.txt")
+            smoke(old_py, old_backend)
+            install_optional(old_py)
+            return
     if preserve_backend and old_backend:
         backend = old_backend
-    backend = normalize_backend(backend)
     require_stopped(app)
     candidates = PREFERRED if version == "auto" else (version,)
     root = app / ".runtime" / "venvs"
@@ -372,20 +389,71 @@ def prepare(app, version, backend, repair=False, preserve_backend=False):
                 shutil.rmtree(path, ignore_errors=True)
 
 
+def reconcile(app, version="auto", requested="auto", repair=False, *, update=False, no_deps=False):
+    """Audit again on each setup/update, respect explicit install choice."""
+    import hardware
+    app = app.resolve()
+    rec = hardware.audit_hardware(prefix=app)["recommendation"]
+    target = rec["backend"] if requested == "auto" else requested
+    py = app / ".venv" / "bin" / "python"
+    current = existing_backend(py) if py.is_file() else None
+    print(f"Hardware audit: recommended={rec['backend']}, requested={requested}, installed={current or 'none'}", flush=True)
+    if no_deps:
+        return "hardware audited; migration skipped (--no-deps)"
+    if update and not py.is_file():
+        return "hardware audited; no managed venv (use setup.sh to provision)"
+    if running(app):
+        if target != current or repair:
+            if not update:
+                raise RuntimeError("TensorNets is running; finish jobs and stop before setup/migration")
+            return "runtime unchanged while running; finish jobs, stop TensorNets and rerun update/setup"
+        return f"{current} runtime retained; hardware re-detected while service runs"
+    # Ordinary updates must not reinstall otherwise unchanged runtimes.
+    if update and target == current and not repair:
+        if current != "vulkan":
+            return f"{current} runtime retained; hardware re-detected"
+        try:
+            smoke(py, "vulkan")
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            repair = True
+        else:
+            return "vulkan runtime re-verified; hardware re-detected"
+    try:
+        prepare(app, version, target, repair=repair)
+        return f"{target} runtime verified"
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        if requested != "auto" or target != "vulkan":
+            raise
+        print(f"Experimental Vulkan training unavailable: {exc}", file=sys.stderr, flush=True)
+        if current:
+            print(f"Keeping previous {current} runtime; no GPU training backend was falsely advertised.", flush=True)
+            return f"Vulkan gate failed; previous {current} runtime retained"
+        prepare(app, version, "cpu", repair=repair)
+        return "Vulkan gate failed; CPU runtime verified"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "rollback", "optional"))
+    parser.add_argument("action", choices=("prepare", "rollback", "optional", "reconcile"))
     parser.add_argument("--app-dir", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--python", choices=("auto", *PREFERRED), default="auto")
-    parser.add_argument("--backend", choices=("cpu", "cuda", "rocm", "vulkan", "xpu", "mps"), default="cpu")
+    parser.add_argument("--backend", choices=("auto", "cpu", "cuda", "rocm", "vulkan", "xpu", "mps"), default="cpu")
     parser.add_argument("--repair-venv", action="store_true")
     parser.add_argument("--preserve-backend", action="store_true")
+    parser.add_argument("--update", action="store_true")
+    parser.add_argument("--no-deps", action="store_true")
     args = parser.parse_args()
+    if args.action == "prepare" and args.backend == "auto":
+        parser.error("Use reconcile --backend auto for hardware detection")
     try:
         if args.action == "optional":
             install_optional(sys.executable)
         else:
             app = args.app_dir.resolve()
+            if args.action == "reconcile" and args.no_deps:
+                print(reconcile(app, args.python, args.backend, args.repair_venv,
+                                update=args.update, no_deps=True), flush=True)
+                return 0
             app.mkdir(parents=True, exist_ok=True)
             with (app / ".runtime.lock").open("a") as lock:
                 try:
@@ -394,6 +462,9 @@ def main():
                     raise RuntimeError("Another runtime installation is in progress.") from exc
                 if args.action == "rollback":
                     rollback(app)
+                elif args.action == "reconcile":
+                    print(reconcile(app, args.python, args.backend, args.repair_venv,
+                                    update=args.update, no_deps=args.no_deps), flush=True)
                 else:
                     prepare(app, args.python, args.backend, args.repair_venv, args.preserve_backend)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
