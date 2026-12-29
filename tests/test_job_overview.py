@@ -108,6 +108,42 @@ def test_history_auth_pagination_and_old_result_isolation(isolated, monkeypatch)
     assert "merged_loss" not in details(client,h,older)["job"]
 
 
+def test_remove_overview_history_filters_before_pagination_and_keeps_receipts(isolated):
+    client,h=isolated
+    queued=start(client,h)
+    job=poll(client,h)
+    eid=job["event_id"]
+    assert client.delete("/api/jobs/"+eid,headers=h).status_code==409
+    assert client.delete("/api/jobs/"+eid).status_code==403
+    progress(client,h,job,3.0)
+    finish(client,h,job)
+    run=server_training.run_dir_for(job["run_id"])
+    checkpoint=(run/"trunk.pt").read_bytes()
+    log=(run/server_state.LOGS_FILE).read_bytes()
+    old=[]
+    for i in range(5):
+        e=job_events.begin("merge", run_id=job["run_id"])
+        job_events.finish(e,"completed")
+        old.append(e)
+    assert client.delete("/api/jobs/"+old[-1],headers=h).get_json()["removed"]==1
+    assert client.get("/api/jobs/"+old[-1],headers=h).status_code==404
+    assert job_events.get(old[-1])["status"]=="completed"
+    p1=client.get("/api/jobs?limit=2",headers=h).get_json()
+    p2=client.get("/api/jobs?limit=2&before="+str(p1["next_cursor"]),headers=h).get_json()
+    assert [r["event_id"] for r in p1["finished"]]==list(reversed(old[:-1]))[:2]
+    assert [r["event_id"] for r in p2["finished"]]==list(reversed(old[:-1]))[2:]
+    pending=job_events.begin("corpus",corpus_id="corpus-"+"0"*16)
+    assert client.delete("/api/jobs",headers=h).status_code==400
+    assert client.delete("/api/jobs?finished=yes",headers=h).get_json()["removed"]==5
+    view=client.get("/api/jobs",headers=h).get_json()
+    assert not view["finished"] and [r["event_id"] for r in view["active"]]==[pending]
+    assert job_events.get(eid)["status"]=="completed"
+    assert (run/"trunk.pt").read_bytes()==checkpoint
+    assert (run/server_state.LOGS_FILE).read_bytes()==log
+    job_events.finish(pending,"cancelled")
+    assert client.get("/api/jobs",headers=h).get_json()["finished"][0]["event_id"]==pending
+
+
 def test_corpus_resumed_attempt_does_not_inherit_new_status(isolated, monkeypatch):
     import server_corpus
     client,h=isolated
@@ -135,6 +171,7 @@ def test_overview_browser_keeps_selection_during_live_transition(isolated, tmp_p
         try:
             page=browser.new_page(viewport={"width":1360,"height":920})
             page.on("pageerror",lambda e: errors.append(str(e)))
+            page.on("dialog",lambda d:d.accept())
             page.add_init_script("localStorage.setItem('tn','browser-test-token')")
             def serve(route):
                 u=urlparse(route.request.url)
@@ -142,7 +179,7 @@ def test_overview_browser_keeps_selection_during_live_transition(isolated, tmp_p
                 if u.path.startswith("/assets/") and (ROOT/u.path.lstrip("/")).is_file():
                     return route.fulfill(status=200,content_type="text/css" if u.path.endswith(".css") else "application/javascript",body=(ROOT/u.path.lstrip("/")).read_bytes())
                 if u.path in ("/api/state","/api/jobs") or u.path.startswith("/api/jobs/"):
-                    r=client.get(u.path+("?"+u.query if u.query else ""),headers=h)
+                    r=client.open(u.path+("?"+u.query if u.query else ""),headers=h,method=route.request.method)
                     return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
                 return route.fulfill(status=503,content_type="application/json",body='{"error":"unrelated endpoint"}')
             page.route("http://tns.test/**",serve)
@@ -155,6 +192,7 @@ def test_overview_browser_keeps_selection_during_live_transition(isolated, tmp_p
             row.click()
             page.wait_for_function("document.querySelector('#job-detail-content .job-process')!==null")
             assert "Train trunk" in page.locator("#job-detail-title").inner_text()
+            assert page.locator("#job-detail-remove").is_hidden()
             job=poll(client,h)
             progress(client,h,job,3.25,1)
             progress(client,h,job,2.75,2)
@@ -173,8 +211,14 @@ def test_overview_browser_keeps_selection_during_live_transition(isolated, tmp_p
             assert "Validation loss" in page.locator("#job-detail-content").inner_text()
             page.set_viewport_size({"width":420,"height":900})
             page.screenshot(path=str(tmp_path/"overview-mobile.png"),full_page=True)
-            page.locator("#job-detail-close").click()
+            page.locator("#job-detail-remove").click()
+            page.locator(f'[data-job-id="{other}"]').wait_for(state="detached")
             assert page.locator("#job-detail-card").is_hidden()
+            assert job_events.get(other)["status"]=="completed"
+            page.locator("#job-clear-history").click()
+            page.wait_for_function("document.querySelectorAll('#job-list [data-job-id]').length===0")
+            assert (server_training.run_dir_for(job["run_id"])/"trunk.pt").is_file()
+            assert job_events.get(eid)["status"]=="completed"
             assert not errors,errors
         finally:
             browser.close()

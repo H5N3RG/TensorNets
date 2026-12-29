@@ -38,6 +38,7 @@ def test_import_during_job_and_bind_separately(isolated):
     assert server_training.corpus_ready()
     assert server_state.settings["training"]["hyperparameters"]["train_val_split"]==0.85
     assert client.get("/api/data/library",headers=h).get_json()["active_ref"]==ref
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
     rid,rdir,_=server_training.ensure_active_run(fresh=True)
     (rdir/"trunk.pt").write_bytes(b"existing run")
     r=client.post("/api/corpus-upload?store_only=yes",headers=h,data=CORPUS_B)
@@ -49,6 +50,13 @@ def test_import_during_job_and_bind_separately(isolated):
     assert (rdir/"trunk.pt").read_bytes()==b"existing run"
     assert fp.read_bytes()==CORPUS_A
     assert server_training.corpus_path().read_bytes()==CORPUS_B
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
+    assert fp.read_bytes()==CORPUS_A
+    ref3=client.post("/api/corpus-upload?store_only=yes",headers=h,data=CORPUS_A).get_json()["upload_id"]
+    fp3=server_training.upload_file_path(ref3.split(":")[1])
+    assert client.delete("/api/data/library",query_string={"ref":ref3}).status_code==403
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref3}).get_json()["removed"]==ref3
+    assert not fp3.exists()
 
 
 def test_legacy_and_manual_inventory_and_traversal(isolated):
@@ -69,6 +77,7 @@ def test_legacy_and_manual_inventory_and_traversal(isolated):
     for bad in ("file:../secret.txt","file:books/../../secret.txt","file:books/outside.txt","file:/etc/passwd"):
         assert client.get("/api/data/library",headers=h,query_string={"ref":bad}).status_code==400
         assert client.post("/api/data/library",headers=h,json={"ref":bad}).status_code==400
+        assert client.delete("/api/data/library",headers=h,query_string={"ref":bad}).status_code==400
     assert client.post("/api/data/library",headers=h,json={"ref":"file:books/one.txt"}).status_code==200
     assert server_training.corpus_path().read_bytes()==CORPUS_B
     import server_agent
@@ -78,6 +87,10 @@ def test_legacy_and_manual_inventory_and_traversal(isolated):
     assert client.post("/api/data/library",headers=h,json={"ref":"upload:old"}).status_code==200
     assert (legacy/"old.txt").read_bytes()==CORPUS_A
     assert server_training.corpus_path()==legacy/"old.txt"
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":"file:books/one.txt"}).get_json()["removed"]=="file:books/one.txt"
+    assert not (folder/"one.txt").exists()
+    assert (isolated/"secret.txt").read_text()=="not a dataset"
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":"sample:starter_corpus"}).status_code==400
 
 
 def test_prepared_manifest_inventory_does_not_activate(isolated):
@@ -92,3 +105,56 @@ def test_prepared_manifest_inventory_does_not_activate(isolated):
     item=next(x for x in rows if x["ref"]=="prepared:"+jid)
     assert item["complete"] is False and item["tiles"]==1
     assert server_state.settings["training"]["corpus"]["source"]!="prepared"
+
+
+def test_remove_native_shards_only_manifest_members(isolated):
+    import dataset
+    client,h=_client()
+    folder=isolated/"training_data"/"tokens"
+    folder.mkdir(parents=True)
+    (folder/"shard_00000.bin").write_bytes(b"\x00"*16)
+    (folder/"keep.txt").write_text("unrelated note")
+    manifest={"format":dataset.MANIFEST_FORMAT,"total_tokens":8,
+              "shards":[{"file":"shard_00000.bin","tokens":8}]}
+    (folder/"manifest.json").write_text(json.dumps({**manifest,"shards":[{"file":"keep.txt","tokens":8}]}))
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":"shards:tokens"}).status_code==400
+    assert (folder/"keep.txt").read_text()=="unrelated note"
+    (folder/"manifest.json").write_text(json.dumps(manifest))
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":"shards:tokens"}).get_json()["removed"]=="shards:tokens"
+    assert not (folder/"manifest.json").exists() and not (folder/"shard_00000.bin").exists()
+    assert (folder/"keep.txt").read_text()=="unrelated note"
+
+
+def test_remove_prepared_manifest_protects_active_and_saved_runs_and_keeps_cache(isolated,monkeypatch):
+    import job_events
+    client,h=_client()
+    jid="corpus-"+"1"*16
+    folder=server_corpus.job_dir(jid)
+    folder.mkdir(parents=True)
+    digest="a"*64
+    tile={"sha256":digest,"url":"tns://prepared/"+digest,"size_bytes":4,"format":"jsonl.gz"}
+    (folder/"result.json").write_text(json.dumps({"tiles":[tile],"complete":True,"clean_bytes":100000,
+                                                  "documents":12,"manifest_url":"https://example.org/urls.txt"}))
+    cache=server_corpus.cache_dir();cache.mkdir(parents=True)
+    (cache/digest).write_bytes(b"tile")
+    eid=job_events.begin("corpus",corpus_id=jid)
+    job_events.finish(eid,"completed")
+    ref="prepared:"+jid
+    monkeypatch.setitem(server_corpus._active,jid,{"test":True})
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
+    server_corpus._active.pop(jid)
+    c=server_state.settings["training"]["corpus"]
+    original=dict(c)
+    c.update(source="prepared",build_id=jid,tiles=[tile])
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
+    frozen=server_state.RUN/"saved"
+    frozen.mkdir()
+    (frozen/"run.json").write_text(json.dumps({"training":server_state.settings["training"]}))
+    c.clear();c.update(original)
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
+    (frozen/"run.json").unlink()
+    r=client.delete("/api/data/library",headers=h,query_string={"ref":ref})
+    assert r.get_json()=={"removed":ref,"cache_retained":True},r.get_json()
+    assert not folder.exists() and (cache/digest).read_bytes()==b"tile"
+    assert client.get("/api/jobs/"+eid,headers=h).status_code==200
+    assert not any(x["ref"]==ref for x in client.get("/api/data/library",headers=h).get_json()["files"])

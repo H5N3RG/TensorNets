@@ -60,6 +60,9 @@ def _connect(root):
     os.chmod(path, 0o600)
     conn = sqlite3.connect(path, timeout=10)
     conn.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL)")
+    # The job board is a presentation of durable wake receipts. Removing an
+    # entry must not strand an agent that is about to consume its terminal event.
+    conn.execute("CREATE TABLE IF NOT EXISTS overview_hidden (id TEXT PRIMARY KEY)")
     return conn
 
 
@@ -84,7 +87,7 @@ def begin(kind, **fields):
     return eid
 
 
-def get(event_id):
+def get(event_id, *, overview=False):
     if not isinstance(event_id, str) or not event_id.startswith("evt-") or len(event_id) != 36:
         return None
     root = _root()
@@ -92,7 +95,10 @@ def get(event_id):
         return None
     conn = _connect(root)
     try:
-        row = conn.execute("SELECT payload FROM receipts WHERE id=?", (event_id,)).fetchone()
+        sql = "SELECT payload FROM receipts WHERE id=?"
+        if overview:
+            sql += " AND id NOT IN (SELECT id FROM overview_hidden)"
+        row = conn.execute(sql, (event_id,)).fetchone()
         return json.loads(row[0]) if row else None
     finally:
         conn.close()
@@ -150,7 +156,7 @@ def list_receipts(*, limit=25, before=None):
         with conn:
             conn.execute("BEGIN")
             pending = conn.execute("SELECT payload FROM receipts WHERE status='pending' ORDER BY rowid DESC").fetchall()
-            sql = "SELECT rowid, payload FROM receipts WHERE status!='pending'"
+            sql = "SELECT rowid, payload FROM receipts WHERE status!='pending' AND id NOT IN (SELECT id FROM overview_hidden)"
             args = []
             if before is not None:
                 sql += " AND rowid < ?"
@@ -158,5 +164,35 @@ def list_receipts(*, limit=25, before=None):
             rows = conn.execute(sql + " ORDER BY rowid DESC LIMIT ?", (*args, limit + 1)).fetchall()
         next_cursor = rows[limit - 1][0] if len(rows) > limit else None
         return [json.loads(row[0]) for row in pending], [json.loads(row[1]) for row in rows[:limit]], next_cursor
+    finally:
+        conn.close()
+
+
+def remove_overview(event_id=None):
+    """Hide one terminal execution, or all currently terminal executions.
+
+    Receipts remain available to job-wake subscriptions and restart recovery.
+    Neither run artifacts nor execution log files are modified.
+    """
+    if event_id is not None and (not isinstance(event_id, str)
+                                or not event_id.startswith("evt-") or len(event_id) != 36):
+        raise KeyError("Unknown job execution")
+    root = _root()
+    if not (root / "agent_job_events.sqlite3").is_file():
+        if event_id is not None:
+            raise KeyError("Unknown job execution")
+        return 0
+    conn = _connect(root)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if event_id is not None:
+                row = conn.execute("SELECT status FROM receipts WHERE id=?", (event_id,)).fetchone()
+                if not row:
+                    raise KeyError("Unknown job execution")
+                if row[0] not in _TERMINALS:
+                    raise ValueError("Only finished jobs can be removed from Overview")
+                return conn.execute("INSERT OR IGNORE INTO overview_hidden VALUES (?)", (event_id,)).rowcount
+            return conn.execute("INSERT OR IGNORE INTO overview_hidden SELECT id FROM receipts WHERE status!='pending'").rowcount
     finally:
         conn.close()

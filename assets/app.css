@@ -2548,3 +2548,7 @@ body.tile-dragging-resize * {
 .data-source-list{max-height:300px;overflow:auto}
 
 #data-library-filter{width:100%;max-width:none}
+
+/* Explicitly scoped removal actions; normal navigation remains neutral. */
+button.danger-action{color:var(--danger,#b52828)}
+button.danger-action:disabled{opacity:.5}

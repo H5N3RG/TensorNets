@@ -129,6 +129,11 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.wait_for_function("document.querySelector('#data-library-preview').textContent.includes('A second training dataset')")
             page.locator("#corpus-file").set_input_files({"name":"third.txt","mimeType":"text/plain","buffer":b"Third dataset "*3000})
             page.wait_for_function("document.querySelector('#data-library-list').innerText.includes('third.txt')")
+            page.locator("#data-library-list button").filter(has_text="third.txt").click()
+            assert page.locator("#data-library-delete").is_visible()
+            page.locator("#data-library-delete").click()
+            page.wait_for_function("document.querySelector('#data-library-message').textContent.includes('Dataset deleted')")
+            assert page.locator("#data-library-list button").filter(has_text="third.txt").count()==0
             assert server_state.settings["training"]["corpus"]["path"]==str(tmp_path/"corpus.txt")
             page.wait_for_function("document.getElementById('cb-manifest').value.endsWith('common-pile.urls.txt')")
             page.locator('[data-filter="/arxiv_abstracts_filtered/"]').click()

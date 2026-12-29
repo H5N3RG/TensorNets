@@ -1186,7 +1186,7 @@ $('log-json').onclick=async()=>{
 };
 setInterval(readLog,1500);
 // Overview: execution identity, not run/model name, owns the detail panel.
-let jobBoard={selected:null,listing:null,cursors:[null],page:0,listGeneration:0,detailGeneration:0,busy:false,lastDetail:null};
+let jobBoard={selected:null,listing:null,cursors:[null],page:0,listGeneration:0,detailGeneration:0,busy:false,lastDetail:null,deleting:false};
 const jobTerminal=j=>!['queued','running','pending'].includes(j.status);
 function jobTitle(j){
   if(j.kind==='corpus')return 'Corpus acquisition';
@@ -1225,11 +1225,12 @@ function renderJobBoard(){
   if(changed&&focus){const btn=[...$('job-list').querySelectorAll('[data-job-id]')].find(e=>e.dataset.jobId===focus);btn?.focus({preventScroll:true})}
   $('job-newer').disabled=jobBoard.page===0;
   $('job-older').disabled=data.next_cursor==null;
+  $('job-clear-history').disabled=jobBoard.deleting||!data.finished.length;
   $('job-page-label').textContent='Finished history · page '+(jobBoard.page+1);
   $('job-list-status').textContent='';
 }
 async function refreshJobList(force=false){
-  if($('page-overview').hidden||(!force&&jobBoard.busy))return;
+  if($('page-overview').hidden||jobBoard.deleting||(!force&&jobBoard.busy))return;
   const gen=++jobBoard.listGeneration;jobBoard.busy=true;
   const before=jobBoard.cursors[jobBoard.page];
   try{
@@ -1301,6 +1302,8 @@ function jobResults(j,d){
 }
 function renderJobDetail(d){
   const j=d.job,p=j.progress||{};
+  $('job-detail-remove').hidden=!jobTerminal(j);
+  $('job-detail-remove').disabled=jobBoard.deleting;
   $('job-detail-title').textContent=jobTitle(j);
   $('job-detail-meta').textContent=[j.node?workerLabel(j.node):null,j.run_id||j.corpus_id,j.job_id||j.event_id].filter(Boolean).join(' · ');
   $('job-detail-status').textContent='';
@@ -1329,12 +1332,34 @@ async function refreshJobDetail(force=false){
 }
 function selectJob(id){
   jobBoard.selected=id;jobBoard.detailGeneration++;jobBoard.detailBusy=false;jobBoard.lastDetail=null;
-  $('job-detail-card').hidden=!id;
+  $('job-detail-card').hidden=!id;$('job-detail-remove').hidden=true;
   renderJobBoard();
   if(id){$('job-detail-title').textContent='Job details';$('job-detail-meta').textContent='';$('job-detail-status').textContent='Loading execution…';setHtmlIfChanged($('job-detail-content'),'');refreshJobDetail(true)}
 }
 $('job-list').addEventListener('click',e=>{const btn=e.target.closest('[data-job-id]');if(btn){selectJob(jobBoard.selected===btn.dataset.jobId?null:btn.dataset.jobId);if(jobBoard.selected)requestAnimationFrame(()=>$('job-detail-card').scrollIntoView({block:'nearest',behavior:'smooth'}))}});
 $('job-detail-close').onclick=()=>selectJob(null);
+async function removeJobHistory(all=false){
+  if(jobBoard.deleting)return;
+  const id=jobBoard.selected;
+  if(!all&&(!id||!jobBoard.lastDetail||!jobTerminal(jobBoard.lastDetail.job)))return;
+  if(!confirm((all?'Remove all finished jobs from Overview (all pages)?':'Remove this finished job from Overview?')+
+     '\nRunning jobs, checkpoints, logs and agent wake receipts are retained.'))return;
+  jobBoard.deleting=true;jobBoard.listGeneration++;
+  $('job-clear-history').disabled=true;$('job-detail-remove').disabled=true;
+  try{
+    const result=await api(all?'/api/jobs?finished=yes':'/api/jobs/'+encodeURIComponent(id),undefined,'DELETE');
+    if((!all&&jobBoard.selected===id)||(all&&(jobBoard.lastDetail&&jobTerminal(jobBoard.lastDetail.job)||jobBoard.listing?.finished.some(j=>j.event_id===jobBoard.selected))))selectJob(null);
+    jobBoard.page=0;jobBoard.cursors=[null];jobBoard.deleting=false;
+    await refreshJobList(true);
+    $('job-list-status').textContent=result.removed+' finished '+(result.removed===1?'job':'jobs')+' removed from Overview.';
+  }catch(e){$('job-list-status').textContent=e.message}
+  finally{jobBoard.deleting=false;jobBoard.busy=false;
+    $('job-clear-history').disabled=!jobBoard.listing?.finished.length;
+    $('job-detail-remove').disabled=false;
+  }
+}
+$('job-detail-remove').onclick=()=>removeJobHistory(false);
+$('job-clear-history').onclick=()=>removeJobHistory(true);
 $('job-refresh').onclick=()=>{refreshJobList(true);refreshJobDetail(true)};
 $('job-older').onclick=()=>{if(jobBoard.listing?.next_cursor!=null){jobBoard.cursors[++jobBoard.page]=jobBoard.listing.next_cursor;refreshJobList(true)}};
 $('job-newer').onclick=()=>{if(jobBoard.page>0){jobBoard.page--;refreshJobList(true)}};
@@ -2849,7 +2874,7 @@ document.querySelector('.data-source-list').onclick=async e=>{
 setInterval(()=>{if(!document.hidden&&!$('page-data')?.hidden)loadCorpusBuilds()},3000);
 
 // ---- Dataset library (acquisition/storage only) ----
-let datasetLibrary={files:[],active_ref:null},librarySelected=null,libraryPending=null;
+let datasetLibrary={files:[],active_ref:null},librarySelected=null,libraryPending=null,libraryDeleting=false;
 const datasetKind=x=>({upload:'Device upload',sample:'Bundled sample',file:'Local text',shards:'Token shards',prepared:'Prepared · distributed tiles',current:'Configured local file'}[x.kind]||x.kind);
 function datasetLabel(x){
   if(x.kind!=='prepared')return x.filename;
@@ -2867,10 +2892,42 @@ function renderDatasetLibrary(){
   const files=datasetLibrary.files.filter(x=>(datasetLabel(x)+' '+x.filename+' '+x.ref+' '+datasetKind(x)).toLowerCase().includes(q));
   setHtmlIfChanged($('data-library-list'),files.length?files.map(x=>`<button type="button" data-library-ref="${esc(x.ref)}" aria-pressed="${x.ref===librarySelected}"><strong>${esc(datasetLabel(x))}</strong><span>${esc(datasetMeta(x))}</span></button>`).join(''):'<p class="small muted">No matching datasets. Upload a text file or acquire a dataset.</p>');
 }
+function renderDatasetDelete(){
+  const item=datasetLibrary.files.find(x=>x.ref===librarySelected);
+  const btn=$('data-library-delete'),note=$('data-library-delete-note');
+  const supported=item&&['upload','file','shards','prepared'].includes(item.kind);
+  btn.hidden=!supported;btn.disabled=libraryDeleting||librarySelected===datasetLibrary.active_ref;
+  btn.textContent=item?.kind==='prepared'?'Remove prepared dataset':'Delete dataset';
+  note.textContent=!item?'':!supported?'This source is read-only.':librarySelected===datasetLibrary.active_ref?
+    'Selected for training. Select another dataset before deleting.':item.kind==='prepared'?
+    'Removes the acquisition manifest and plan. Shared worker caches are retained.':'Deletes the stored dataset files. Saved-run references are protected.';
+}
+$('data-library-delete').onclick=async()=>{
+  const item=datasetLibrary.files.find(x=>x.ref===librarySelected);
+  if(!item||libraryDeleting||$('data-library-delete').disabled||$('data-library-delete').hidden)return;
+  const wording=item.kind==='prepared'?'Remove this prepared dataset and its acquisition plan? Shared cache files are retained.':'Permanently delete the stored dataset '+datasetLabel(item)+'?';
+  if(!confirm(wording))return;
+  libraryDeleting=true;renderDatasetDelete();
+  try{
+    const result=await api('/api/data/library?ref='+encodeURIComponent(item.ref),undefined,'DELETE');
+    if(librarySelected===item.ref){librarySelected=null;$('data-library-detail').hidden=true}
+    if(libraryPending)await libraryPending.catch(()=>{});
+    await loadDatasetLibrary();
+    if(dataPanelState.loaded&&$('data-dataset').value===item.ref){
+      renderDatasetChoices(dataPanelState.activeRef||'current');
+      if(dataPanelState.dirty)$('data-save-status').textContent='The removed dataset was in the draft; review the restored selection.';
+    }
+    await loadCorpusBuilds();
+    $('data-library-message').textContent=result.cleanup_warning||(result.cache_retained?'Prepared dataset removed. Shared cached tiles retained.':'Dataset deleted.');
+  }catch(e){$('data-library-message').textContent=e.message}
+  finally{libraryDeleting=false;renderDatasetDelete()}
+};
 function loadDatasetLibrary(){
   if(libraryPending)return libraryPending;
   libraryPending=api('/api/data/library').then(result=>{
     datasetLibrary=result;renderDatasetLibrary();
+    if(librarySelected&&!datasetLibrary.files.some(x=>x.ref===librarySelected)){librarySelected=null;$('data-library-detail').hidden=true}
+    renderDatasetDelete();
     if(dataPanelState.loaded)renderDatasetChoices($('data-dataset').value||dataPanelState.activeRef);
     renderTrainingSavedSummary();
     return result;
@@ -2886,7 +2943,7 @@ $('data-library-list').onclick=async e=>{
   renderDatasetLibrary();$('data-library-detail').hidden=false;
   $('data-library-title').textContent=datasetLabel(x);
   $('data-library-meta').textContent=[datasetMeta(x),x.ref,x.description,x.source].filter(Boolean).join(' · ');
-  $('data-library-preview').hidden=true;$('data-library-message').textContent='';
+  $('data-library-preview').hidden=true;$('data-library-message').textContent='';renderDatasetDelete();
   try{
     const r=await api('/api/data/library?ref='+encodeURIComponent(x.ref));
     if(librarySelected!==x.ref)return;

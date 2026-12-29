@@ -36,13 +36,13 @@
 <section class="page" id="page-overview">
   <div class="overview-stack">
     <article class="card job-board" aria-labelledby="job-board-title">
-      <div class="cardhead"><div><h2 id="job-board-title">Jobs</h2><p class="small muted" id="job-overview-meta">Connecting to coordinator…</p></div><button id="job-refresh" type="button" class="subtle">Refresh</button></div>
+      <div class="cardhead"><div><h2 id="job-board-title">Jobs</h2><p class="small muted" id="job-overview-meta">Connecting to coordinator…</p></div><div class="controls"><button id="job-clear-history" type="button" class="subtle danger-action" disabled>Clear finished history</button><button id="job-refresh" type="button" class="subtle">Refresh</button></div></div>
       <div id="job-list-status" class="small muted" role="status">Loading jobs…</div>
       <div id="job-list" aria-label="Job executions"></div>
       <div class="job-pagination"><span id="job-page-label" class="small muted"></span><button type="button" id="job-newer" class="subtle" disabled>Newer</button><button type="button" id="job-older" class="subtle" disabled>Older</button></div>
     </article>
     <article class="card job-detail" id="job-detail-card" hidden aria-labelledby="job-detail-title">
-      <div class="cardhead"><div><div class="eyebrow">Selected execution</div><h2 id="job-detail-title">Job details</h2><p class="small muted" id="job-detail-meta"></p></div><button type="button" id="job-detail-close" class="subtle" aria-label="Close job details">Close</button></div>
+      <div class="cardhead"><div><div class="eyebrow">Selected execution</div><h2 id="job-detail-title">Job details</h2><p class="small muted" id="job-detail-meta"></p></div><div class="controls"><button type="button" id="job-detail-remove" class="subtle danger-action" hidden>Remove from Overview</button><button type="button" id="job-detail-close" class="subtle" aria-label="Close job details">Close</button></div></div>
       <div id="job-detail-status" role="status" class="small muted"></div>
       <div id="job-detail-content"></div>
     </article>
@@ -309,7 +309,8 @@
     <div id="data-library-detail" class="data-library-detail" hidden>
       <h3 id="data-library-title"></h3><p id="data-library-meta" class="small muted"></p>
       <pre id="data-library-preview" class="data-library-preview" hidden></pre>
-      <button id="data-library-configure" type="button" class="subtle" data-page="training">Open Training Configuration</button>
+      <div class="controls"><button id="data-library-configure" type="button" class="subtle" data-page="training">Open Training Configuration</button><button id="data-library-delete" type="button" class="subtle danger-action" hidden>Delete dataset</button></div>
+      <p id="data-library-delete-note" class="small muted"></p>
     </div>
     <p id="data-library-message" class="small status-text" role="status"></p>
   </div>

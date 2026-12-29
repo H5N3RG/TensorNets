@@ -197,6 +197,9 @@ def test_files_delete(isolated):
         _tns("tns files delete sample:starter_corpus")
     with pytest.raises(ValueError):
         _tns("tns files delete 'upload:../index'")
+    with pytest.raises(ValueError,match="selected"):
+        _tns(f"tns files delete {up}")
+    _tns("tns corpus use bundled")
     out = _tns(f"tns files delete {up}")
     assert out["ok"] is True and out["deleted"] == up
     assert not (server_training.uploads_dir() / f"{uid}.txt").exists()
@@ -209,6 +212,8 @@ def test_files_delete(isolated):
     assert up2.get("error")
     r = client.post("/api/corpus-upload?replace=yes", headers=headers, data=CORPUS_B).get_json()
     uid2 = r["upload_id"].split(":", 1)[1]
+    assert client.delete(f"/api/uploads/{uid2}", headers=headers).status_code==409
+    _tns("tns corpus use bundled")
     d = client.delete(f"/api/uploads/{uid2}", headers=headers)
     assert d.status_code == 200, d.get_json()
     assert client.delete("/api/uploads/..%2Findex", headers=headers).status_code in (400, 404, 405)

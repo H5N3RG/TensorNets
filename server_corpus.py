@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import secrets
+import shutil
 import re
 import threading
 import time
@@ -123,6 +124,33 @@ def library():
             except (OSError, ValueError, KeyError, TypeError):
                 continue
     return entries
+
+
+def remove(jid):
+    """Remove the acquisition plan/manifest; shared tile caches are retained.
+
+    Caller owns server_state.lock and has checked pinned corpus references.
+    """
+    from server_data import DatasetInUse
+    with _lock:
+        d=job_dir(jid)
+        if jid in _active:
+            raise DatasetInUse("Cancel the acquisition before removing its dataset.")
+        if not d.is_dir() or d.is_symlink() or not (d/"result.json").is_file():
+            raise ValueError("Unknown prepared dataset")
+        # Atomically leave the visible job/library namespace before cleanup.
+        trash=_root()/".removed"
+        trash.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if trash.is_symlink():
+            raise ValueError("Invalid deletion staging directory")
+        target=trash/(jid+"-"+secrets.token_hex(4))
+        d.rename(target)
+        result={"removed":"prepared:"+jid,"cache_retained":True}
+        try:
+            shutil.rmtree(target)
+        except OSError:
+            result["cleanup_warning"]="Prepared dataset unlisted; acquisition metadata remains in deletion staging."
+    return result
 
 
 def discover_plan(spec,*,fetcher_factory=builder.Fetcher):
@@ -378,12 +406,12 @@ def result(jid):
     return _read(job_dir(jid)/"result.json")
 
 def activate(jid,budget=None,allow_partial=False,*,val_ratio=None,seed=None,tokenizer_path=None):
-    report=result(jid)
-    if not report["tiles"] or (not report["complete"] and not allow_partial):raise ValueError("Prepare a complete corpus or explicitly select partial activation")
-    if not all(tile_ready(tile) for tile in report["tiles"]):raise ValueError("A prepared tile owner is offline")
     import server_training_config
-    with server_state.lock:
+    with server_state.lock, _lock:
         server_training_config.guard_locked()
+        report=result(jid)
+        if not report["tiles"] or (not report["complete"] and not allow_partial):raise ValueError("Prepare a complete corpus or explicitly select partial activation")
+        if not all(tile_ready(tile) for tile in report["tiles"]):raise ValueError("A prepared tile owner is offline")
         t=copy.deepcopy(server_state.settings["training"])
         c=t["corpus"]
         c.update(source="prepared",build_id=jid,tiles=report["tiles"],token_budget=budget if budget is not None else c["token_budget"])

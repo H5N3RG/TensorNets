@@ -1268,16 +1268,12 @@ def _tns_corpus_use(args):
 
 
 def _tns_files_delete(args):
+    import server_data
     ref = str((args or {}).get("ref", "") or "").strip()
-    if ref.startswith("sample:") or ref == "bundled":
-        raise ValueError("Only managed uploads (upload:<id>) can be deleted; bundled samples are read-only.")
-    kind, uid = server_training.parse_corpus_ref(ref)
-    if kind != "upload":
-        raise ValueError("Only managed uploads (upload:<id>) can be deleted.")
-    with server_state.lock:
-        server_training.delete_upload(uid)
-    server_state.event("Coordinator", f"Managed upload deleted: upload:{uid}")
-    return {"ok": True, "deleted": f"upload:{uid}"}
+    if ref.startswith("up-"):
+        ref = "upload:"+ref
+    result = server_data.remove(ref)
+    return {**result, "ok":True,"deleted":ref}
 
 
 def _tns_corpus_inspect(args):

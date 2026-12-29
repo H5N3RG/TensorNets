@@ -1601,16 +1601,8 @@ def delete_upload(upload_id):
     if get_upload(upload_id) is None:
         raise ValueError(f"Unknown upload: upload:{upload_id}")
     fp = upload_file_path(upload_id)
-    # A directly bound dataset remains necessary for the active or frozen run.
-    if fp.resolve() == corpus_path().resolve():
-        raise ValueError("Dataset is selected for training; select another dataset first")
-    for run in list_runs():
-        try:
-            t = load_run_meta(run["run_id"])["training"]
-            if corpus_path(t).resolve() == fp.resolve():
-                raise ValueError("Dataset is referenced by a saved run")
-        except (KeyError, OSError):
-            continue
+    import server_data
+    server_data.guard_removal("upload:"+upload_id,fp,kind="upload")
     for folder in _upload_dirs():
         items = _load_uploads_index(folder)
         keep = [it for it in items if it.get("id") != upload_id]

@@ -294,8 +294,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "write",
         "topic": "files",
         "aliases": (),
-        "usage": "tns files delete <upload:id>",
-        "summary": "Delete a managed corpus upload from the upload store.",
+        "usage": "tns files delete <upload:id|file:relative.txt|shards:relative|prepared:build_id>",
+        "summary": "Delete an unused dataset; prepared manifests are removed but shared cached tiles retained. Selected/saved-run datasets are protected.",
     },
 )
 

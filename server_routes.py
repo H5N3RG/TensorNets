@@ -1449,6 +1449,10 @@ def api_jobs_list():
     err = server_auth._require_api_token()
     if err is not None:
         return err
+    if request.method == "DELETE":
+        if request.args.get("finished") != "yes":
+            return H().send({"error":"Specify finished=yes to remove finished history"}, code=400)
+        return H().send({"removed":job_events.remove_overview()})
     import server_jobs
     try:
         limit = int(request.args.get("limit", 25))
@@ -1464,6 +1468,13 @@ def api_job_detail(event_id):
     err = server_auth._require_api_token()
     if err is not None:
         return err
+    if request.method == "DELETE":
+        try:
+            return H().send({"removed":job_events.remove_overview(event_id)})
+        except KeyError:
+            return H().send({"error":"Unknown job execution"}, code=404)
+        except ValueError as ex:
+            return H().send({"error":str(ex)}, code=409)
     import server_jobs
     data = server_jobs.detail(event_id)
     return H().send(data) if data is not None else H().send({"error":"Unknown job execution"}, code=404)
@@ -1518,9 +1529,12 @@ def api_uploads_delete(upload_id):
     uid = upload_id[len("upload:"):] if upload_id.startswith("upload:") else upload_id
     if not server_training.valid_upload_id(uid):
         return H().send({"error": "Invalid upload id"}, code=400)
+    from server_data import DatasetInUse
     try:
         with server_state.lock:
             server_training.delete_upload(uid)
+    except DatasetInUse as ex:
+        return H().send({"error": str(ex)}, code=409)
     except ValueError as ex:
         return H().send({"error": str(ex)}, code=404)
     server_state.event("Coordinator", f"Managed upload deleted: upload:{uid}")
@@ -1530,7 +1544,7 @@ def api_uploads_delete(upload_id):
 def register_routes(app):
     import server_arch
     import server_data
-    app.add_url_rule('/api/data/library', endpoint='dataset_library', methods=['GET','POST'], view_func=server_data.api)
+    app.add_url_rule('/api/data/library', endpoint='dataset_library', methods=['GET','POST','DELETE'], view_func=server_data.api)
     app.add_url_rule('/api/arch',methods=['GET','POST'],view_func=server_arch.api)
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)
@@ -1546,8 +1560,8 @@ def register_routes(app):
     app.add_url_rule('/api/connections/activate', methods=['POST'], view_func=api_connections_activate)
     app.add_url_rule('/api/connections/switch-role', methods=['POST'], view_func=api_connections_switch_role)
     app.add_url_rule('/api/connections/disconnect', methods=['POST'], view_func=api_connections_disconnect)
-    app.add_url_rule('/api/jobs', methods=['GET'], view_func=api_jobs_list)
-    app.add_url_rule('/api/jobs/<event_id>', methods=['GET'], view_func=api_job_detail)
+    app.add_url_rule('/api/jobs', methods=['GET','DELETE'], view_func=api_jobs_list)
+    app.add_url_rule('/api/jobs/<event_id>', methods=['GET','DELETE'], view_func=api_job_detail)
     app.add_url_rule('/api/runs', methods=['GET'], view_func=api_runs_list)
     app.add_url_rule('/api/pipeline', methods=['GET'], view_func=api_pipeline_state)
     app.add_url_rule('/api/pipeline', methods=['POST'], view_func=api_pipeline_start)

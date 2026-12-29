@@ -184,7 +184,7 @@ The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (6
 
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:
 
-- **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs.
+- **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs. Remove individual finished entries or clear the finished history across all pages; running/queued entries are protected. Overview removal is persistent but does not delete the underlying completion receipts, run artifacts, data, or log files, so agent job-wake subscriptions remain intact.
 - **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
 - **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text datasets, or acquire a known Common Pile subset/custom HTTPS file list. Job progress is shown in Overview, not duplicated here.
 - **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.
@@ -233,7 +233,13 @@ UTF-8 text files (up to 50 MB per device upload), or place larger `.txt` files
 and native token-shard directories there directly. Nested folders and bounded
 text previews are supported; symlinks are not browsed. Existing managed
 `run/uploads/` files and configured legacy corpora remain accessible without
-moving or overwriting them. Updates preserve `training_data/`. Previously
+moving or overwriting them. Updates preserve `training_data/`. Select an unused dataset and delete it from
+the library (confirmation required). Bundled samples and externally configured
+paths are read-only; active datasets and datasets referenced by saved runs
+cannot be deleted. Local text/upload files and manifest-owned token shards are
+removed; unrelated files in shard folders are retained. For a prepared dataset,
+removal deletes its completed acquisition manifest and plan, not shared
+content-addressed tiles or raw caches on workers. Previously
 prepared tiles and manifests remain in the existing distributed cache/store;
 their library entry does not imply a full local copy.
 
@@ -248,7 +254,8 @@ training configuration schema are unchanged. The admin-only
 bounded preview, `POST /api/data/library` binds a local reference using the
 existing training settings transaction. `POST /api/corpus-upload?store_only=yes`
 stores without activation; the legacy upload endpoint retains its activation
-behavior. The agent's existing `tns files list` and `tns corpus use` commands
+behavior. `DELETE /api/data/library?ref=...` removes an unused dataset; the
+agent's `tns files delete <ref>` uses the same protection. The agent's existing `tns files list` and `tns corpus use` commands
 also expose and select local library references; prepared datasets still use
 `tns corpus activate`.
 

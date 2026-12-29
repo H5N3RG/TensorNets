@@ -456,6 +456,10 @@ def test_multi_job_wake_waits_for_every_exact_execution(isolated, monkeypatch):
     time.sleep(.08)
     assert len(calls)==1
     assert _agent_status(client,headers,sid,"waiting_for_jobs")["job_wake"]["pending"][0]["status"]=="completed"
+    assert client.delete("/api/jobs/"+ids[0],headers=headers).status_code==200
+    assert client.get("/api/jobs/"+ids[0],headers=headers).status_code==404
+    assert client.delete("/api/jobs/"+ids[1],headers=headers).status_code==409
+    assert job_events.get(ids[0])["status"]=="completed"
     job_events.finish(ids[1],"failed",message="test")
     done=_agent_status(client,headers,sid,"idle")
     assert len(calls)==2 and len([m for m in done["messages"] if m["role"]=="event"])==1

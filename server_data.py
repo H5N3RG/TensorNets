@@ -2,6 +2,8 @@
 import copy
 import os
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 from flask import request
@@ -206,6 +208,134 @@ def bind_locked(ref, patch):
     return result
 
 
+class DatasetInUse(ValueError):
+    """Deletion would break a selected dataset or a persisted run."""
+
+
+def guard_removal(ref, path=None, *, kind):
+    """Caller owns state.lock; check current config and every persisted run.
+
+    Read the pinned metadata, not just the list of loadable model runs: a
+    damaged/missing architecture manifest must not bypass deletion protection.
+    """
+    target = Path(path).resolve() if path is not None else None
+    prepared_id = ref.split(":",1)[1] if kind == "prepared" else None
+
+    def conflicts(t, meta=None):
+        c = t.get("corpus", {})
+        if prepared_id:
+            return c.get("source") == "prepared" and c.get("build_id") == prepared_id
+        if kind == "upload" and meta and ref in (meta.get("corpus_ref"),meta.get("corpus_upload_id")):
+            return True
+
+        def matches(value, directory=False):
+            if not isinstance(value,str) or not value:
+                return False
+            candidate = (state.ROOT / value).resolve()
+            return (candidate == target or (kind == "shards" and candidate.is_relative_to(target))
+                    or (directory and target.is_relative_to(candidate)))
+
+        if c.get("source") != "prepared":
+            if matches(c.get("path")) or matches(c.get("shards_dir"), directory=True):
+                return True
+        tok = t.get("tokenizer", {})
+        return tok.get("type") == "bpe" and matches(tok.get("path"))
+
+    if conflicts(state.settings["training"]):
+        raise DatasetInUse("Dataset is selected for training; select another dataset first.")
+    if kind == "upload":
+        active = training.active_managed_corpus()
+        if active and active.get("ref") == ref:
+            raise DatasetInUse("Dataset is selected for training; select another dataset first.")
+    for job in list(state.jobs.values())+list(state.active.values()):
+        if isinstance(job.get("training"),dict) and conflicts(job["training"]):
+            raise DatasetInUse("Dataset is used by a queued or running job.")
+    if state.RUN.is_dir():
+        for directory in state.RUN.iterdir():
+            meta_path=directory/"run.json"
+            if not meta_path.is_file():
+                continue
+            if directory.is_symlink() or meta_path.is_symlink():
+                raise DatasetInUse("Cannot verify saved run references; resolve linked run metadata first.")
+            try:
+                meta=json.loads(meta_path.read_text(encoding="utf-8"))
+                t=meta["training"]
+                if not isinstance(t,dict) or not isinstance(t.get("corpus"),dict):
+                    raise ValueError("Invalid training metadata")
+                used=conflicts(t,meta)
+            except (OSError,ValueError,TypeError,KeyError,AttributeError) as ex:
+                raise DatasetInUse("Cannot verify dataset references in saved run "+directory.name) from ex
+            if used:
+                raise DatasetInUse("Dataset is referenced by saved run "+directory.name+".")
+
+
+def _remove_shards(path):
+    """Remove only manifest-owned files, never unrelated siblings or notes."""
+    manifest=shard_manifest(path)
+    if manifest is None:
+        raise ValueError("Invalid shard dataset")
+    shard_names=[x["file"] for x in manifest["shards"]]
+    if any(not name.endswith(".bin") for name in shard_names):
+        raise ValueError("Deletion requires native binary shard members; non-shard files are not removed.")
+    names=list(dict.fromkeys([dataset.MANIFEST_NAME]+shard_names))
+    # Move to a same-filesystem staging area first; undo moves if any fails.
+    staged=Path(tempfile.mkdtemp(prefix=".dataset-remove-",dir=path.parent))
+    moved=[]
+    try:
+        for name in names:
+            p=path/name
+            if p.is_symlink() or not p.is_file():
+                raise ValueError("A shard file changed during deletion")
+            p.rename(staged/name)
+            moved.append(name)
+    except Exception:
+        for name in reversed(moved):
+            (staged/name).rename(path/name)
+        staged.rmdir()
+        raise
+    warning=None
+    try:
+        shutil.rmtree(staged)
+    except OSError:
+        warning="Dataset unlisted; some files remain in training_data deletion staging."
+    try:
+        path.rmdir()
+    except OSError:
+        pass  # Keep unrelated files.
+    return warning
+
+
+def remove(ref):
+    """Remove a library item without modifying the applied training config."""
+    if not isinstance(ref,str):
+        raise ValueError("Invalid dataset reference")
+    with state.lock:
+        if ref.startswith("prepared:"):
+            import server_corpus
+            jid=ref.split(":",1)[1]
+            server_corpus.job_dir(jid)  # Reject malformed IDs before checking references.
+            guard_removal(ref,kind="prepared")
+            result=server_corpus.remove(jid)
+        elif ref.startswith("upload:"):
+            kind,uid=training.parse_corpus_ref(ref)
+            training.delete_upload(uid)
+            result={"removed":ref}
+        elif ref.startswith(("file:","shards:")):
+            path,kind,_=resolve_local(ref)
+            guard_removal(ref,path,kind=kind)
+            result={"removed":ref}
+            if kind=="shards":
+                warning=_remove_shards(path)
+                if warning:
+                    result["cleanup_warning"]=warning
+            else:
+                path.unlink()
+        else:
+            raise ValueError("Bundled samples and externally configured files are read-only")
+    state.event("Coordinator","Dataset removed: "+ref)
+    return result
+
+
 def api():
     err=server_auth._require_api_token()
     if err:
@@ -218,9 +348,11 @@ def api():
             if ref is not None:
                 return server_auth.json_response(preview(ref))
             return server_auth.json_response(inventory())
+        if request.method=="DELETE":
+            return server_auth.json_response(remove(request.args.get("ref")))
         body=request.get_json(force=True)
         return server_auth.json_response(bind(body.get("ref"),body.get("training",{})))
-    except tx.ConfigBusy as ex:
+    except (tx.ConfigBusy, DatasetInUse) as ex:
         return server_auth.json_response({"error":str(ex)},code=409)
     except (ValueError,TypeError,KeyError,AttributeError,OSError) as ex:
         return server_auth.json_response({"error":str(ex)},code=400)

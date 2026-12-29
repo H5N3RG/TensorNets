@@ -168,7 +168,7 @@ def _metrics(path, fingerprint, job_id):
 
 
 def detail(event_id):
-    receipt = job_events.get(event_id)
+    receipt = job_events.get(event_id, overview=True)
     if not receipt:
         return None
     out = project(receipt, _live())
