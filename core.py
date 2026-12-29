@@ -848,11 +848,11 @@ def precision_supported(dev):
     return out
 
 
-def collect_capabilities(device_pref="auto"):
+def collect_capabilities(device_pref="auto", *, resolved_device=None):
     """Structured hardware capability report for this machine."""
     fallback = None
     try:
-        dev = device(device_pref)
+        dev = resolved_device if resolved_device is not None else device(device_pref)
     except ValueError as ex:
         dev = device("auto")
         fallback = str(ex)
@@ -873,9 +873,11 @@ def collect_capabilities(device_pref="auto"):
             vram = round(mem / (1024 ** 3), 2) if mem else None
         elif t == "vulkan":
             from vulkan_backend import extension
-            props = extension().get_device_properties(idx)
-            name = props.name
-            vram = round(props.total_memory / (1024 ** 3), 2)
+            module = extension()
+            name = module.get_device_name(idx)
+            props = module.get_device_properties(idx)
+            mem = getattr(props, "total_memory", None)
+            vram = round(mem / (1024 ** 3), 2) if mem else None
         elif t == "mps":
             name = f"Apple {platform.machine()} GPU (MPS)"
         else:
@@ -893,6 +895,7 @@ def collect_capabilities(device_pref="auto"):
     prec = precision_supported(dev)
     caps = {
         "backend": backend,
+        "device_preference": device_pref,
         "device": dev,
         "device_name": name or t,
         "device_count": _device_count(t),

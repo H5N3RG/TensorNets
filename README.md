@@ -93,6 +93,12 @@ to automatic hardware selection. The Roles panel and CLI accept `vulkan` and
 the indexed form `vulkan:N`. Existing explicitly configured device preferences
 are not overridden by an update. Vulkan training currently uses FP32;
 actual speed, memory limits and model-size support depend on the driver and GPU.
+The hardware audit separates driver detection and the recommended install backend
+from the configured runtime selection. Roles, Workers, `tns status` and `tns doctor` show the
+resolved compute device and usable backends; a CPU PyTorch wheel does not imply
+CPU execution when torchvulkan is selected. An explicit unavailable device is
+reported as unavailable, not as an active CPU worker. An explicit CPU preference
+remains CPU even when Vulkan is usable; choose `auto` or `vulkan` to change it.
 `tns update --check` remains read-only; `--no-deps` audits but skips runtime
 migration. No global drivers or system Python packages are installed.
 

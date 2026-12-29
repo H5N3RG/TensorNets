@@ -108,7 +108,7 @@ def _init_cli():
         dev = core.device(a.device)
     except ValueError as ex:
         ap.error(str(ex))
-    caps = core.collect_capabilities(a.device)
+    caps = core.collect_capabilities(a.device, resolved_device=dev)
     caps["protocol"] = PROTOCOL
     if not a.name:
         stored = pairing.load_worker() if a.server is None else None

@@ -437,7 +437,7 @@ class H:
                         "hardware": dict(server_state.settings["hardware"]),
                         "capabilities": caps,
                         "available_backends": caps.get("available_backends", []),
-                        "resolved_device": core.resolve_device_or_cpu(server_state.settings["hardware"].get("device", "auto"), log=lambda m: None),
+                        "resolved_device": caps.get("device") if not caps.get("device_error") else None,
                         "resolved_merge_device": core.resolve_device_or_cpu(server_state.settings["hardware"].get("merge_device", "auto"), log=lambda m: None),
                     })
             if u.path == "/api/schema":
@@ -799,7 +799,7 @@ class H:
                         "local_worker": d.get("local_worker", False) is True,
                     }
                     caps = server_workers.clean_capabilities(d.get("capabilities"))
-                    if caps is None:
+                    if caps is None and (not previous_caps or not previous_caps.get("device") or previous_caps.get("device") == d.get("device")):
                         caps = previous_caps
                     if caps is not None:
                         server_state.nodes[name]["capabilities"] = caps
@@ -1275,6 +1275,7 @@ def api_hardware_audit():
         return err
     import hardware
     report = hardware.audit_hardware(prefix=str(config.ROOT))
+    report["runtime_selection"] = server_workers.own_capabilities(refresh=True)
     return H().send(report)
 
 

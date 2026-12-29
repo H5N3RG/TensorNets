@@ -636,8 +636,8 @@ def recommend_backend(probes: dict[str, Any]) -> dict[str, Any]:
         if vulkan_avail:
             devs = ", ".join((iv.get("vulkan_devices") or [])[:2])
             reasons.append(
-                f"Vulkan-capable GPU detected ({devs or 'Vulkan device'}); "
-                "no supported physical Vulkan 1.3 training candidate was verified; retaining CPU training."
+                f"Vulkan loader detected ({devs or 'Vulkan device'}); "
+                "no supported physical Vulkan 1.3 training candidate was verified; recommending CPU training."
             )
 
     wheel = dict(TORCH_WHEEL_INFO[selected])
@@ -768,8 +768,12 @@ def format_audit_table(audit: dict[str, Any]) -> str:
         gpu_lines.append("Apple Silicon GPU (MPS)")
     for name in (gpus.get("intel_vulkan", {}).get("intel_gpus") or []):
         gpu_lines.append(f"Intel {name}")
+    for d in gpus.get("intel_vulkan", {}).get("vulkan_details", []):
+        name = d.get("name", "")
+        if d.get("training_candidate") and name and not any(name.lower() in line.lower() for line in gpu_lines):
+            gpu_lines.append(f"{name} (Vulkan {d.get('api_version', '?')})")
     if not gpu_lines:
-        gpu_lines.append("None detected (CPU only)")
+        gpu_lines.append("No physical GPU detected")
 
     rows = [
         ("OS / Arch", f"{os_i.get('distro', 'Unknown')} ({os_i.get('arch', '?')})"),
@@ -777,8 +781,8 @@ def format_audit_table(audit: dict[str, Any]) -> str:
         ("RAM", f"{ram.get('total_gib', 0):.1f} GB total ({ram.get('available_gib', 0):.1f} GB available)"),
         ("Disk Free", f"{disk.get('free_gib', 0):.1f} GB free at {disk.get('checked_path', '.')}"),
         ("GPU(s)", "; ".join(gpu_lines)),
-        ("Vulkan", "Available" if rec.get("vulkan_available") else "Not detected"),
-        ("PyTorch Backend", f"{rec.get('backend', 'cpu')} — {rec.get('label', '')} (~{rec.get('wheel_size_mb', 250)} MB)"),
+        ("Vulkan driver", "Physical GPU detected" if gpus.get("intel_vulkan", {}).get("vulkan_training_candidate") else "Loader only / no eligible GPU" if rec.get("vulkan_available") else "Not detected"),
+        ("Recommended Backend", f"{rec.get('backend', 'cpu')} — {rec.get('label', '')} (~{rec.get('wheel_size_mb', 250)} MB)"),
         ("Recommended Preset", f"{rec.get('preset', 'laptop-cpu')} (role: {rec.get('role', 'coordinator')})"),
     ]
     width = max(len(k) for k, _ in rows)

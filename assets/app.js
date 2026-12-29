@@ -367,10 +367,17 @@ function updateRoleFields() {
 }
 $('role-coordinator').onchange=updateRoleFields;$('role-worker').onchange=updateRoleFields;
 function ensureOption(sel,value){if(value&&![...sel.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;sel.appendChild(o)}}
+function computeSelection(c) {
+  if(!c)return 'Not reported';
+  const pref=c.device_preference||'unknown';
+  const available=(c.available_backends||[]).map(b=>String(b).toUpperCase()).join(', ');
+  const selection=c.device_error?'Unavailable: '+c.device_error:((c.backend||c.device)?String(c.backend||c.device).toUpperCase()+(c.device?' ('+c.device+')':''):'Unknown');
+  return 'Configured: '+pref+' · Resolved: '+selection+(available?' · Usable: '+available:'')
+}
 function hardwareLine(c) {
   if(!c)return'';
   const mem=[c.vram_gb!=null?`VRAM ${c.vram_gb} GB`:null,c.ram_gb!=null?`RAM ${c.ram_gb} GB`:null].filter(Boolean).join(' · ');
-  return `This coordinator: ${String(c.backend||'?').toUpperCase()} · ${c.device_name||c.device||'?'}${mem?' · '+mem:''} · precision ${(c.precision_supported||[]).join('/')||'fp32'} · torch ${c.torch_version||'?'}`
+  return 'Local compute selection: '+computeSelection(c)+(c.device_error?'':(' · '+(c.device_name||c.device||'?')+(mem?' · '+mem:'')+' · precision '+((c.precision_supported||[]).join('/')||'fp32')))+(c.torch_version?' · torch '+c.torch_version:'')
 }
 async function loadRoles(force=false) {
   const c=await api('/api/roles'),r=c.roles,w=c.worker_runtime,hw=c.hardware||{};
@@ -411,6 +418,7 @@ $('roles-form').onsubmit=async e=> {
     clearDirtyForm('roles-form');
     $('role-message').textContent='Applied';
     await loadRoles(true);
+    loadHardwareAudit().catch(()=>{});
     tick()
   }
   catch(e) {
@@ -1387,8 +1395,10 @@ function workerPhase(v){
   return (labels[job.phase]||job.phase.replaceAll('_',' '))+p
 }
 function workerHardware(v){const c=v&&v.capabilities;if(!c)return `<span class="small muted">Hardware: ${esc(v&&v.device||'not reported')}</span>`;
+if(c.device_error)return `<span class="pill warn">Device unavailable</span> <span class="small">${esc(c.device_error)}</span>`;
 const mem=[c.vram_gb!=null?`VRAM ${esc(c.vram_gb)} GB`:null,c.ram_gb!=null?`RAM ${esc(c.ram_gb)} GB`:null].filter(Boolean).join(' · ');
-return `<span class="pill hw-backend" title="Backend">${esc(String(c.backend||'?').toUpperCase())}</span> <span class="small">${esc(c.device_name||c.device||'')}</span>${mem?` <span class="small muted">· ${mem}</span>`:''}${(c.precision_supported||[]).length?` <span class="small muted">· ${esc(c.precision_supported.join('/'))}</span>`:''}`}
+const avail=(c.available_backends||[]).map(b=>String(b).toUpperCase()).join(', ');
+return `<span class="pill hw-backend" title="${v.online?'Reported worker backend':'Last known / configured backend'}">${esc(String(c.backend||'?').toUpperCase())}</span> <span class="small">${esc(c.device_name||c.device||'')}</span>${mem?` <span class="small muted">· ${mem}</span>`:''}${(c.precision_supported||[]).length?` <span class="small muted">· ${esc(c.precision_supported.join('/'))}</span>`:''}${avail?`<div class="small muted">Usable: ${esc(avail)}${c.device_preference?' · Configured: '+esc(c.device_preference):''}</div>`:''}`}
 // ---- Applied training state and starter corpus ----
 let schema=null,presetsList=[],trainingSaved=null,trainingRecipe=null,trainingDirty=false,trainingLoading=false,draftPreset=null,samplesInfo=null;
 let recipeAppliesToNextRun=false;
@@ -2610,13 +2620,18 @@ function renderAuditInto(audit,gridEl,reasonsEl){
   (gpus.amd&&gpus.amd.gpus||[]).forEach(g=>gpuNames.push('AMD '+g.name+(g.vram_mib?' ('+(g.vram_mib/1024).toFixed(1)+' GB)':'')));
   if(gpus.apple_mps&&gpus.apple_mps.available)gpuNames.push('Apple Silicon MPS');
   (gpus.intel_vulkan&&gpus.intel_vulkan.intel_gpus||[]).forEach(n=>gpuNames.push('Intel '+n));
+  (gpus.intel_vulkan?.vulkan_details||[]).filter(d=>d.training_candidate&&d.name).forEach(d=>{
+    if(!gpuNames.some(n=>n.toLowerCase().includes(d.name.toLowerCase())))gpuNames.push(d.name+' (Vulkan '+(d.api_version||'?')+')');
+  });
   const items=[
     ['OS / Arch',(audit.os&&audit.os.distro||'Unknown')+' ('+(audit.os&&audit.os.arch||'?')+')'],
     ['CPU',(cpu.model||'Unknown')+' · '+(cpu.logical_cores||'?')+' threads'],
     ['RAM',(ram.total_gib||0).toFixed(1)+' GB total ('+(ram.available_gib||0).toFixed(1)+' GB free)'],
     ['Disk Free',(disk.free_gib||0).toFixed(1)+' GB free'],
-    ['GPU(s)',gpuNames.length?gpuNames.join('; '):'None detected (CPU only)'],
-    ['Recommended Backend',(rec.backend||'cpu').toUpperCase()+' (~'+(rec.wheel_size_mb||250)+' MB)'+(rec.vulkan_available?' · Vulkan':'')],
+    ['GPU(s)',gpuNames.length?gpuNames.join('; '):'No physical GPU detected'],
+    ['Vulkan driver',gpus.intel_vulkan?.vulkan_training_candidate?'Physical GPU detected':rec.vulkan_available?'Loader only / no eligible GPU':'Not detected'],
+    ['Recommended Backend',(rec.backend||'cpu').toUpperCase()+' (~'+(rec.wheel_size_mb||250)+' MB)'],
+    ...(audit.runtime_selection?[['Local compute selection',computeSelection(audit.runtime_selection)]]:[]),
     ['Recommended Preset',(rec.preset||'laptop-cpu')+' (role: '+(rec.role||'coordinator')+')'],
   ];
   gridEl.innerHTML=items.map(([k,v])=>'<div class="audit-kv"><div class="k">'+esc(k)+'</div><div class="v">'+esc(v)+'</div></div>').join('');

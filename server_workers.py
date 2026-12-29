@@ -24,7 +24,7 @@ def clean_capabilities(raw):
     backend = raw.get("backend")
     if isinstance(backend, str) and backend.lower() in server_state._CAP_BACKENDS:
         out["backend"] = backend.lower()
-    for k in ("device", "device_name", "torch_version", "device_error"):
+    for k in ("device", "device_name", "torch_version", "device_error", "device_preference"):
         v = raw.get(k)
         if isinstance(v, str):
             out[k] = v[:120]
@@ -55,13 +55,20 @@ def store_capabilities(name, d):
     return caps
 
 
-def own_capabilities():
-    if server_state.coordinator_capabilities is None:
+def own_capabilities(*, refresh=False):
+    preference = server_state.settings["hardware"].get("device", "auto")
+    cached = server_state.coordinator_capabilities
+    if refresh or cached is None or cached.get("device_preference") != preference:
         try:
-            server_state.coordinator_capabilities = core.collect_capabilities(server_state.settings["hardware"].get("device", "auto"))
+            cached = core.collect_capabilities(preference)
+            if cached.get("device_error"):
+                # The diagnostic fallback is not the selected worker device.
+                for field in ("backend", "device", "device_name", "device_count", "vram_gb", "precision_supported", "precision"):
+                    cached.pop(field, None)
         except Exception as ex:
-            server_state.coordinator_capabilities = {"backend": "cpu", "device": "cpu", "device_error": str(ex)}
-    return server_state.coordinator_capabilities
+            cached = {"device_preference": preference, "device_error": str(ex)}
+        server_state.coordinator_capabilities = cached
+    return cached
 
 
 def _on_radar_outbound_approved(link):
@@ -436,7 +443,7 @@ def ensure_local_worker_registered():
         existing = server_state.nodes.get(server_state.local_worker_name)
         if existing is None:
             server_state.nodes[server_state.local_worker_name] = {
-                "device": server_state.settings["hardware"]["device"],
+                "device": caps.get("device") if not caps.get("device_error") else None,
                 "seen": 0,
                 "protocol": 3,
                 "local_worker": True,
@@ -446,7 +453,9 @@ def ensure_local_worker_registered():
             existing.setdefault("device", server_state.settings["hardware"]["device"])
             existing.setdefault("protocol", 3)
             existing["local_worker"] = True
-            if not existing.get("capabilities"):
+            # New/idle local process: old capabilities are not a live report.
+            if time.time() - existing.get("seen", 0) >= 15:
+                existing["device"] = caps.get("device") if not caps.get("device_error") else None
                 existing["capabilities"] = caps
         return changed
 

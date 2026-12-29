@@ -319,6 +319,40 @@ class CapabilityApiTest(ApiTestBase):
         self.assertEqual(r.status_code, 200)
         self.assertNotIn("capabilities", server_state.nodes["legacy"])
 
+    def test_device_preference_change_refreshes_capabilities_and_reports_errors(self):
+        import vulkan_backend
+        with Backends(), mock.patch.object(vulkan_backend, "physical_indices", return_value=[0]), \
+             mock.patch.object(vulkan_backend, "extension", return_value=SimpleNamespace(
+                device_count=lambda: 1, get_device_name=lambda _: "Radeon 780M",
+                get_device_properties=lambda _: SimpleNamespace(total_memory=4*1024**3))):
+            cpu = self.post("/api/hardware", {"device": "cpu"}).get_json()
+            self.assertEqual(cpu["capabilities"]["backend"], "cpu")
+            self.assertIn("vulkan", cpu["available_backends"])
+            vk = self.post("/api/hardware", {"device": "vulkan:0"}).get_json()
+            self.assertEqual(vk["resolved_device"], "vulkan:0")
+            self.assertEqual(vk["capabilities"]["backend"], "vulkan")
+            self.assertEqual(vk["capabilities"]["device_name"], "Radeon 780M")
+            roles = self.client.get("/api/roles", headers=self.headers).get_json()
+            self.assertEqual(roles["capabilities"]["backend"], "vulkan")
+            bad = self.post("/api/hardware", {"device": "vulkan:1"}).get_json()
+            self.assertIsNone(bad["resolved_device"])
+            self.assertIn("device_error", bad["capabilities"])
+            self.assertNotIn("backend", bad["capabilities"])
+            auto = self.post("/api/hardware", {"device": "auto"}).get_json()
+            self.assertEqual(auto["resolved_device"], "vulkan:0")
+
+    def test_worker_device_change_drops_stale_legacy_capabilities(self):
+        self.post("/api/poll", {"name":"worker", "device":"cpu", "protocol":3,
+                               "capabilities":{"backend":"cpu","device":"cpu"}})
+        self.post("/api/poll", {"name":"worker", "device":"vulkan:0", "protocol":3})
+        self.assertNotIn("capabilities", server_state.nodes["worker"])
+        self.post("/api/poll", {"name":"worker", "device":"vulkan:0", "protocol":7,
+            "capabilities":{"backend":"vulkan","device":"vulkan:0","device_preference":"auto",
+                            "device_name":"Radeon 780M","available_backends":["vulkan","cpu"]}})
+        caps = self.client.get("/api/state", headers=self.headers).get_json()["nodes"]["worker"]["capabilities"]
+        self.assertEqual(caps["backend"],"vulkan")
+        self.assertEqual(caps["device_preference"],"auto")
+
     def test_hardware_endpoints(self):
         r = self.client.get("/api/hardware", headers=self.headers)
         self.assertEqual(r.status_code, 200)

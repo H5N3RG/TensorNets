@@ -583,8 +583,14 @@ def cmd_doctor(args):
         try:
             import torch
             import core
-            b_txt = core.backend_of(core.device("auto"))
-            add_check("torch", "ok", f"PyTorch {torch.__version__} (auto-selected backend: {b_txt})")
+            preference = config.load()["hardware"].get("device", "auto")
+            caps = core.collect_capabilities(preference)
+            available = ", ".join(caps["available_backends"])
+            if caps.get("device_error"):
+                add_check("torch", "warn", f"PyTorch {torch.__version__}; configured device {preference} unavailable: {caps['device_error']}")
+            else:
+                add_check("torch", "ok", f"PyTorch {torch.__version__}; configured device {preference} → {caps['device']} ({caps['backend']})")
+            add_check("compute_backends", "ok", f"Usable backends: {available}")
         except Exception as e:
             add_check("torch", "fail", f"PyTorch import failed: {e}")
     else:
@@ -1004,6 +1010,8 @@ def cmd_status(args):
         "panel_url": url,
         "setup_completed": bool(cfg.get("setup_completed", False)),
         "recommended_backend": hw["recommendation"]["backend"],
+        "device_preference": cfg["hardware"]["device"],
+        "live_compute_selection": live_state.get("capabilities") if isinstance(live_state, dict) else None,
         "live_workers": len(live_state.get("nodes", {})) if isinstance(live_state, dict) else None,
         "live_corpus_ready": live_state.get("corpus_ready") if isinstance(live_state, dict) else None,
     }
@@ -1014,6 +1022,14 @@ def cmd_status(args):
     print(f"Instance : {cfg['instance']['name']} ({cfg['instance']['id']})")
     print(f"Panel    : {url}")
     print(f"Preset   : {cfg['training']['preset']}  |  Backend rec: {payload['recommended_backend']}")
+    caps = payload["live_compute_selection"] or {}
+    if caps.get("device_error"):
+        selection = "unavailable: " + caps["device_error"]
+    elif caps.get("backend"):
+        selection = f"{caps['backend']} ({caps.get('device', '?')})"
+    else:
+        selection = "not reported"
+    print(f"Compute  : configured {caps.get('device_preference', payload['device_preference'])} | resolved {selection}")
     print(f"Setup    : {'completed' if payload['setup_completed'] else 'pending (run tns init)'}")
     if live_state is not None:
         print(f"Live API : reachable ({payload['live_workers']} worker(s), corpus_ready={payload['live_corpus_ready']})")

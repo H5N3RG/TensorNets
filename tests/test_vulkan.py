@@ -106,3 +106,34 @@ def test_vulkan_install_pins_abi_and_smokes_real_backend(tmp_path):
         rt.smoke(tmp_path/"python", "vulkan")
         assert execute.call_args_list[0].args[0][-1] == "--physical"
         assert execute.call_args_list[0].kwargs["env"]["TORCHVULKAN_STRICT"] == "1"
+
+
+def test_vulkan_capabilities_match_selected_device_even_with_cpu_torch_wheel():
+    from types import SimpleNamespace
+    module = SimpleNamespace(device_count=lambda: 2,
+                             get_device_name=lambda idx: "Radeon 780M",
+                             get_device_properties=lambda idx: SimpleNamespace(total_memory=4 * 1024**3))
+    with patch.object(vk, "physical_indices", return_value=[1]), \
+         patch.object(vk, "extension", return_value=module), \
+         patch.object(core, "_probe", return_value=True), \
+         patch.object(core, "BACKENDS", ("vulkan", "cpu")):
+        caps = core.collect_capabilities("auto", resolved_device="vulkan:1")
+        assert caps["device"] == "vulkan:1"
+        assert caps["backend"] == "vulkan" and caps["device_name"] == "Radeon 780M"
+        assert caps["vram_gb"] == 4 and caps["available_backends"] == ["vulkan", "cpu"]
+        assert caps["device_preference"] == "auto"
+        cpu = core.collect_capabilities("cpu")
+        assert cpu["backend"] == "cpu" and "vulkan" in cpu["available_backends"]
+
+
+def test_audit_identifies_physical_vulkan_gpu_separately_from_loader():
+    details = {"name":"Radeon 780M", "training_candidate":True, "api_version":"1.3"}
+    audit = {"gpus":{"intel_vulkan":{"vulkan_details":[details], "vulkan_training_candidate":True}},
+             "recommendation":{"backend":"vulkan","vulkan_available":True}}
+    formatted = hardware.format_audit_table(audit)
+    assert "Radeon 780M (Vulkan 1.3)" in formatted
+    assert "Physical GPU detected" in formatted
+    assert "Recommended Backend" in formatted
+    details["training_candidate"] = False
+    audit["gpus"]["intel_vulkan"]["vulkan_training_candidate"] = False
+    assert "Loader only / no eligible GPU" in hardware.format_audit_table(audit)
