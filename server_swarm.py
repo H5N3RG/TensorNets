@@ -54,13 +54,10 @@ def _tile(run_id, digest):
     if not path.is_file():
         raise ValueError("No pinned bulk manifest for this run")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    for source in manifest.get("sources", []):
-        if source.get("provider") == "bulk":
-            for tile in source["tiles"]:
-                if tile["sha256"] == digest:
-                    if not swarm.shareable_tile(tile):
-                        raise ValueError('Raw tile license not eligible for swarm sharing')
-                    return tile
+    for tile in manifest.get("tiles", []):
+        if tile["sha256"] == digest:
+            import corpus_store
+            return corpus_store.validate_tile(tile)
     raise ValueError("Tile not in this run's pinned dataset manifest")
 
 

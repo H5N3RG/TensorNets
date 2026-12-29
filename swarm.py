@@ -23,11 +23,9 @@ NETWORKS = tuple(ipaddress.ip_network(n) for n in
 
 
 def shareable_tile(tile):
-    # Raw tiles are shared, not just the filtered records used for training.
-    # Unknown/mixed/restricted labels stay on the original authorized path.
-    if tile.get("format")=="token-artifact":
-        return tile.get("license")=="tns-open-derived" and str(tile.get("url","")).startswith("tns://prepared-token/")
-    return str(tile.get("license", "")).strip().lower() in {
+    # Prepared tiles are exchanged only inside the opted-in, authenticated
+    # private cluster. This is not a public redistribution licence.
+    return str(tile.get("url","")).startswith("tns://prepared/") or str(tile.get("license","")).strip().lower() in {
         "cc0", "cc0-1.0", "public-domain", "public-domain-original",
         "pdm-1.0", "cc-by-4.0", "cc-by-sa-4.0", "cc-by-sa-3.0", "odc-by-1.0", "mit", "apache-2.0",
     }

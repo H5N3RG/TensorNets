@@ -16,7 +16,7 @@ import core
 import inference
 import job_events
 import core
-import data_providers
+import corpus_tokens
 import dataset
 import server_auth
 import server_openai
@@ -465,32 +465,9 @@ def _agent_tool_set_worker_enabled(args):
 
 
 def _corpus_status(training):
-    if server_training.is_hf_provider(training):
-        hf = training.get("hf_dataset") or data_providers.default_hf_dataset()
-        sources = hf.get("sources") or []
-        prepared = [s for s in sources if s.get("repo_id","").startswith("tns/prepared-corpus-")]
-        if prepared:
-            reports=[]
-            import server_corpus
-            for repo_id in dict.fromkeys(src["repo_id"] for src in prepared):
-                try:
-                    r=server_corpus.result(repo_id.split("tns/prepared-",1)[1])
-                    reports.append({"clean_bytes":r["clean_bytes"],"target_bytes":r["target_bytes"],"tiles":r["tiles"],"complete":r["complete"]})
-                except (ValueError,OSError,KeyError):pass
-            return {"ready":server_training.corpus_ready(training),"path":"prepared corpus","kind":"prepared",
-                    "provider":"registry","bytes":sum(r["clean_bytes"] for r in reports),"sources":len(sources),
-                    "token_budget":hf.get("token_budget",0),"mode":hf.get("mode","distributed"),"prepared":reports}
-        return {
-            "ready": server_training.corpus_ready(training),
-            "path": "huggingface",
-            "bytes": 0,
-            "kind": "huggingface",
-            "provider": "huggingface",
-            "mode": hf.get("mode", "distributed"),
-            "sources": len(sources),
-            "token_budget": hf.get("token_budget", 0),
-            "gated_warning": data_providers.gated_sources_warning(hf),
-        }
+    if server_training.is_prepared_corpus(training):
+        c=training["corpus"]
+        return {"ready":server_training.corpus_ready(training),"path":"prepared corpus","kind":"prepared","tiles":len(c["tiles"]),"build_id":c["build_id"],"token_budget":c["token_budget"]}
     sdir = server_training.shards_dir_path(training)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
@@ -569,8 +546,8 @@ def _agent_tool_training_preflight(args):
                 blockers.append(f"Enabled worker '{n}' is offline")
             if n == server_state.local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
                 blockers.append(f"Local worker '{n}' is disabled in instance roles")
-            if server_training.is_hf_provider(training) and training["hf_dataset"]["mode"]=="prepared" and v.get("protocol",1)<5:
-                blockers.append(f"Worker '{n}' needs updated protocol 5 for prepared data")
+            if server_training.is_prepared_corpus(training) and v.get("protocol",1)<6:
+                blockers.append(f"Worker '{n}' needs updated protocol 6 for prepared data")
             if caps.get("device_error"):
                 warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
         else:
@@ -600,29 +577,23 @@ def _agent_tool_training_preflight(args):
     corpus = _corpus_status(training)
     tokenizer_auto_train = False
     if not corpus["ready"]:
-        if corpus.get("kind") == "huggingface":
-            blockers.append("Prepare and activate the saved remote mix with tns corpus prepare / status / activate; or configure a source first")
-        elif corpus.get("kind")=="prepared":
+        if corpus.get("kind")=="prepared":
             blockers.append("Prepared tiles are missing or their owner workers are offline")
         else:
             blockers.append(f"Corpus is missing or too small: {corpus['path']}")
-    elif corpus.get("kind") in ("huggingface","prepared"):
+    elif corpus.get("kind")=="prepared":
         try:
             tok_hash = server_training.tokenizer_sha256_for_run(training)
-            data_providers.build_dataset_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
-            tokenizer_auto_train = server_training.hf_bpe_auto_train_pending(training)
+            corpus_tokens.build_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
+            tokenizer_auto_train = server_training.prepared_bpe_auto_train_pending(training)
             if corpus.get("kind")=="prepared":
-                warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; cached shards can be shared.")
+                warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; local token cache can be reused.")
             if tokenizer_auto_train:
                 warnings.append(
                     "BPE tokenizer will be trained automatically from a sample of the configured dataset when the run starts."
                 )
         except Exception as ex:
-            blockers.append(f"Hugging Face dataset manifest invalid: {ex}")
-        if corpus.get("kind")=="huggingface" and corpus.get("mode")!="prepared":
-            warnings.append("Legacy direct streaming: worker Hub access is not verified. Prefer tns corpus prepare, then activate.")
-        if corpus.get("gated_warning"):
-            warnings.append(corpus["gated_warning"])
+            blockers.append(f"Prepared corpus manifest invalid: {ex}")
     else:
         try:
             server_training.shards(training)
@@ -692,115 +663,6 @@ def _get_agent_settings_snapshot():
 def _agent_tool_broker_index(args):
     """Return the strictly allowlisted broker participant index (no tokens, IPs, paths, or corpus)."""
     return server_state.federation.broker_index_for_ui()
-
-
-def _agent_tool_hf_presets(args):
-    with server_state.lock:
-        training = copy.deepcopy(server_state.settings["training"])
-    params = core.count_parameters(training)
-    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
-    hf_cfg = training.get("hf_dataset") or data_providers.default_hf_dataset()
-    return {
-        "presets": list(data_providers.CURATED_HF_PRESETS) + list(data_providers.CURATED_BULK_PRESETS),
-        "data_provider": training.get("data_provider", "local"),
-        "hf_dataset": hf_cfg,
-        "gated_warning": data_providers.gated_sources_warning(hf_cfg),
-        "model_params": params["total"],
-        "token_budget_recommendation": rec,
-    }
-
-
-def _agent_tool_hf_search(args):
-    a = args or {}
-    q = str(a.get("query") or "").strip()
-    if not q:
-        raise ValueError("Search query is required.")
-    limit = int(a.get("limit") or 12)
-    with server_state.lock:
-        hf_env = (server_state.settings["training"].get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN")
-    results = data_providers.search_hf_datasets(q, limit=limit, hf_token_env=hf_env)
-    return {"query": q, "results": results, "count": len(results)}
-
-
-def _agent_tool_hf_manifest(args):
-    a = args or {}
-    with server_state.lock:
-        training = copy.deepcopy(server_state.settings["training"])
-    training["hf_dataset"] = data_providers.validate_hf_dataset(training.get("hf_dataset"))
-    params = core.count_parameters(training)
-    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
-    if not training["hf_dataset"].get("sources"):
-        return {
-            "configured": False,
-            "data_provider": training.get("data_provider", "local"),
-            "manifest": None,
-            "message": "No Hugging Face dataset sources configured yet. Use 'tns hf use <repo_id>' to configure one.",
-            "token_budget_recommendation": rec,
-        }
-    shard_index = int(a.get("shard_index") or 0)
-    shard_count = int(a.get("shard_count") or max(1, len(training["experts"])))
-    try:
-        tok_hash = server_training.tokenizer_sha256_for_run(training)
-    except Exception:
-        tok_hash = tokenizer.ByteTokenizer().sha256()
-    manifest = data_providers.build_dataset_manifest(
-        training,
-        tok_hash,
-        shard_index=shard_index,
-        shard_count=shard_count,
-    )
-    budget = manifest["token_budget"]
-    uint32_bytes = budget * 4
-    return {
-        "configured": True,
-        "data_provider": training.get("data_provider", "local"),
-        "manifest": manifest,
-        "gated_warning": data_providers.gated_sources_warning(training["hf_dataset"]),
-        "token_budget": budget,
-        "estimated_uint32_mb": round(uint32_bytes / (1024 * 1024), 2),
-        "token_budget_recommendation": rec,
-    }
-
-
-def _agent_tool_hf_use(args):
-    a = args or {}
-    repo_id = str(a.get("repo_id") or "").strip()
-    if not repo_id:
-        raise ValueError("repo_id is required.")
-    with server_state.lock:
-        training = copy.deepcopy(server_state.settings["training"])
-    hf_cfg = copy.deepcopy(training.get("hf_dataset") or data_providers.default_hf_dataset())
-    bulk = next((p for p in data_providers.CURATED_BULK_PRESETS if p["repo_id"] == repo_id), None)
-    preset = data_providers.CURATED_BY_REPO.get(repo_id)
-    src = {
-        "repo_id": repo_id,
-        "config": str(a.get("config_name") or (preset.get("config", "") if preset else "")),
-        "split": str(a.get("split") or (preset.get("split", "train") if preset else "train")),
-        "text_field": str(a.get("text_field") or (preset.get("text_field", "text") if preset else "text")),
-        "weight": 1.0,
-    }
-    if bulk:
-        src = copy.deepcopy(bulk)
-    elif preset and preset.get("provider") == "huggingface":
-        src.update(provider="huggingface", revision=preset.get("revision", "main"))
-    hf_cfg["sources"] = [src]
-    hf_cfg["mode"]=str(a["mode"]).strip().lower() if a.get("mode") else "prepared"
-    if a.get("budget") is not None:
-        hf_cfg["token_budget"] = int(a["budget"])
-        hf_cfg["token_budget_auto"] = False
-    if a.get("token_env"):
-        # validate_hf_dataset explicitly rejects raw hf_... tokens and invalid env var names.
-        hf_cfg["hf_token_env"] = str(a["token_env"]).strip()
-    validated_hf = data_providers.validate_hf_dataset(hf_cfg)
-    training["data_provider"] = "huggingface"
-    training["hf_dataset"] = validated_hf
-    res = _internal_api("POST", "/api/training", {"training": training})
-    return {
-        "data_provider": "huggingface",
-        "hf_dataset": validated_hf,
-        "gated_warning": data_providers.gated_sources_warning(validated_hf),
-        "training": res.get("training", training),
-    }
 
 
 def _deep_merge_dict(base: dict, patch: dict) -> dict:
@@ -1406,33 +1268,14 @@ def _tns_files_delete(args):
 
 
 def _tns_corpus_inspect(args):
-    a=args or {}
-    return _internal_api("POST","/api/data/builder",{"action":"inspect","url":a.get("catalog_url",""),"query":a.get("query",""),"text_field":a.get("text_field","text"),"offset":a.get("offset",0),"limit":a.get("limit",8)})
-
+    return _internal_api("POST","/api/data/builder",{"action":"inspect"})
 
 def _tns_corpus_build(args):
     a=args or {}
-    target=float(a.get("target_gb",4))
-    if not 0.000001024<=target<=64:
-        raise ValueError("Invalid target GB")
-    lang=a.get("language","de")
-    sources=json.loads(a["sources_json"]) if a.get("sources_json") else ([{"kind":"wikimedia","wiki":a["wiki"],"date":a.get("date","latest"),"language":lang}] if a.get("wiki") else [{"kind":"german-commons","domain":a.get("domain","balanced")}])
-    target_bytes=round(target*1e9)
-    limit=round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else min(64*1024**3,max(512*1024**2,target_bytes*8))
-    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"target_bytes":target_bytes,"max_download_bytes":limit,"language":lang,"sources":sources,"worker":a.get("worker"),"preserve_mix":a.get("preserve_mix",False) or any(isinstance(x,dict) and x.get("kind") in ("open","german-commons") for x in sources)}})
-
-
-def _tns_corpus_prepare(args):
-    a=args or {}
-    payload={"action":"prepare"}
-    if a.get("worker"):payload["worker"]=a["worker"]
-    for key in ("target_gb","download_gb"):
-        if a.get(key) is not None:
-            value=float(a[key])
-            if not 0.000001024<=value<=64:raise ValueError("Invalid GB budget")
-            payload["target_bytes" if key=="target_gb" else "max_download_bytes"]=round(value*1e9)
-    return _internal_api("POST","/api/data/builder",payload)
-
+    from corpus_builder import DEFAULT_LIST
+    target=None if a.get("unlimited") else round(float(a.get("target_gb",0.064))*1e9)
+    limit=None if a.get("unlimited") else (round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else max(512*1024**2,target*8))
+    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"manifest_url":a.get("manifest_url") or DEFAULT_LIST,"target_bytes":target,"max_download_bytes":limit,"worker":a.get("worker"),"contains":a.get("contains",""),"download_hosts":[h.strip() for h in a.get("download_hosts","").split(",") if h.strip()]}})
 
 def _tns_corpus_status(args):
     from urllib.parse import quote
@@ -1470,16 +1313,11 @@ _TNS_HANDLERS = {
     "pipeline": _tns_pipeline,
     "wait": _tns_wait,
     "stop": _agent_tool_stop_training,
-    "hf presets": _agent_tool_hf_presets,
-    "hf search": _agent_tool_hf_search,
-    "hf manifest": _agent_tool_hf_manifest,
-    "hf use": _agent_tool_hf_use,
     "files list": _tns_files_list,
     "corpus use": _tns_corpus_use,
     "corpus status": _tns_corpus_status,
     "corpus build": _tns_corpus_build,
     "corpus inspect": _tns_corpus_inspect,
-    "corpus prepare": _tns_corpus_prepare,
     "corpus activate": lambda a:_internal_api("POST","/api/data/builder",{"action":"activate","id":a["id"],"token_budget":a.get("budget"),"allow_partial":a.get("allow_partial",False)}),
     "corpus resume": lambda a:_internal_api("POST","/api/data/builder",{"action":"resume","id":a["id"]}),
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),

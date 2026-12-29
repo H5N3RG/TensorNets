@@ -17,7 +17,7 @@ import torch.nn as nn
 import config
 import core
 import architecture
-import data_providers
+import corpus_tokens
 import dataset
 import inference
 import job_events
@@ -41,9 +41,9 @@ def shards_dir_path(training=None):
     return p if p.is_absolute() else server_state.ROOT / p
 
 
-def is_hf_provider(training=None):
+def is_prepared_corpus(training=None):
     t = training or server_state.settings["training"]
-    return (t.get("data_provider") or "local") == "huggingface"
+    return t["corpus"]["source"]=="prepared"
 
 
 AUTO_BPE_PENDING_HASH = hashlib.sha256(b"tensornets-auto-bpe-pending-v1").hexdigest()
@@ -57,12 +57,12 @@ def _explicit_tokenizer_missing(training):
     return ""
 
 
-def hf_bpe_auto_train_pending(training=None, *, run_dir=None) -> bool:
-    """True if this is an HF + BPE config whose tokenizer.json will be trained from the HF stream."""
+def prepared_bpe_auto_train_pending(training=None, *, run_dir=None) -> bool:
+    """True if this is an prepared corpus + BPE config whose tokenizer.json will be trained from the prepared corpus."""
     t = training or server_state.settings["training"]
     if (t.get("tokenizer") or {}).get("type", "byte") != "bpe":
         return False
-    if not is_hf_provider(t):
+    if not is_prepared_corpus(t):
         return False
     rdir = run_dir if run_dir is not None else active_run_dir()
     if rdir is not None and (Path(rdir) / "tokenizer.json").is_file():
@@ -86,13 +86,13 @@ def tokenizer_sha256_for_run(training=None, *, run_dir=None):
         if found is not None:
             return tokenizer.BPETokenizer.from_file(found).sha256()
         cp = corpus_path(t)
-        if not is_hf_provider(t) and rdir is not None and cp.is_file():
+        if not is_prepared_corpus(t) and rdir is not None and cp.is_file():
             return tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=cp).sha256()
-        if is_hf_provider(t):
-            # The tokenizer is trained from a sample of the HF stream when the run starts.
+        if is_prepared_corpus(t):
+            # The tokenizer is trained from a sample of the prepared corpus when the run starts.
             return AUTO_BPE_PENDING_HASH
         raise FileNotFoundError(
-            "BPE tokenizer requires a tokenizer.json path when using Hugging Face data without a local corpus."
+            "BPE tokenizer requires a tokenizer.json path when using prepared corpus without a local corpus."
         )
     return tokenizer.ByteTokenizer().sha256()
 
@@ -123,10 +123,10 @@ def _record_run_tokenizer(rdir, tok, source):
 def _swarm_bulk_fetch(run_dir):
     import server_swarm
     import server_corpus
-    import dataset_registry
+    import corpus_store
     def acquire(tile,cache,fetch):
         if tile["url"].startswith("tns://prepared/"):
-            fetch=lambda t,c:dataset_registry.fetch_tile(t,c,prepared_fetch=server_corpus.fetch_prepared)
+            fetch=lambda t,c:corpus_store.fetch_tile(t,c,prepared_fetch=server_corpus.fetch_prepared)
         if run_dir is not None and server_state.settings["network"].get("private_swarm",False):
             return server_swarm.coordinator_bulk_fetch(run_dir,tile,cache,fetch)
         return fetch(tile,cache)
@@ -134,7 +134,7 @@ def _swarm_bulk_fetch(run_dir):
 
 
 def prepare_run_tokenizer(training, run_dir):
-    """Ensure run_dir/tokenizer.json exists for BPE runs, auto-training it from the HF stream if needed.
+    """Ensure run_dir/tokenizer.json exists for BPE runs, auto-training it from the prepared corpus if needed.
 
     Must be called outside server_state.lock (network sampling and BPE training can be slow).
     Returns the run tokenizer (ByteTokenizer for byte runs).
@@ -152,31 +152,18 @@ def prepare_run_tokenizer(training, run_dir):
     if missing:
         raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
     cp = corpus_path(t)
-    if is_hf_provider(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
-        hf_cfg = t.get("hf_dataset") or {}
-        manifest = data_providers.build_dataset_manifest(
-            t, AUTO_BPE_PENDING_HASH, shard_index=0, shard_count=(len(t["experts"]) if all(src.get("partition")=="document" for src in hf_cfg["sources"]) else 1)
-        )
-        is_prepared=any(str(tile.get("url","")).startswith("tns://prepared/") for src in manifest["sources"] for tile in src.get("tiles",[]))
-        server_state.event(
-            "Coordinator",
-            f"Training BPE tokenizer (vocab_size={t['tokenizer'].get('vocab_size')}) from a configured dataset sample "
-            f"for run {rdir.name}",
-        )
-        samples = data_providers.sample_hf_manifest_text(
-            manifest,
-            hf_token_env=hf_cfg.get("hf_token_env", "HF_TOKEN"),
-            bulk_fetch=_swarm_bulk_fetch(rdir),
-            **({"bulk_cache_dir":Path(server_state.ROOT)/".tensornets"/"dataset_cache"} if any(src.get("provider")=="bulk" for src in manifest["sources"]) else {}),
-        )
+    if is_prepared_corpus(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
+        manifest=corpus_tokens.build_manifest(t,AUTO_BPE_PENDING_HASH,shard_index=0,shard_count=len(t["experts"]))
+        server_state.event("Coordinator",f"Training BPE tokenizer from prepared corpus for {rdir.name}")
+        samples=corpus_tokens.samples(manifest,Path(server_state.ROOT)/".tensornets"/"dataset_cache",acquire=_swarm_bulk_fetch(rdir))
         if not samples:
             raise ValueError("Configured dataset sample for BPE tokenizer training was empty.")
         sample_bytes = sum(len(x.encode("utf-8")) for x in samples)
         tok = tokenizer.ensure_run_tokenizer(t, rdir, text_samples=samples)
-        _record_run_tokenizer(rdir, tok, "prepared-corpus-sample" if is_prepared else "huggingface-stream-sample")
+        _record_run_tokenizer(rdir, tok, "prepared-corpus-sample")
         server_state.event(
             "Coordinator",
-            f"Trained BPE tokenizer from {len(samples)} Hugging Face documents ({sample_bytes:,} bytes), "
+            f"Trained BPE tokenizer from {len(samples)} prepared documents ({sample_bytes:,} bytes), "
             f"vocab_size={tok.vocab_size}; saved {rdir.name}/tokenizer.json",
         )
         return tok
@@ -187,16 +174,9 @@ def prepare_run_tokenizer(training, run_dir):
 
 def corpus_sha256(training=None):
     t = training or server_state.settings["training"]
-    if is_hf_provider(t):
-        hf = t.get("hf_dataset") or {}
-        if not hf.get("sources"):
-            return ""
-        try:
-            tok_hash = tokenizer_sha256_for_run(t)
-        except Exception:
-            tok_hash = tokenizer.ByteTokenizer().sha256()
-        manifest = data_providers.build_dataset_manifest(t, tok_hash, shard_index=0, shard_count=max(1, len(t["experts"])))
-        return manifest["manifest_id"]
+    if is_prepared_corpus(t):
+        if not t["corpus"]["tiles"]:return ""
+        return hashlib.sha256(json.dumps(t["corpus"]["tiles"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         return hashlib.sha256((sdir / dataset.MANIFEST_NAME).read_bytes()).hexdigest()
@@ -208,17 +188,10 @@ def corpus_sha256(training=None):
 
 def corpus_ready(training=None):
     t = training or server_state.settings["training"]
-    if is_hf_provider(t):
-        hf = t.get("hf_dataset") or {}
-        sources=hf.get("sources") or []
-        if hf.get("mode")=="prepared" and any(s.get("provider")!="bulk" for s in sources):return False
-        # Each prepared tile must have a local cache or a currently registered owner.
+    if is_prepared_corpus(t):
         import server_corpus
-        for src in sources:
-            for tile in src.get("tiles",[]):
-                if str(tile.get("url","")).startswith("tns://prepared/"):
-                    if not server_corpus.tile_ready(tile):return False
-        return bool(sources)
+        tiles=t["corpus"]["tiles"]
+        return bool(tiles) and len(tiles)>=len(t["experts"]) and all(server_corpus.tile_ready(tile) for tile in tiles)
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         return True
@@ -259,6 +232,7 @@ def load_run_meta(run_id):
     if not meta_file.is_file():
         raise ValueError(f"Unknown run: {run_id}")
     data = json.loads(meta_file.read_text(encoding="utf-8"))
+    data["obsolete_remote_corpus"] = data["training"].get("data_provider") == "huggingface"
     data["training"] = config.validate_training(data["training"])
     data["arch_hash"] = config.arch_hash(data["training"])
     path=rdir/"architecture-manifest.json"
@@ -386,6 +360,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
             raise ValueError(
                 f"Cannot resume run {rid}: arch_hash {meta['arch_hash'][:12]} does not match the current architecture {ah[:12]}"
             )
+        if meta.get("obsolete_remote_corpus"):raise ValueError("Old remote corpus run is preserved; resume with its original TensorNets version or create a new run.")
         _assert_run_corpus_unchanged(rid, meta["training"])
         rdir = run_dir_for(rid)
         if rid != "legacy":
@@ -397,7 +372,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
     if server_state.active_run_id is not None:
         try:
             meta = load_run_meta(server_state.active_run_id)
-            if meta["arch_hash"] == ah:
+            if meta["arch_hash"] == ah and not meta.get("obsolete_remote_corpus"):
                 rdir = run_dir_for(server_state.active_run_id)
                 rdir.mkdir(parents=True, exist_ok=True)
                 return server_state.active_run_id, rdir, meta["training"]
@@ -435,25 +410,16 @@ def shards(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
     n = len(t["experts"])
     hp = t["hyperparameters"]
-    if is_hf_provider(t):
+    if is_prepared_corpus(t):
         rdir = run_dir or active_run_dir()
         tok = tokenizer.load_tokenizer(t, run_dir=rdir)
         tok_hash = tok.sha256()
-        cache_dir = (rdir / "hf_cache") if rdir is not None else None
-        if (t.get("hf_dataset") or {}).get("mode")=="prepared":
-            cache_dir=Path(server_state.ROOT)/".tensornets"/"token_cache"
-        out = []
+        cache_dir=Path(server_state.ROOT)/".tensornets"/"token_cache"
+        out=[]
         for idx in range(n):
-            manifest = data_providers.build_dataset_manifest(t, tok_hash, shard_index=idx, shard_count=n)
-            streamer = data_providers.HFManifestStreamer(
-                manifest,
-                tok,
-                cache_dir=cache_dir,
-                provenance_dir=(rdir / "dataset_provenance") if rdir is not None else None,
-                hf_token_env=(t.get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN"),
-                bulk_fetch=_swarm_bulk_fetch(rdir),
-                bulk_cache_dir=Path(server_state.ROOT)/".tensornets"/"dataset_cache",
-            )
+            manifest=corpus_tokens.build_manifest(t,tok_hash,shard_index=idx,shard_count=n)
+            streamer=corpus_tokens.CorpusTokens(manifest,tok,cache_dir=cache_dir,
+                bulk_fetch=_swarm_bulk_fetch(rdir),bulk_cache_dir=Path(server_state.ROOT)/".tensornets"/"dataset_cache")
             out.append(streamer.materialize_tokens(ctx_len=t["model"]["ctx_len"]))
         return out
     sdir = shards_dir_path(t)
@@ -780,9 +746,9 @@ def _assert_run_corpus_unchanged(run_id, training):
 
     The explicit resume path uses the run's pinned training settings, not the
     newly selected data provider. Legacy runs have no pinned corpus digest.
-    HF runs already pin their remote source manifests separately.
+    Prepared runs pin their immutable file manifest separately.
     """
-    if run_id == "legacy" or is_hf_provider(training):
+    if run_id == "legacy" or is_prepared_corpus(training):
         return
     original = load_run_meta(run_id).get("corpus_sha256")
     if original and corpus_sha256(training) != original:
@@ -798,12 +764,12 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     if typ not in {"trunk", "expert", "baseline", "merge"}:
         raise ValueError("Unknown job type")
     if not corpus_ready():
-        if is_hf_provider():
-            return {"error": "Prepare and activate the dataset mix, or restore missing prepared corpus tiles (tns corpus prepare/status/activate)."}, 409
+        if is_prepared_corpus():
+            return {"error": "Acquire and activate a corpus, or restore missing prepared corpus tiles (tns corpus build/status/activate)."}, 409
         return {"error": "Upload a corpus in the panel first"}, 409
-    if is_hf_provider():
+    if is_prepared_corpus():
         tok_hash_check = tokenizer_sha256_for_run(server_state.settings["training"])
-        data_providers.build_dataset_manifest(
+        corpus_tokens.build_manifest(
             server_state.settings["training"],
             tok_hash_check,
             shard_index=0,
@@ -847,8 +813,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             return {"error": "Worker or merge is busy"}, 409
         t = server_state.settings["training"]
         ah = config.arch_hash(t)
-        if is_hf_provider(t) and t["hf_dataset"]["mode"]=="prepared" and server_state.nodes[name].get("protocol",1)<5:
-            return {"error":"Prepared dataset training requires updated worker protocol 5"},409
+        if is_prepared_corpus(t) and server_state.nodes[name].get("protocol",1)<6:
+            return {"error":"Prepared dataset training requires updated worker protocol 6"},409
         if t["model"]["arch_type"]=="custom" and server_state.nodes[name].get("protocol",1)<4:
             return {"error":"Custom architecture requires updated worker protocol 4"},409
         if server_state.nodes[name].get("protocol", 1) < 3 and ah != server_state.DEFAULT_ARCH_HASH:
@@ -923,24 +889,6 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
     # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
-    if is_hf_provider(run_training_copy) and data_providers.registry.registry_required(run_training_copy["hf_dataset"]["sources"]):
-        meta_file = rdir_active / "run.json"
-        with server_state.lock:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            pinned = meta.get("dataset_sources_pinned", False)
-        if not pinned:
-            resolved = data_providers.pin_registry_sources(run_training_copy)
-            with server_state.lock:
-                # A concurrent start may already have pinned the same run.
-                meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                if not meta.get("dataset_sources_pinned"):
-                    meta["training"] = resolved
-                    meta["dataset_sources_pinned"] = True
-                    tmp = meta_file.with_name(".run.json.dataset.tmp")
-                    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    os.replace(tmp, meta_file)
-        with server_state.lock:
-            run_training_copy = load_run_meta(rid)["training"]
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
         prepare_run_tokenizer(run_training_copy, rdir_active)
     run_ah = config.arch_hash(run_training_copy)
@@ -956,33 +904,32 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
         job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
     dataset_manifest = None
-    if is_hf_provider(run_training_copy):
+    if is_prepared_corpus(run_training_copy):
         tok_hash = tokenizer_sha256_for_run(run_training_copy, run_dir=rdir_active)
-        dataset_manifest = data_providers.build_dataset_manifest(
+        dataset_manifest = corpus_tokens.build_manifest(
             run_training_copy,
             tok_hash,
             shard_index=slot,
             shard_count=max(1, len(run_training_copy["experts"])),
         )
-        if dataset_manifest["provider"] == "registry":
-            canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
-            raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            with server_state.lock:
-                path = rdir_active / "dataset-manifest.json"
-                if path.exists() and path.read_bytes() != raw:
-                    raise ValueError("This run already has a different dataset manifest. Start a new run.")
-                if not path.exists():
-                    tmp = path.with_suffix(".tmp")
-                    tmp.write_bytes(raw)
-                    os.replace(tmp, path)
-                meta_file = rdir_active / "run.json"
-                meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                meta["dataset_manifest_id"] = dataset_manifest["manifest_id"]
-                meta["dataset_manifest_sha256"] = hashlib.sha256(raw).hexdigest()
-                meta["corpus_sha256"] = meta["dataset_manifest_sha256"]
-                tmp = meta_file.with_name(".run.json.manifest.tmp")
-                tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                os.replace(tmp, meta_file)
+        canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
+        raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        with server_state.lock:
+            path = rdir_active / "dataset-manifest.json"
+            if path.exists() and path.read_bytes() != raw:
+                raise ValueError("This run already has a different dataset manifest. Start a new run.")
+            if not path.exists():
+                tmp = path.with_suffix(".tmp")
+                tmp.write_bytes(raw)
+                os.replace(tmp, path)
+            meta_file = rdir_active / "run.json"
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            meta["dataset_manifest_id"] = dataset_manifest["manifest_id"]
+            meta["dataset_manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+            meta["corpus_sha256"] = meta["dataset_manifest_sha256"]
+            tmp = meta_file.with_name(".run.json.manifest.tmp")
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, meta_file)
     else:
         job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
     resume_requested = bool(resume_flag or resume_run_id)
@@ -1052,7 +999,7 @@ def _available_enabled_workers_locked():
         if wn in server_state.active or wn in server_state.jobs or server_corpus.worker_busy(wn):
             continue
         t=server_state.settings["training"]
-        if is_hf_provider(t) and t["hf_dataset"]["mode"]=="prepared" and node_info.get("protocol",1)<5:
+        if is_prepared_corpus(t) and node_info.get("protocol",1)<6:
             continue
         if t["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
             continue
@@ -1645,7 +1592,7 @@ def active_managed_corpus(training=None):
     rec = _load_active_corpus_ref()
     if not rec:
         return None
-    if is_hf_provider(t):
+    if is_prepared_corpus(t):
         return None
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
@@ -1702,7 +1649,7 @@ def list_managed_files():
         "samples": samples,
         "files": uploads + samples,
         "active_ref": active_ref or None,
-        "data_provider": t.get("data_provider", "local"),
+        "corpus_source": t["corpus"]["source"],
     }
 
 
@@ -1777,7 +1724,6 @@ def activate_corpus_ref(ref):
             temp.write_bytes(data)
             os.replace(temp, dst)
         training = copy.deepcopy(server_state.settings["training"])
-        training["data_provider"] = "local"
         training["corpus"] = {**training["corpus"], "source": source, "shards_dir": ""}
         training = config.validate_training(training)
         config.save({**server_state.settings, "training": training})
@@ -1791,7 +1737,7 @@ def activate_corpus_ref(ref):
         "filename": filename,
         "bytes": len(data),
         "sha256": sha,
-        "data_provider": "local",
+        "corpus_source": source,
         "ready": ready,
     }
     if kind == "upload":

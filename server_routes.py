@@ -17,7 +17,7 @@ from flask import Response, request, send_file
 
 import config
 import core
-import data_providers
+import corpus_builder
 import inference
 import job_events
 import pairing
@@ -77,19 +77,6 @@ class H:
             except Exception:
                 return s.send({"error": "Private swarm unavailable; use existing HTTP/source transport"}, code=503)
 
-        token_match=re.fullmatch(r"/api/runs/([^/]+)/tokens/([0-9]{1,3})",u.path)
-        if token_match:
-            if request.method not in ("GET","POST"):return s.send({"error":"Method not allowed"},code=405)
-            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
-            import server_corpus
-            try:
-                peer=request.headers.get("X-Peer-Id","")
-                body=request.get_json(force=True) if request.method=="POST" else None
-                name=server_training.valid_name((body or {}).get("name") or q.get("name"))
-                if not server_auth.is_admin_token() and not peer:return s.send({"error":"Worker authorization required"},code=403)
-                return s.send(server_corpus.token_exchange(token_match.group(1),int(token_match.group(2)),name,peer,body))
-            except (ValueError,TypeError,KeyError) as ex:return s.send({"error":str(ex)},code=409)
-
         prepared_match = re.fullmatch(r"/api/runs/([^/]+)/prepared/([0-9a-f]{64})(/locations|/replica)?",u.path)
         if prepared_match:
             rid,digest,operation=prepared_match.groups()
@@ -142,19 +129,8 @@ class H:
                 d=request.get_json(force=True)
                 action=d.get("action","start")
                 if action=="inspect":
-                    import open_catalog
-                    if d.get("url","") == "":
-                        import german_commons
-                        return s.send(german_commons.summary())
-                    try:
-                        page={k:d[k] for k in ("offset","limit") if k in d}
-                        return s.send(open_catalog.preview(d.get("url",""),d.get("query",""),d.get("text_field","text"),**page))
-                    except urllib.error.HTTPError as ex:
-                        return s.send({"error":f"Source HTTP {ex.code} ({'rate limited' if ex.code==429 else 'catalogue request failed'})","http_status":ex.code,"retry_after":ex.headers.get("Retry-After")},code=400)
-                    except (urllib.error.URLError,OSError) as ex:
-                        return s.send({"error":f"Catalogue connection failed: {str(ex)[:200]}"},code=400)
+                    return s.send({"manifest_url":corpus_builder.DEFAULT_LIST,"formats":["jsonl","jsonl.gz","jsonl.zst","jsonl.bz2","txt","txt.gz"],"notice":"Static HTTPS URL list. Publisher SHA256 and size optional; complete downloads always get an observed hash."})
                 if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
-                if action=="prepare":return s.send(server_corpus.prepare_configured(d.get("target_bytes"),d.get("max_download_bytes"),d.get("worker")))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
                 if action=="resume":return s.send(server_corpus.resume(d["id"]))
                 if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False),val_ratio=d.get("val_ratio"),seed=d.get("seed"),tokenizer_path=d.get("tokenizer_path")))
@@ -825,7 +801,7 @@ class H:
                     import server_corpus
                     # Bind advertised cache listener to the authenticated worker and observed private IP.
                     peer_matches = not req_peer_id or pref.get("peer_id") == req_peer_id
-                    if peer_matches and d.get("corpus_protocol") in (1,2,3,4):
+                    if peer_matches and proto>=6:
                         server_corpus.register_peer(name,request.remote_addr,d.get("corpus_peer"),req_peer_id)
                     can_take = (
                         peer_matches and pref["enabled"]
@@ -838,8 +814,8 @@ class H:
                         candidate = server_state.jobs[name]
                         if proto<4 and candidate.get("training",{}).get("model",{}).get("arch_type")=="custom":
                             server_state.event(name,"Worker must update to protocol 4 for custom architecture","WARN")
-                        elif proto<5 and (candidate.get("dataset_manifest") or {}).get("mode")=="prepared":
-                            server_state.event(name,"Worker must update to protocol 5 for prepared dataset training","WARN")
+                        elif proto<6 and (candidate.get("dataset_manifest") or {}).get("schema")==1:
+                            server_state.event(name,"Worker must update to protocol 6 for prepared dataset training","WARN")
                         elif proto < 3 and candidate.get("arch_hash") != server_state.DEFAULT_ARCH_HASH:
                             server_state.event(name, "Worker protocol 2 cannot run non-default architecture", "WARN")
                         else:
@@ -848,7 +824,7 @@ class H:
                         server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
-                    corpus_job = server_corpus.poll(name,req_peer_id,d.get("corpus_protocol",1)) if can_take and not job and name not in server_state.jobs and d.get("corpus_protocol") in (1,2,3,4) else None
+                    corpus_job = server_corpus.poll(name,req_peer_id) if can_take and not job and name not in server_state.jobs and proto>=6 else None
                     return s.send({"job": job, "corpus_job": corpus_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)
@@ -1429,109 +1405,6 @@ def serve_asset(name):
     return server_auth.json_response(path.read_bytes(), kind=content_type, code=200)
 
 
-def api_data_hf_presets():
-    err = server_auth._require_api_token()
-    if err:
-        return err
-    with server_state.lock:
-        training = copy.deepcopy(server_state.settings["training"])
-    params = core.count_parameters(training)
-    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
-    hf_cfg = training.get("hf_dataset") or data_providers.default_hf_dataset()
-    return H().send({
-        "presets": list(data_providers.CURATED_HF_PRESETS) + list(data_providers.CURATED_BULK_PRESETS),
-        "default_hf_dataset": data_providers.default_hf_dataset(),
-        "data_provider": training.get("data_provider", "local"),
-        "hf_dataset": hf_cfg,
-        "gated_warning": data_providers.gated_sources_warning(hf_cfg),
-        "model_params": params["total"],
-        "token_budget_recommendation": rec,
-    })
-
-
-def api_data_hf_search():
-    err = server_auth._require_api_token()
-    if err:
-        return err
-    q = (request.args.get("q") or "").strip()
-    try:
-        limit = int(request.args.get("limit") or 12)
-    except ValueError:
-        limit = 12
-    with server_state.lock:
-        hf_env = (server_state.settings["training"].get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN")
-    try:
-        results = data_providers.search_hf_datasets(q, limit=limit, hf_token_env=hf_env)
-        return H().send({"query": q, "results": results, "reachable": True})
-    except data_providers.HFHubError as ex:
-        return H().send({"query": q, "results": [], "reachable": False, "error": str(ex)}, code=502)
-
-
-def api_data_hf_info():
-    err = server_auth._require_api_token()
-    if err:
-        return err
-    repo_id = (request.args.get("repo_id") or "").strip()
-    if not repo_id:
-        return H().send({"error": "Query parameter repo_id is required."}, code=400)
-    with server_state.lock:
-        hf_env = (server_state.settings["training"].get("hf_dataset") or {}).get("hf_token_env", "HF_TOKEN")
-    try:
-        info = data_providers.inspect_hf_dataset(repo_id, hf_token_env=hf_env)
-        return H().send({"reachable": True, **info})
-    except ValueError as ex:
-        return H().send({"error": str(ex)}, code=400)
-    except data_providers.HFHubError as ex:
-        return H().send({"reachable": False, "repo_id": repo_id, "error": str(ex)}, code=502)
-
-
-def api_data_hf_manifest():
-    err = server_auth._require_api_token()
-    if err:
-        return err
-    raw = request.get_data() or b"{}"
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    except Exception:
-        return H().send({"error": "Invalid JSON body."}, code=400)
-    if not isinstance(body, dict):
-        return H().send({"error": "JSON body must be an object."}, code=400)
-    with server_state.lock:
-        training = copy.deepcopy(server_state.settings["training"])
-    if isinstance(body.get("hf_dataset"), dict):
-        training["hf_dataset"] = body["hf_dataset"]
-    try:
-        training["hf_dataset"] = data_providers.validate_hf_dataset(training.get("hf_dataset"))
-        shard_index = int(body.get("shard_index", 0))
-        shard_count = int(body.get("shard_count", max(1, len(training["experts"]))))
-        try:
-            tok_hash = server_training.tokenizer_sha256_for_run(training)
-        except Exception:
-            tok_hash = tokenizer.ByteTokenizer().sha256()
-        manifest = data_providers.build_dataset_manifest(
-            training,
-            tok_hash,
-            shard_index=shard_index,
-            shard_count=shard_count,
-        )
-    except ValueError as ex:
-        return H().send({"error": str(ex)}, code=400)
-    params = core.count_parameters(training)
-    rec = data_providers.estimate_token_budget(params["total"], tokens_per_param=20)
-    budget = manifest["token_budget"]
-    uint32_bytes = budget * 4
-    return H().send({
-        "manifest": manifest,
-        "gated_warning": data_providers.gated_sources_warning(training["hf_dataset"]),
-        "token_budget": budget,
-        "estimated_uint32_bytes": uint32_bytes,
-        "estimated_uint32_mb": round(uint32_bytes / (1024 * 1024), 2),
-        "estimated_uint32_gb": round(uint32_bytes / (1024 ** 3), 3),
-        "token_budget_recommendation": rec,
-    })
-
-
-
 
 def api_pipeline_state():
     err = server_auth._require_api_token()
@@ -1616,10 +1489,6 @@ def register_routes(app):
     app.add_url_rule('/api/hardware/audit', methods=['GET'], view_func=api_hardware_audit)
     app.add_url_rule('/api/wizard', methods=['GET'], view_func=api_wizard_state)
     app.add_url_rule('/api/wizard/complete', methods=['POST'], view_func=api_wizard_complete)
-    app.add_url_rule('/api/data/hf/presets', methods=['GET'], view_func=api_data_hf_presets)
-    app.add_url_rule('/api/data/hf/search', methods=['GET'], view_func=api_data_hf_search)
-    app.add_url_rule('/api/data/hf/info', methods=['GET'], view_func=api_data_hf_info)
-    app.add_url_rule('/api/data/hf/manifest', methods=['POST'], view_func=api_data_hf_manifest)
     app.add_url_rule('/api/uploads', methods=['GET'], view_func=api_uploads_list)
     app.add_url_rule('/api/uploads/<upload_id>', methods=['DELETE'], view_func=api_uploads_delete)
     app.add_url_rule('/', methods=['GET'], view_func=dispatch)

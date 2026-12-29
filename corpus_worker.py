@@ -16,14 +16,11 @@ def run(task, peer, call, *, stop_file=None, fetcher_factory=None):
     import re
     if not re.fullmatch(r"corpus-[a-f0-9]{16}",jid) or not re.fullmatch(r"part-[0-9]{3}",tid):
         raise ValueError("Invalid corpus task identifiers")
-    for source in task["spec"]["sources"]:
-        if source.get("download_auth") and not str(source.get("auth_env","")).startswith("TNS_CORPUS_"):
-            raise ValueError("Worker download credentials require a local TNS_CORPUS_* environment variable")
     base={"build_id":jid,"task_id":tid,"lease":task["lease"],"name":task["worker"]}
     stop=threading.Event()
     lost=threading.Event()
     def request(action,**kw):
-        # Claims are idempotent while the lease is current, including a lost ACK.
+        # Heartbeats and progress are safe to retry while the lease is current.
         for attempt in range(3):
             try:
                 reply=json.loads(call(PATH,{**base,"action":action,**kw}))
@@ -39,6 +36,13 @@ def run(task, peer, call, *, stop_file=None, fetcher_factory=None):
             try:request("heartbeat")
             except InterruptedError:break
             except Exception:pass
+    def before_download(item):
+        # Check the cluster's persisted origin cooldown before opening a new
+        # HTTP request. In-flight downloads can finish; no retry storm.
+        reply=request("heartbeat")
+        remaining=reply.get("retry_at",0)-time.time()
+        if remaining>0:
+            raise cb.SourceDeferred(item["url"],"Cluster origin cooldown",remaining)
     def cancelled():
         return lost.is_set() or bool(stop_file and Path(stop_file).exists())
     def progress(**fields):
@@ -46,20 +50,24 @@ def run(task, peer, call, *, stop_file=None, fetcher_factory=None):
         request("progress",progress=fields)
         if fields.get("phase") in ("discover","download_verified","tile_ready"):
             eventlog.emit("dataset","corpus_worker_progress","Corpus preparation",**{k:v for k,v in fields.items() if k!="url"})
-    def claim(rows):
-        if cancelled():raise InterruptedError("Corpus task cancelled")
-        return request("claim",documents=rows)["documents"]
-    # Reuse worker-local raw downloads across retries. The result is immutable;
-    # every task gets a new dedup ledger on each attempt.
-    d=peer.root/"corpus_builder"/"jobs"/jid/tid
+    # Reuse worker-local raw downloads and persisted file receipts across retries.
+    d=peer.root/"corpus"/"jobs"/jid/tid
     thread=threading.Thread(target=heart,daemon=True);thread.start()
     try:
         extra={"fetcher_factory":fetcher_factory} if fetcher_factory else {}
-        report=cb.build(task["spec"],d,peer.cache,planned_items=[task["items"]],claim=claim,
-                        progress=progress,cancelled=cancelled,**extra)
+        report=cb.build(task["spec"],d,peer.cache,items=task["items"],
+                        progress=progress,cancelled=cancelled,before_download=before_download,**extra)
         if cancelled():raise InterruptedError("Corpus task cancelled")
-        for tile in report["source"]["tiles"]:peer.publish(tile)
-        request("finish",report=report)
+        for tile in report["tiles"]:peer.publish(tile)
+        # Report descriptors in bounded pages rather than one HTTP POST whose
+        # size would impose an aggregate corpus ceiling.
+        counts={}
+        for kind in ("tiles","origins"):
+            entries=report[kind]
+            counts[kind]=(len(entries)+999)//1000
+            for index in range(counts[kind]):
+                request("report_page",kind=kind,index=index,entries=entries[index*1000:(index+1)*1000])
+        request("finish",report={k:v for k,v in report.items() if k not in counts},pages=counts)
         return report
     except InterruptedError:
         # Coordinator already invalidated the lease, or the worker was stopped.
@@ -73,10 +81,7 @@ def run(task, peer, call, *, stop_file=None, fetcher_factory=None):
         except Exception:pass
         raise
     except Exception as ex:
-        # Configured origin secrets must not be forwarded in exceptions.
-        import os
-        secrets=[os.environ.get(s.get("auth_env",""),"") for s in task["spec"]["sources"] if s.get("auth_env")]
-        try:request("finish",error=eventlog.clean_text(ex,500,secrets))
+        try:request("finish",error=eventlog.clean_text(ex,500))
         except Exception:pass
         raise
     finally:

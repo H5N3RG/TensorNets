@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil
 
 import corpus_builder as cb
-import dataset_registry as registry
+import corpus_store as registry
 import swarm
 import eventlog
 
@@ -93,7 +93,7 @@ class Peer:
 
     def publish(self,tile):
         tile=registry.validate_tile(tile)
-        if not tile["url"].startswith(("tns://prepared/","tns://prepared-token/")) or not registry._verify_file(self.cache/tile["sha256"],tile):
+        if not tile["url"].startswith("tns://prepared/") or not registry._verify_file(self.cache/tile["sha256"],tile):
             raise ValueError("Cannot publish unverified prepared tile")
         cb.atomic_json(self.published/tile["sha256"],tile)
 

@@ -26,12 +26,10 @@ def _data_identity(t):
     # Only the selected provider affects this run. Remembering a different
     # provider's configuration or a byte tokenizer's unused file is harmless.
     tok_file = t["tokenizer"]["path"] if t["tokenizer"]["type"] == "bpe" else ""
-    if t["data_provider"] == "huggingface":
-        hf = t["hf_dataset"]
-        return ("huggingface", tok_file, {k: v for k, v in hf.items() if k != "hf_token_env"})
-    c = t["corpus"]
-    return ("local", tok_file, c["source"], c["path"], c["shards_dir"],
-            t["hyperparameters"]["train_val_split"])
+    c=t["corpus"]
+    if c["source"]=="prepared":
+        return ("prepared",tok_file,c["tiles"],c["token_budget"],t["hyperparameters"]["seed"],t["hyperparameters"]["train_val_split"])
+    return ("local",tok_file,c["source"],c["path"],c["shards_dir"],t["hyperparameters"]["train_val_split"])
 
 
 def _recipe_identity(t):

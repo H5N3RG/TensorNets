@@ -82,7 +82,10 @@ class SchemaAndPresetsApiTest(ApiTestBase):
             self.assertIn(f["group"], ("beginner", "advanced"))
             if f["type"] == "integer" and not f.get("readonly"):
                 self.assertIn("min", f)
-                self.assertIn("max", f)
+                if f["key"]=="training.corpus.token_budget":
+                    self.assertNotIn("max", f)
+                else:
+                    self.assertIn("max", f)
         self.assertEqual(fields["training.model.n_layers"]["default"], 4)
         self.assertEqual(fields["training.model.d_model"]["min"], 8)
         self.assertTrue(fields["training.hyperparameters.steps.baseline"]["nullable"])
@@ -200,7 +203,7 @@ class CliTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "checkout"
         self.root.mkdir()
-        for name in ("cli.py", "config.py", "dataset_registry.py"):
+        for name in ("cli.py", "config.py", "corpus_store.py"):
             shutil.copy2(ROOT / name, self.root / name)
         shutil.copytree(ROOT / "samples", self.root / "samples")
 

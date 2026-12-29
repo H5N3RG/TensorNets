@@ -55,9 +55,8 @@ def test_same_architecture_recipe_and_preset_label_keep_run_and_data(isolated):
     spec = arch_from_training(initial)
     # A Data-tab-only patch saved after Architecture was loaded.
     data = post(isolated, {"training": {"tokenizer": {"path": "fresh.json"},
-                                       "corpus": {"path": "fresh.txt"},
-                                       "hyperparameters": {"train_val_split": 0.8},
-                                       "hf_dataset": {"token_budget": 4_000_000}}})
+                                       "corpus": {"path": "fresh.txt", "token_budget": 4_000_000},
+                                       "hyperparameters": {"train_val_split": 0.8}}})
     assert data.status_code == 200, data.get_json()
     assert server_state.active_run_id is None
     before = state_copy()
@@ -85,7 +84,7 @@ def test_same_architecture_recipe_and_preset_label_keep_run_and_data(isolated):
     assert updated["tokenizer"]["path"] == "fresh.json"
     assert updated["hyperparameters"]["steps"]["trunk"] == 123
     assert updated["hyperparameters"]["train_val_split"] == 0.8
-    for k in ("corpus", "hf_dataset", "data_provider", "experts"):
+    for k in ("corpus", "experts"):
         assert updated[k] == before["training"][k]
     assert server_state.settings["hardware"] == before["hardware"]
     assert body["active_run_id"] == "original-run"
@@ -198,19 +197,19 @@ def test_save_failure_never_commits_partial_configuration(isolated, monkeypatch)
 
 def test_only_effective_data_identity_detaches_active_run(isolated):
     # An idle remembered HF dataset is not the selected local data source.
-    r = post(isolated, {"training": {"hf_dataset": {"token_budget": 4_000_000}}})
+    r = post(isolated, {"training": {"corpus": {"token_budget": 4_000_000}}})
     assert r.status_code == 200 and r.get_json()["active_run_id"] == "original-run"
     r = post(isolated, {"training": {"corpus": {"min_bytes": 64}}})
     assert r.status_code == 200 and r.get_json()["active_run_id"] == "original-run"
     r = post(isolated, {"training": {"hyperparameters": {"train_val_split": 0.81}}})
     assert r.status_code == 200 and r.get_json()["active_run_id"] is None
     server_state.active_run_id = "remote-run"
-    r = post(isolated, {"training": {"data_provider": "huggingface"}})
+    r = post(isolated, {"training": {"corpus": {"source":"prepared"}}})
     assert r.status_code == 200 and r.get_json()["active_run_id"] is None
     server_state.active_run_id = "remote-run"
     r = post(isolated, {"training": {"corpus": {"path": "unused-local.txt"}}})
     assert r.status_code == 200 and r.get_json()["active_run_id"] == "remote-run"
-    r = post(isolated, {"training": {"hf_dataset": {"token_budget": 5_000_000}}})
+    r = post(isolated, {"training": {"corpus": {"token_budget": 5_000_000}}})
     assert r.status_code == 200 and r.get_json()["active_run_id"] is None
 
 

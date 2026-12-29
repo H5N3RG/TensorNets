@@ -24,7 +24,6 @@ def isolated(tmp_path, monkeypatch):
     orig_settings = json.loads(json.dumps(server_state.settings))
     orig_active = server_state.active_run_id
     t = config.resolve_training(preset="laptop-cpu")
-    t["data_provider"] = "local"
     t["corpus"] = {**t["corpus"], "path": str(tmp_path / "corpus.txt")}
     fresh = config.defaults()
     fresh["training"] = config.validate_training(t)
@@ -111,15 +110,15 @@ def test_corpus_use_upload_activates_and_records_run(isolated):
     up = _upload(client, headers, CORPUS_A).get_json()["upload_id"]
     # Switch to another corpus via sample, then re-activate the upload by ID.
     assert _tns("tns corpus use bundled")["ref"] == "sample:starter_corpus"
-    server_state.settings["training"]["data_provider"] = "huggingface"
+    server_state.settings["training"]["corpus"]["source"] = "prepared"
     out = _tns(f"tns corpus use {up}")
     assert out["ok"] is True
     assert out["ref"] == up
-    assert out["data_provider"] == "local"
+    assert out["corpus_source"] == "upload"
     assert out["ready"] is True
     assert out["sha256"] == hashlib.sha256(CORPUS_A).hexdigest()
     assert (isolated / "corpus.txt").read_bytes() == CORPUS_A
-    assert server_state.settings["training"]["data_provider"] == "local"
+    assert server_state.settings["training"]["corpus"]["source"] == "upload"
 
     pre = _tns("tns preflight")
     corpus = pre["corpus"]

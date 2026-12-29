@@ -70,7 +70,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, hf, inference, files, corpus, arch.",
+        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, arch.",
     },
     {
         "id": "status",
@@ -203,42 +203,12 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "usage": "tns files list",
         "summary": "List managed corpus uploads (upload:<id>) and bundled starter samples (sample:<id>) without host paths (alias: tns corpus list).",
     },
-    {
-        "id": "hf presets",
-        "mode": "read",
-        "topic": "hf",
-        "aliases": (),
-        "usage": "tns hf presets",
-        "summary": "List curated Hugging Face pretraining presets and 20x token budget estimate.",
-    },
-    {
-        "id": "hf search",
-        "mode": "write",
-        "external": True,
-        "topic": "hf",
-        "aliases": (),
-        "usage": "tns hf search <query> [--limit <n>]",
-        "summary": "Search Hugging Face Hub datasets (external request to huggingface.co; approval-gated in Ask mode).",
-    },
-    {
-        "id": "hf manifest",
-        "mode": "read",
-        "topic": "hf",
-        "aliases": (),
-        "usage": "tns hf manifest [--shard-index <i>] [--shard-count <n>]",
-        "summary": "Preview the current Hugging Face dataset manifest and token budget.",
-    },
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect actual clean corpus size and background acquisition progress."},
-    {"id":"corpus inspect","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus inspect [<public HTTPS catalogue or manifest URL>] [--query <query>] [--text-field <column>] [--offset <n>] [--limit <n>]",
-     "summary":"Inspect the local pinned German Commons inventory (READ). Explicit legacy catalogue URL inspection remains compatible (EXTERNAL). No file acquisition."},
-    {"id":"corpus prepare","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus prepare [--target-gb <clean GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
-     "summary":"Prepare the saved source mix through distributed pinned acquisition (including optional legacy Hub). Wait for completion, then activate. No training starts."},
+    {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and default manifest."},
     {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus build [--domain <balanced|all|legal|political|cultural|scientific|economic|news>] [--target-gb <GB>] [--download-gb <maximum raw GB>] [--worker <name>]",
-     "summary":"Prepare verified complete files from the pinned German Commons release on enabled updated workers. Legacy --sources-json or --wiki flags remain available for saved workflows; no training starts."},
+     "usage":"tns corpus build [--manifest-url <HTTPS>] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name>]",
+     "summary":"Acquire a static file list, prepare verified immutable corpus tiles on workers. --unlimited removes both acquisition budgets. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
      "summary":"Activate a verified prepared corpus; token budget is separate from clean byte target."},
@@ -299,7 +269,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns config set [<key>=<value> ...] [--preset <name>] [--json '<json>']",
         "summary": "Update validated training/hardware config keys or apply a preset.",
-        "details": "Shorthand keys: n_layers, d_model, n_heads, n_kv_heads, ctx_len, arch_type, lr, batch_size, steps, experts, data_provider, device, precision, or full dotted keys.",
+        "details": "Shorthand keys: n_layers, d_model, n_heads, n_kv_heads, ctx_len, arch_type, lr, batch_size, steps, experts, corpus.source, device, precision, or full dotted keys.",
     },
     {
         "id": "worker set",
@@ -311,20 +281,12 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "details": "Use local or a registered worker name. Compatibility: tns worker enable <worker> [--slots <slots>], tns worker disable <worker>, tns worker slots <worker> <slot>."
     },
     {
-        "id": "hf use",
-        "mode": "write",
-        "topic": "hf",
-        "aliases": (),
-        "usage": "tns hf use <repo_id> [--config <cfg>] [--split <split>] [--text-field <field>] [--budget <tokens>] [--mode <distributed|stream|local>] [--token-env <ENV_VAR>]",
-        "summary": "Configure Hugging Face data provider with a dataset repo (env var name only; raw hf_ tokens rejected).",
-    },
-    {
         "id": "corpus use",
         "mode": "write",
         "topic": "corpus",
         "aliases": (),
         "usage": "tns corpus use <upload:id|sample:id|bundled>",
-        "summary": "Activate a managed upload or bundled sample as the local training corpus (switches data_provider to local).",
+        "summary": "Activate a managed upload or bundled sample as the local training corpus.",
         "details": "Only references from 'tns files list' are accepted; raw filesystem paths and traversal attempts are rejected.",
     },
     {
@@ -376,7 +338,6 @@ CONFIG_SHORT_KEYS: Dict[str, str] = {
     "weight_decay": "training.hyperparameters.weight_decay",
     "train_val_split": "training.hyperparameters.train_val_split",
     "seed": "training.hyperparameters.seed",
-    "data_provider": "training.data_provider",
     "corpus_path": "training.corpus.path",
     "corpus_source": "training.corpus.source",
     "device": "hardware.device",
@@ -422,7 +383,6 @@ def build_tns_index() -> str:
              "Use tns with one command string; no shell or chaining. READ is automatic; writes and external operations require approval in Ask mode.",
              "Use tns help <topic> or tns help <command> for exact options."]
     for topic in TOPICS:
-        if topic == "hf":continue  # legacy support is available through explicit tns help hf
         names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
         lines.append(f"{topic}: {names}")
     return "\n".join(lines)
@@ -657,7 +617,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         add_arch_arguments(p, cmd_id.split(" ", 1)[1])
     elif cmd_id == "help":
         p.add_argument("topic", nargs="*", default=[])
-    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "hf presets", "files list"):
+    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "files list"):
         pass
     elif cmd_id == "metrics":
         p.add_argument("--run", dest="run_id", default="")
@@ -686,39 +646,23 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--model", default="")
         p.add_argument("--prompts", default="")
         p.add_argument("--max-tokens", dest="max_tokens", type=int, default=48)
-    elif cmd_id == "hf search":
-        p.add_argument("query", nargs="+")
-        p.add_argument("--limit", type=int, default=12)
     elif cmd_id == "corpus status":
         p.add_argument("--id",default="")
     elif cmd_id == "corpus inspect":
-        p.add_argument("catalog_url", nargs="?", default="")
-        p.add_argument("--query",default="")
-        p.add_argument("--text-field",default="text")
-        p.add_argument("--offset",type=int,default=0)
-        p.add_argument("--limit",type=int,default=8)
-    elif cmd_id == "corpus prepare":
-        p.add_argument("--target-gb",type=float,default=None)
-        p.add_argument("--download-gb",type=float,default=None)
-        p.add_argument("--worker",default=None)
+        pass
     elif cmd_id == "corpus build":
-        p.add_argument("--target-gb",type=float,default=4.0)
+        p.add_argument("--target-gb",type=float,default=0.064)
         p.add_argument("--download-gb",type=float,default=None)
+        p.add_argument("--manifest-url",default="")
+        p.add_argument("--contains",default="")
+        p.add_argument("--download-hosts",default="")
         p.add_argument("--worker",default=None)
-        p.add_argument("--language",default="de")
-        p.add_argument("--wiki",default=None)
-        p.add_argument("--domain",choices=("balanced","all","legal","political","cultural","scientific","economic","news"),default="balanced")
-        p.add_argument("--date",default="latest")
-        p.add_argument("--sources-json",default="")
-        p.add_argument("--preserve-mix",action="store_true",default=False)
+        p.add_argument("--unlimited",action="store_true")
     elif cmd_id in ("corpus activate","corpus resume","corpus cancel"):
         p.add_argument("id")
         if cmd_id=="corpus activate":
             p.add_argument("--budget",type=int,default=None)
             p.add_argument("--allow-partial",action="store_true",default=False)
-    elif cmd_id == "hf manifest":
-        p.add_argument("--shard-index", dest="shard_index", type=int, default=0)
-        p.add_argument("--shard-count", dest="shard_count", type=int, default=None)
     elif cmd_id == "wait":
         p.add_argument("--timeout", type=float, default=600.0)
         p.add_argument("--poll", type=float, default=2.0)
@@ -759,14 +703,6 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("slot")
     elif cmd_id in ("corpus use", "files delete"):
         p.add_argument("ref")
-    elif cmd_id == "hf use":
-        p.add_argument("repo_id")
-        p.add_argument("--config", dest="config_name", default="")
-        p.add_argument("--split", default="train")
-        p.add_argument("--text-field", dest="text_field", default="text")
-        p.add_argument("--budget", type=int, default=None)
-        p.add_argument("--mode", default="distributed", choices=("distributed", "stream", "local"))
-        p.add_argument("--token-env", dest="token_env", default="")
     return p
 
 
@@ -776,7 +712,7 @@ def _normalize_config_key(raw_key: str) -> str:
         raise TnsParseError("Empty configuration key. Run 'tns help config' for usage.")
     if k in CONFIG_SHORT_KEYS:
         return CONFIG_SHORT_KEYS[k]
-    if k.startswith(("model.", "hyperparameters.", "tokenizer.", "corpus.", "hf_dataset.")):
+    if k.startswith(("model.", "hyperparameters.", "tokenizer.", "corpus.")):
         return f"training.{k}"
     return k
 
@@ -855,11 +791,6 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}
-    elif cmd_id == "corpus inspect":
-        if not 0 <= parsed_args["offset"] <= 8192 or not 1 <= parsed_args["limit"] <= 32:
-            raise TnsParseError("Invalid metadata page; use offset 0..8192 and limit 1..32. Run 'tns help corpus' for usage.")
-        if not parsed_args.get("catalog_url"):
-            mode = "read"
     elif cmd_id == "infer":
         parsed_args["prompt"] = " ".join(parsed_args["prompt"]).strip()
         if not parsed_args["prompt"]:
@@ -876,10 +807,6 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     elif cmd_id == "pipeline":
         if parsed_args.get("new_run") and parsed_args.get("resume") not in (False, None, ""):
             raise TnsParseError("Use either --new-run or --resume, not both. Run 'tns help runs' for usage.")
-    elif cmd_id == "hf search":
-        parsed_args["query"] = " ".join(parsed_args["query"]).strip()
-        if not parsed_args["query"]:
-            raise TnsParseError("Search query must not be empty. Run 'tns help hf' for usage.")
     elif cmd_id == "config set":
         pairs = parsed_args.get("pairs") or []
         preset = str(parsed_args.get("preset") or "").strip()

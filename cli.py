@@ -1095,19 +1095,13 @@ def cmd_corpus(args):
         out=_cli_coord_request(url,config.token(),"GET","/api/data/builder"+("?id="+quote(args.id,safe="") if args.id else ""))
     else:
         payload={"action":"start" if act=="build" else act}
-        if act=="inspect":
-            payload.update(url=args.catalog_url,query=args.query,text_field=args.text_field)
-            if args.offset is not None:payload["offset"]=args.offset
-            if args.limit is not None:payload["limit"]=args.limit
-        elif act=="build":
-            sources=json.loads(args.sources_json) if args.sources_json else ([{"kind":"wikimedia","wiki":args.wiki,"date":args.date,"language":args.language}] if args.wiki else [{"kind":"german-commons","domain":args.domain}])
-            target=round(args.target_gb*1e9)
-            limit=round(args.download_gb*1e9) if args.download_gb is not None else min(64*1024**3,max(512*1024**2,target*8))
-            payload["spec"]={"target_bytes":target,"max_download_bytes":limit,"language":args.language,"sources":sources,"worker":args.worker,"preserve_mix":args.preserve_mix or any(isinstance(x,dict) and x.get("kind") in ("open","german-commons") for x in sources)}
-        elif act=="prepare":
-            if args.worker:payload["worker"]=args.worker
-            if args.target_gb is not None:payload["target_bytes"]=round(args.target_gb*1e9)
-            if args.download_gb is not None:payload["max_download_bytes"]=round(args.download_gb*1e9)
+        if act=="build":
+            from corpus_builder import DEFAULT_LIST
+            target=None if args.unlimited else round(args.target_gb*1e9)
+            limit=None if args.unlimited else (round(args.download_gb*1e9) if args.download_gb is not None else max(512*1024**2,target*8))
+            payload["spec"]={"manifest_url":args.manifest_url or DEFAULT_LIST,"contains":args.contains,"download_hosts":[h.strip() for h in args.download_hosts.split(",") if h.strip()],"target_bytes":target,"max_download_bytes":limit,"worker":args.worker}
+        elif act=="inspect":
+            pass
         else:
             payload["id"]=args.id
             if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial)
@@ -1488,6 +1482,18 @@ def _sync_update_files(src_root: Path, dst_root: Path):
                 os.chmod(dst, 0o755)
             except OSError:
                 pass
+    # Retired source modules from pre-static-corpus copied installations.
+    # Preserve them outside the import path; never touch datasets/checkpoints.
+    retired=("data_providers.py","dataset_registry.py","german_commons.py","hf_corpus.py","open_catalog.py","token_shards.py")
+    if (src_root/"corpus_store.py").is_file():
+        for name in retired:
+            old=dst_root/name
+            if old.is_file() and not (src_root/name).exists():
+                backup=dst_root/".tensornets"/"retired_source"/name
+                backup.parent.mkdir(parents=True,exist_ok=True)
+                if not backup.exists():shutil.copyfile(old,backup)
+                old.unlink()
+                changed+=1
     return changed, total
 
 
@@ -1849,27 +1855,15 @@ def build_parser():
     corpus_p=sub.add_parser("corpus",help="Discover, build and activate prepared corpora")
     corpus_sub=corpus_p.add_subparsers(dest="action",required=True)
     cb=corpus_sub.add_parser("build")
-    cb.add_argument("--target-gb",type=float,default=4)
+    cb.add_argument("--manifest-url",default="")
+    cb.add_argument("--contains",default="")
+    cb.add_argument("--download-hosts",default="",help="Comma-separated additional public origin hosts")
+    cb.add_argument("--target-gb",type=float,default=0.064)
     cb.add_argument("--download-gb",type=float,default=None)
     cb.add_argument("--worker",default=None)
-    cb.add_argument("--language",default="de")
-    cb.add_argument("--wiki",default=None)
-    cb.add_argument("--domain",choices=("balanced","all","legal","political","cultural","scientific","economic","news"),default="balanced")
-    cb.add_argument("--date",default="latest")
-    cb.add_argument("--sources-json",default="")
-    cb.add_argument("--preserve-mix",action="store_true")
+    cb.add_argument("--unlimited",action="store_true",help="Acquire the entire file list with no aggregate byte budget")
     cb.set_defaults(func=cmd_corpus)
-    cp=corpus_sub.add_parser("prepare",help="Prepare the saved remote dataset mix")
-    cp.add_argument("--target-gb",type=float,default=None)
-    cp.add_argument("--download-gb",type=float,default=None)
-    cp.add_argument("--worker",default=None)
-    cp.set_defaults(func=cmd_corpus)
-    ci=corpus_sub.add_parser("inspect",help="Inspect the pinned German Commons inventory (legacy URL inspection is supported)")
-    ci.add_argument("catalog_url", nargs="?", default="")
-    ci.add_argument("--query",default="")
-    ci.add_argument("--text-field",default="text")
-    ci.add_argument("--offset",type=int,default=None)
-    ci.add_argument("--limit",type=int,default=None)
+    ci=corpus_sub.add_parser("inspect",help="Show the file-list contract")
     ci.set_defaults(func=cmd_corpus)
     cs=corpus_sub.add_parser("status")
     cs.add_argument("--id",default="")

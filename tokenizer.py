@@ -294,7 +294,7 @@ def ensure_run_tokenizer(training_cfg, run_dir, *, corpus_path=None, text_sample
     if text_samples is not None:
         samples = [t for t in text_samples if isinstance(t, str) and t]
         if not samples:
-            raise ValueError("Cannot train BPE tokenizer: the Hugging Face sample contained no text.")
+            raise ValueError("Cannot train BPE tokenizer: the corpus sample contained no text.")
         tok = BPETokenizer.train_texts(samples, vocab_size=vocab_size)
         tok.save(dst)
         return tok

@@ -59,8 +59,8 @@ def rendezvous(tmp_path, monkeypatch):
     run_dir.mkdir()
     raw = bytes(range(256)) * 9000
     digest = hashlib.sha256(raw).hexdigest()
-    tile = {"sha256": digest, "size_bytes": len(raw), "license": "cc0"}
-    (run_dir / "dataset-manifest.json").write_text(json.dumps({"sources": [{"provider": "bulk", "tiles": [tile]}]}))
+    tile = {"sha256": digest, "size_bytes": len(raw), "url": "tns://prepared/"+digest, "format": "jsonl.gz"}
+    (run_dir / "dataset-manifest.json").write_text(json.dumps({"schema":1,"tiles": [tile]}))
     (run_dir / "trunk.pt").write_bytes(raw[::-1])
     api = server.app.test_client()
     def call(path, body=None):
@@ -126,7 +126,7 @@ def test_rendezvous_denies_unknown_disabled_or_foreign_jobs(rendezvous):
 def test_fallback_preserves_pinned_data(tmp_path):
     raw = b"original tile"
     digest = hashlib.sha256(raw).hexdigest()
-    tile = {"sha256": digest, "size_bytes": len(raw), "license": "cc0"}
+    tile = {"sha256": digest, "size_bytes": len(raw), "url": "tns://prepared/"+digest, "format": "jsonl.gz"}
     worker = object.__new__(swarm.WorkerCache)
     worker.run_id = "run"
     def unavailable(*a, **k):

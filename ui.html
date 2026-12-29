@@ -299,23 +299,23 @@
     <h2>Data provider</h2>
     <span class="pill" id="dp-active-pill">Local</span>
   </div>
-  <p class="muted">Choose local data, build a prepared corpus, or configure a weighted mix of remote datasets. Corpus size and training token budget are separate.</p>
+  <p class="muted">Choose a local corpus or acquire files from a public HTTPS URL list. Acquisition and training budgets are separate.</p>
   <div class="dp-switch" role="tablist" aria-label="Data provider">
     <button type="button" class="dp-tab" id="dp-tab-local" data-dp="local" role="tab" aria-selected="true">Local Corpus / Shards</button>
-    <button type="button" class="dp-tab" id="dp-tab-hf" data-dp="huggingface" role="tab" aria-selected="false">Remote datasets</button>
+    <button type="button" class="dp-tab" id="dp-tab-prepared" data-dp="prepared" role="tab" aria-selected="false">File-list acquisition</button>
   </div>
   <div class="grid" style="margin-top:12px">
-    <label class="field">Validation split (fraction)<input id="hf-val-ratio" type="number" step="any" min="0.01" max="0.95" value="0.05"><span class="small muted" id="data-split-hint">Fraction held out for validation.</span></label>
+    <label class="field">Validation split (fraction)<input id="data-val-ratio" type="number" step="any" min="0.01" max="0.95" value="0.05"><span class="small muted" id="data-split-hint">Fraction held out for validation.</span></label>
     <label class="field">Tokenizer file (optional)<input id="data-tokenizer-path" type="text" maxlength="512" placeholder="Auto-train BPE from selected data"><span class="small muted" id="data-tokenizer-hint">Tokenizer type and vocabulary are set in Training Configuration.</span></label>
   </div>
   <div id="data-remote-budget" hidden>
     <div class="grid">
-      <label class="field">Training token budget (millions)<div class="controls"><input id="hf-budget-m" type="number" min="0.001024" max="10000000" step="any" value="80"><button type="button" id="hf-budget-auto">Auto (20× params)</button></div></label>
-      <label class="field">Dataset split seed<input id="hf-seed" type="number" min="0" max="2147483647" step="1" value="42"></label>
+      <label class="field">Training token budget (millions)<div class="controls"><input id="corpus-budget-m" type="number" min="0.001024" step="any" value="80"></div></label>
+      <label class="field">Dataset split seed<input id="data-seed" type="number" min="0" max="2147483647" step="1" value="42"></label>
     </div>
-    <p id="hf-budget-estimate" class="small muted"></p>
+    <p id="data-budget-estimate" class="small muted"></p>
   </div>
-  <div class="controls"><button type="button" id="hf-save-btn" class="primary">Save data configuration</button><button type="button" id="data-discard">Discard draft</button><span id="hf-save-status" role="status" class="status-text"></span></div>
+  <div class="controls"><button type="button" id="data-save-btn" class="primary">Save data configuration</button><button type="button" id="data-discard">Discard draft</button><span id="data-save-status" role="status" class="status-text"></span></div>
 </div>
 
 <div id="data-panel-local">
@@ -345,24 +345,21 @@
 </div>
 </div>
 
-<div id="data-panel-hf" hidden>
+<div id="data-panel-prepared" hidden>
 <div class="card" id="corpus-builder-card" style="margin-bottom:16px">
   <h2>Prepare training data</h2>
-  <p class="muted">The coordinator pins a source manifest; enabled, updated workers download, clean and publish tiles from their own caches. Exact document hashes are deduplicated across workers. Keep the owner workers online for activation and training. A build does not start training. Use the fixed German Commons release. Transient origin failures pause and resume without losing completed parts. Activate the completed build before training.</p>
+  <p class="muted">The coordinator pins one URL list. Workers stream files, verify checksums when supplied, prepare tiles and retain progress. Activate the completed build before training.</p>
   <div class="grid">
-    <label class="field">Clean text target (GB, optional)<input id="cb-target" type="number" min="0.001" max="64" step="any" placeholder="Auto from token budget"></label>
+    <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" value="https://data.together.xyz/redpajama-data-1T/v1.0.0/urls.txt"></label>
+    <label class="field">Additional public download hosts (optional)<input id="cb-hosts" placeholder="cdn.example.org, data.example.org"></label>
+    <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
+    <label class="field">Clean text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
+    <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
     <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
-    <label class="field">Max download payload (GB, optional)<input id="cb-download" type="number" min="0.002" max="64" step="any" placeholder="Auto"></label>
+    <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
   </div>
-  <div class="grid" style="margin-top:12px">
-    <label class="field">German Commons v1.1 · source domain
-      <select id="gc-domain"><option value="balanced">Balanced (no historical news archive)</option><option value="all">All eligible domains</option><option value="legal">Legal</option><option value="political">Political</option><option value="cultural">Cultural</option><option value="scientific">Scientific</option><option value="economic">Economic</option><option value="news">Historical news</option></select>
-    </label>
-    <div><p id="gc-inventory" class="small muted">Loading pinned inventory…</p><p class="small muted">Only complete SHA-256 verified Parquet files. Document licence: CC0, CC-BY 4.0, or Public Domain Mark. No Hub token, live catalogue or mutable revision.</p></div>
-  </div>
-  <div class="controls"><button type="button" class="primary" id="cb-start">Prepare German Commons</button></div>
+  <div class="controls"><button type="button" class="primary" id="cb-start">Acquire corpus</button></div>
   <div class="controls" style="margin-top:12px">
-    <button type="button" id="cb-prepare">Re-prepare saved corpus</button>
     <select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
     <button type="button" id="cb-refresh">Refresh</button>
     <button type="button" id="cb-resume" disabled>Resume</button>
@@ -374,17 +371,7 @@
   <div class="controls"><button class="primary" id="cb-activate" type="button" disabled>Activate prepared corpus</button><label class="small"><input id="cb-partial" type="checkbox"> Allow underfilled corpus</label></div>
 </div>
 
-<div class="card-grid" data-grid-id="data-hf">
-  <div class="card collapsible-card" data-collapsible="hf-mixer">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Active / saved corpus mix</h2></div><div class="card-header-meta"><span class="small muted" id="hf-mixer-summary">No datasets selected</span></div></div>
-    <div class="card-body">
-    <div id="hf-mix-bar" class="hf-mix-bar" aria-label="Normalized dataset mix"></div>
-    <div id="hf-mix-list" class="hf-mix-list"></div>
-    <p id="hf-gated-warn" class="small status-text" style="color:var(--warn)" hidden></p>
-    </div>
-  </div>
-
-</div>
+<div class="card"><h2>Active prepared corpus</h2><p id="prepared-summary" class="muted"></p></div>
 </div>
 </section>
 <section class="page" id="page-training" hidden>

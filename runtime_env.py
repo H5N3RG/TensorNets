@@ -20,7 +20,7 @@ import uuid
 
 PREFERRED = ("3.13", "3.12")
 TORRENT = "libtorrent>=2.0.11,<3"
-IMPORTS = "import flask, waitress, safetensors, numpy, tokenizers, datasets, mwparserfromhell, torch"
+IMPORTS = "import flask, waitress, safetensors, numpy, tokenizers, zstandard, torch"
 
 
 def execute(args, *, check=True, capture=False, env=None, timeout=None):

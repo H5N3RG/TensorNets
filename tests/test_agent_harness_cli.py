@@ -130,8 +130,8 @@ class TestTnsParserAndRegistry(unittest.TestCase):
             "tns logs --category transfer --search wire_receive",
             "tns index",
             "tns presets",
-            "tns hf presets",
-            "tns hf manifest",
+            "tns corpus inspect",
+            "tns corpus status",
             "tns federation",
             "tns models",
             'tns infer "Hello world"',
@@ -156,8 +156,8 @@ class TestTnsParserAndRegistry(unittest.TestCase):
             "tns worker enable local --slots all",
             "tns worker disable local",
             "tns worker slots local expert0",
-            "tns hf use HuggingFaceFW/fineweb-edu --budget 500000 --mode distributed",
-            "tns hf search fineweb",
+            "tns corpus build --target-gb 0.1",
+            "tns corpus build",
             'tns infer "Hello world" --model fed:net-alpha:merged',
             'tns infer "Hello world" --model remote-peer/merged',
             'tns infer "Hello world" --model other-coord:trunk',
@@ -352,22 +352,10 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
         raw_idx = json.dumps(idx)
         self.assertNotIn(server_state.TOKEN, raw_idx)
 
-        # HF presets, manifest, and hf use (including raw token rejection)
-        hfp = self._run_tns("tns hf presets")
-        self.assertGreater(len(hfp["presets"]), 0)
-        self.assertIn("token_budget_recommendation", hfp)
-
-        with self.assertRaises(ValueError):
-            self._run_tns("tns hf use HuggingFaceFW/fineweb-edu --token-env hf_rawSecretToken123456")
-
-        hfu = self._run_tns("tns hf use HuggingFaceFW/fineweb-edu --budget 500000 --mode distributed")
-        self.assertEqual(hfu["data_provider"], "huggingface")
-        self.assertEqual(server_state.settings["training"]["data_provider"], "huggingface")
-
-        hfm = self._run_tns("tns hf manifest --shard-index 0 --shard-count 2")
-        self.assertIn("manifest", hfm)
-        self.assertEqual(hfm["manifest"]["shard_count"], 2)
-
+        # Static corpus contract is exposed via the same harness.
+        self.assertIn("manifest_url", self._run_tns("tns corpus inspect"))
+        server_state.settings["training"]["corpus"]["path"] = str(Path(self.tmp.name)/"corpus.txt")
+        (Path(self.tmp.name)/"corpus.txt").write_text("TensorNets test corpus. " * 2000)
         # Preflight, runs, metrics, logs
         self._run_tns("tns worker enable local --slots all")
         pre = self._run_tns("tns preflight")
@@ -538,7 +526,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
                 "content": "Searching Hugging Face Hub.",
                 "model": "mock-model",
                 "latency_ms": 5,
-                "tool_calls": [{"id": "c_hf", "name": "tns", "arguments": {"command": "tns hf search fineweb --limit 2"}}],
+                "tool_calls": [{"id": "c_hf", "name": "tns", "arguments": {"command": "tns corpus build --target-gb 0.1"}}],
             },
             {
                 "content": "Found datasets.",
@@ -565,7 +553,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
 
         with (
             mock.patch("agent.call_provider", side_effect=lambda *a, **kw: ask_responses.pop(0)),
-            mock.patch("data_providers.search_hf_datasets", return_value=fake_hf) as mock_hf,
+            mock.patch("server_corpus.start", return_value=fake_hf) as mock_hf,
             mock.patch("server_openai._run_openai_generate", return_value=(fake_infer, None)) as mock_gen,
         ):
             sid = self.client.post(
@@ -579,7 +567,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
             s1 = _wait_session_not_running(self.client, self.headers, sid)
             self.assertEqual(s1["status"], "awaiting_approval")
             self.assertEqual(s1["pending_approval"]["mode"], "write")
-            self.assertIn("hf search", s1["pending_approval"]["command"])
+            self.assertIn("corpus build", s1["pending_approval"]["command"])
             self.assertEqual(mock_hf.call_count, 0)
 
             self.client.post(f"/api/agent/sessions/{sid}/approve", headers=self.headers, json={"approve": True})
@@ -608,7 +596,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
                 "model": "mock-model",
                 "latency_ms": 5,
                 "tool_calls": [
-                    {"id": "c_hf_auto", "name": "tns", "arguments": {"command": "tns hf search fineweb --limit 2"}},
+                    {"id": "c_hf_auto", "name": "tns", "arguments": {"command": "tns corpus build --target-gb 0.1"}},
                     {"id": "c_fed_auto", "name": "tns", "arguments": {"command": 'tns infer "a > b" --model fed:alpha:merged'}},
                 ],
             },
@@ -622,7 +610,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
 
         with (
             mock.patch("agent.call_provider", side_effect=lambda *a, **kw: auto_responses.pop(0)),
-            mock.patch("data_providers.search_hf_datasets", return_value=fake_hf) as mock_hf2,
+            mock.patch("server_corpus.start", return_value=fake_hf) as mock_hf2,
             mock.patch("server_openai._run_openai_generate", return_value=(fake_infer, None)) as mock_gen2,
         ):
             sid_auto = self.client.post(
@@ -644,7 +632,7 @@ if __name__ == "__main__":
 
 
 def test_canonical_worker_aliases_and_compact_discovery():
-    assert len(agent_tns.list_commands()) == 40
+    assert len(agent_tns.list_commands()) == 35
     assert len(agent_tns.build_tns_index()) < 1000
     assert agent_tns.parse_tns_command("tns worker set local --enabled --slots 0")["args"] == agent_tns.parse_tns_command("tns worker enable local --slots 0")["args"]
     assert agent_tns.parse_tns_command("tns worker slots local 0")["command_id"] == "worker set"

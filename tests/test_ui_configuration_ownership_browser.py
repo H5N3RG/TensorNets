@@ -54,7 +54,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             "training": t, "arch_hash": config.arch_hash(t), "result": {"status": "Ready"},
             "nodes": {"test-worker": {"online": True, "enabled": True, "slot": 0, "device": "cpu"}},
             "queued": server_state.jobs, "curves": {}, "files": [], "inference_models": [],
-            "runs": [], "corpus_ready": t["data_provider"] == "local", "merge_running": False,
+            "runs": [], "corpus_ready": t["corpus"]["source"] != "prepared", "merge_running": False,
         }
 
     with playwright.sync_playwright() as pw:
@@ -88,7 +88,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                         return send(route,{"id":"corpus-browser"})
                     return send(route, {"builds": []})
                 if path in {"/api/training", "/api/presets", "/api/schema", "/api/arch",
-                            "/api/start", "/api/data/hf/presets", "/api/data/hf/manifest"}:
+                            "/api/start"}:
                     payload = route.request.post_data_json if route.request.method == "POST" else None
                     requests.append((path, copy.deepcopy(payload)))
                     r = client.open(path, headers=hdr, method=route.request.method, json=payload)
@@ -103,48 +103,43 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             assert page.locator("#page-training #merge").count() == 1
 
             page.locator("nav [data-page=data]").click()
-            page.wait_for_function("hfPanelState.loaded")
-            assert page.locator("#hf-budget-m").count() == page.locator("#hf-val-ratio").count() == 1
+            page.wait_for_function("dataPanelState.loaded")
+            assert page.locator("#corpus-budget-m").count() == page.locator("#data-val-ratio").count() == 1
             assert page.locator("#corpus-builder-card").is_hidden()
-            page.locator("#hf-val-ratio").fill("0.12")
-            page.locator("#hf-save-btn").click()
-            page.wait_for_function("document.getElementById('hf-save-status').textContent.includes('Saved data configuration')")
+            page.locator("#data-val-ratio").fill("0.12")
+            page.locator("#data-save-btn").click()
+            page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
             patch = [p for path,p in requests if path=="/api/training" and p][-1]
             assert patch == {"training": {"hyperparameters": {"train_val_split": 0.88}}}
             assert server_state.settings["training"]["model"] == original_model
 
-            page.locator("#dp-tab-hf").click()
+            page.locator("#dp-tab-prepared").click()
             assert page.locator("#corpus-builder-card").is_visible()
-            # New anonymous catalogue controls use the real inspect endpoint.
-            # No legacy live-catalogue or speculative manifest controls.
-            page.wait_for_function("document.getElementById('gc-inventory').textContent.includes('German Commons v1.1')")
-            assert page.locator("#oc-directory, #oc-url, #hf-search-btn, #hf-manifest-preview").count()==0
-            page.locator("#gc-domain").select_option("legal")
-            page.locator("#cb-target").fill("0.001")
+            assert page.locator("#cb-manifest").input_value().endswith("urls.txt")
+            page.locator("#cb-contains").fill("/arxiv/")
+            page.locator("#cb-unlimited").check()
             page.locator("#cb-start").click()
             page.wait_for_function("document.getElementById('cb-details').textContent !== 'Submitting start…'")
             spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
-            assert spec["preserve_mix"] and spec["sources"]==[{"kind":"german-commons","domain":"legal","weight":1}]
-            assert spec["language"]=="de" and "auth_env" not in spec["sources"][0]
-            page.locator("#hf-budget-m").fill("2")
-            page.locator("#hf-val-ratio").fill("0.15")
-            page.locator("#hf-seed").fill("1337")
-            page.locator("#hf-save-btn").click()
-            page.wait_for_function("document.getElementById('hf-save-status').textContent.includes('(huggingface)')")
+            assert spec["contains"]=="/arxiv/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
+            page.locator("#corpus-budget-m").fill("2")
+            page.locator("#data-val-ratio").fill("0.15")
+            page.locator("#data-seed").fill("1337")
+            page.locator("#data-save-btn").click()
+            page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
             patch = [p for path,p in requests if path=="/api/training" and p][-1]
-            assert patch == {"training": {"data_provider": "huggingface",
-                        "hf_dataset": {"token_budget": 2000000,"val_ratio": 0.15,"seed": 1337}}}
-            assert server_state.settings["training"]["hyperparameters"]["train_val_split"] == 0.88
+            assert patch == {"training": {"corpus": {"source":"prepared", "token_budget":2000000}, "hyperparameters":{"train_val_split":0.85,"seed":1337}}}
+            assert server_state.settings["training"]["hyperparameters"]["train_val_split"] == 0.85
             assert server_state.settings["training"]["model"] == original_model
 
             page.locator("#dp-tab-local").click()
-            assert float(page.locator("#hf-val-ratio").input_value()) == 0.12
-            page.locator("#hf-save-btn").click()
-            page.wait_for_function("document.getElementById('hf-save-status').textContent.includes('(local)')")
-            assert server_state.settings["training"]["hf_dataset"]["token_budget"] == 2000000
+            assert float(page.locator("#data-val-ratio").input_value()) == 0.15
+            page.locator("#data-save-btn").click()
+            page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
+            assert server_state.settings["training"]["corpus"]["token_budget"] == 2000000
 
             # Data drafts survive tab navigation and block launching jobs.
-            page.locator("#hf-val-ratio").fill("0.13")
+            page.locator("#data-val-ratio").fill("0.13")
             page.locator("nav [data-page=training]").click()
             page.wait_for_function("document.getElementById('run-worker').value === 'test-worker' && !archStudio.busy")
             page.locator("#steps-override").fill("2")
@@ -152,15 +147,15 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.wait_for_function("document.getElementById('run-status').textContent.includes('data configuration')")
             assert not server_state.jobs
             page.locator("nav [data-page=data]").click()
-            assert float(page.locator("#hf-val-ratio").input_value()) == 0.13
+            assert float(page.locator("#data-val-ratio").input_value()) == 0.13
             page.locator("#data-discard").click()
-            page.wait_for_function("document.getElementById('hf-save-status').textContent.includes('discarded')")
+            page.wait_for_function("document.getElementById('data-save-status').textContent.includes('discarded')")
             page.locator("nav [data-page=training]").click()
-            page.wait_for_function("!archStudio.busy && !hfPanelState.dirty")
+            page.wait_for_function("!archStudio.busy && !dataPanelState.dirty")
             page.locator('[data-training-stage="trunk"]').click()
             page.wait_for_function("document.getElementById('run-status').textContent.includes('Submitted trunk')")
             job = server_state.jobs["test-worker"]
-            assert job["steps"] == 2 and job["training"]["hyperparameters"]["train_val_split"] == 0.88
+            assert job["steps"] == 2 and job["training"]["hyperparameters"]["train_val_split"] == 0.85
             assert (run_dir/job["run_id"]/"architecture-manifest.json").exists()
             assert not errors, errors
         finally:

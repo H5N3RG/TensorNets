@@ -13,69 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from dataset_registry import validate_source
-
-DATA_PROVIDERS = ('local', 'huggingface')
-HF_MODES = ('distributed', 'stream', 'local', 'prepared')
-_HF_REPO_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?$')
-_HF_ENV_NAME_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
-_HF_SAFE_TOKEN_RE = re.compile(r'^[A-Za-z0-9._:@+-]{1,128}$')
-
-
-def default_hf_dataset():
-    return {
-        'mode': 'prepared',
-        'token_budget': 80_000_000,
-        'seed': 42,
-        'val_ratio': 0.05,
-        'hf_token_env': 'HF_TOKEN',
-        'sources': [],
-    }
-
-
-def validate_hf_dataset(raw):
-    base = default_hf_dataset()
-    if raw is None:
-        return base
-    if not isinstance(raw, dict):
-        raise ValueError('training.hf_dataset must be an object.')
-    merged = {**base, **raw}
-    mode = merged.get('mode', 'prepared')
-    if mode not in HF_MODES:
-        raise ValueError(f"hf_dataset.mode must be one of {', '.join(HF_MODES)}, got {mode!r}.")
-    tb = merged.get('token_budget')
-    if isinstance(tb, bool) or not isinstance(tb, int) or tb < 1024 or tb > 10_000_000_000_000:
-        raise ValueError('hf_dataset.token_budget must be an integer between 1024 and 10000000000000.')
-    seed = merged.get('seed')
-    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2_147_483_647:
-        raise ValueError('hf_dataset.seed must be an integer between 0 and 2147483647.')
-    vr = merged.get('val_ratio')
-    if isinstance(vr, bool) or not isinstance(vr, (int, float)) or not math.isfinite(vr) or vr < 0.01 or vr > 0.2:
-        raise ValueError('hf_dataset.val_ratio must be a number between 0.01 and 0.2.')
-    env_val = merged.get('hf_token_env', 'HF_TOKEN')
-    if env_val is None:
-        env_name = 'HF_TOKEN'
-    elif not isinstance(env_val, str):
-        raise ValueError('hf_dataset.hf_token_env must be an environment variable name string.')
-    else:
-        env_name = env_val.strip()
-        if env_name and (env_name.startswith('hf_') or not _HF_ENV_NAME_RE.match(env_name)):
-            raise ValueError("hf_dataset.hf_token_env must be an environment variable name (e.g. 'HF_TOKEN'), never a raw token value.")
-    sources_raw = merged.get('sources')
-    if sources_raw is None:
-        sources_raw = []
-    if not isinstance(sources_raw, list) or len(sources_raw) > 32:
-        raise ValueError('hf_dataset.sources must be a list of at most 32 sources.')
-    sources = [validate_source(s, idx) for idx, s in enumerate(sources_raw)]
-    return {
-        'mode': mode,
-        'token_budget': int(tb),
-        'seed': int(seed),
-        'val_ratio': round(float(vr), 6),
-        'hf_token_env': env_name,
-        'sources': sources,
-    }
-
+from corpus_store import validate_tiles
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / '.tensornets'
@@ -126,14 +64,14 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "TensorNets workers (trunk, experts, router/merge, evaluation, and inference). "
     "Interact with TensorNets exclusively through the unified `tns` tool using single CLI commands. "
     "Run READ commands freely to verify real state before making recommendations. "
-    "Before running WRITE commands (changing config, enabling/disabling workers, configuring HF datasets, "
+    "Before running WRITE commands (changing config, enabling/disabling workers, configuring corpus acquisition, "
     "or starting/stopping training), explain clearly what will change and why. Be concise, accurate, and practical. "
     "Full training workflow: "
     "1) Inspect fleet and readiness with `tns workers`, `tns preflight`, and `tns config get`. "
     "If a worker is disabled or has no slot, use `tns worker set local --enabled --slots all` or `tns worker set <worker> --slots <slot>`. "
-    "2) Configure architecture with `tns presets`, `tns config set`, or `tns arch inspect/use`. For data, inspect the pinned German Commons inventory with `tns corpus inspect`, then `tns corpus build` to prepare complete licensed files. "
+    "2) Configure architecture with `tns presets`, `tns config set`, or `tns arch inspect/use`. For data, inspect the static URL-list contract with `tns corpus inspect`, then `tns corpus build` with an explicit data budget. "
     "Wait for the background job, "
-    "and `tns corpus activate <build_id>`. Verify preflight before starting training. Do not retry legacy direct Hub streams on GPU workers. "
+    "and `tns corpus activate <build_id>`. Verify preflight before starting training. Training uses prepared tiles. "
     "3) Launch training: use `tns pipeline` for a full automated run (trunk -> all experts -> merge across available workers), "
     "or `tns start` for individual stages (`--type trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
     "Run isolation: trunk/baseline starts automatically create a fresh run when the active run already has artifacts; "
@@ -198,15 +136,14 @@ _DEFAULT_TRAINING = {
         'eval_batch_size': 8,
         'seed': 0,
     },
-    'data_provider': 'local',
     'corpus': {
         'source': 'upload',
         'path': 'corpus.txt',
         'shards_dir': '',
         'min_bytes': 20001,
         'max_bytes': 50_000_000,
+        'build_id': '', 'tiles': [], 'token_budget': 80_000_000,
     },
-    'hf_dataset': default_hf_dataset(),
 }
 
 PRESETS = {
@@ -548,8 +485,8 @@ def validate_training(raw):
     if not isinstance(corpus, dict):
         raise ValueError('training.corpus must be an object.')
     source = corpus.get('source', 'upload')
-    if source not in ('upload', 'path', 'bundled'):
-        raise ValueError("corpus.source must be 'upload', 'path', or 'bundled'.")
+    if source not in ('upload', 'path', 'bundled','prepared'):
+        raise ValueError("corpus.source must be upload, path, bundled or prepared.")
     cpath = corpus.get('path', 'corpus.txt')
     if not isinstance(cpath, str) or not cpath.strip() or len(cpath) > 512:
         raise ValueError('corpus.path must be a non-empty string.')
@@ -566,20 +503,20 @@ def validate_training(raw):
         'max_bytes': max_bytes,
     }
 
-    data_provider = merged.get('data_provider', 'local')
-    if data_provider not in DATA_PROVIDERS:
-        raise ValueError(f"training.data_provider must be one of {', '.join(DATA_PROVIDERS)}, got {data_provider!r}.")
-    clean_hf = validate_hf_dataset(merged.get('hf_dataset'))
-
+    clean_corpus["build_id"]=str(corpus.get("build_id",""))[:80]
+    clean_corpus["tiles"]=validate_tiles(corpus.get("tiles",[]))
+    budget=corpus.get("token_budget",80_000_000)
+    if type(budget) is not int or budget<1024:raise ValueError("corpus.token_budget must be at least 1024")
+    clean_corpus["token_budget"]=budget
+    if source!="prepared":
+        clean_corpus["build_id"]="";clean_corpus["tiles"]=[]
     return {
         'preset': preset.strip(),
-        'data_provider': data_provider,
         'model': clean_model,
         'tokenizer': clean_tokenizer,
         'experts': clean_experts,
         'hyperparameters': clean_hp,
         'corpus': clean_corpus,
-        'hf_dataset': clean_hf,
     }
 
 
@@ -867,6 +804,12 @@ def load():
         raise ValueError('config.json must contain a JSON object.')
     if raw.get('schema_version', 1) < SCHEMA_VERSION:
         return migrate_v1(raw)
+    previous=raw.get("training") or {}
+    if "hf_dataset" in previous or "data_provider" in previous:
+        backup=STATE/"config.json.pre-static-corpus.bak"
+        if not backup.exists():write_atomic(backup,CONFIG.read_text(encoding="utf-8"))
+        if previous.get("data_provider")=="huggingface":
+            previous["corpus"]={**previous.get("corpus",{}),"source":"prepared","tiles":[],"build_id":""}
     cfg = _deep_merge(defaults(), raw)
     cfg['schema_version'] = SCHEMA_VERSION
     _validate_network_upload_limit(cfg)
@@ -1373,7 +1316,8 @@ def schema_fields():
         _field('training.hyperparameters.eval_rounds', 'integer', 'Evaluation rounds', 'Number of validation batches averaged per evaluation.', 'advanced', hp['eval_rounds'], 'hyperparameters', min=1, max=1000),
         _field('training.hyperparameters.eval_batch_size', 'integer', 'Evaluation batch size', 'Batch size used during evaluation.', 'advanced', hp['eval_batch_size'], 'hyperparameters', min=1, max=1024),
         _field('training.hyperparameters.seed', 'integer', 'Seed', 'Seeds model initialization, batch sampling and the router for reproducible runs.', 'beginner', hp['seed'], 'hyperparameters', min=0, max=2**31 - 1),
-        _field('training.corpus.source', 'choice', 'Corpus source', 'upload (panel upload), path (local UTF-8 file) or bundled (starter corpus shipped with TensorNets).', 'advanced', c['source'], 'corpus', choices=['upload', 'path', 'bundled']),
+        _field('training.corpus.source', 'choice', 'Corpus source', 'Local upload, file, bundled sample, or activated prepared corpus.', 'advanced', c['source'], 'corpus', choices=['upload', 'path', 'bundled', 'prepared']),
+        _field('training.corpus.token_budget', 'integer', 'Prepared corpus token budget', 'Token count for the selected prepared corpus; independent of acquisition byte budget.', 'advanced', c['token_budget'], 'corpus', min=1024),
         _field('training.corpus.path', 'string', 'Corpus path', 'Corpus file, relative to the TensorNets directory or absolute.', 'advanced', c['path'], 'corpus', max_length=512),
         _field('training.corpus.shards_dir', 'string', 'Pre-tokenized shards dir', 'Optional directory containing manifest.json and .bin memmap token shards.', 'advanced', c['shards_dir'], 'corpus', max_length=512),
         _field('training.corpus.min_bytes', 'integer', 'Minimum corpus size', 'Smallest accepted corpus in bytes.', 'advanced', c['min_bytes'], 'corpus', min=64, max=500_000_000),

@@ -177,62 +177,61 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 ## Training data: prepare once, train from verified shards
 
-**Training data → Remote datasets → Prepare German Commons** is the standard
-new-corpus workflow. Select a domain, clean-byte target, raw-download allowance
-and an enabled acquisition worker (or automatic placement). Review status and
-activate the completed corpus. The separate token budget, seed and validation
-split configure training, not the amount of raw data fetched.
+**Training data → File-list acquisition** is the single remote acquisition
+workflow. Paste a public HTTPS file-list URL, optionally filter the paths,
+choose clean-text and raw-download byte budgets or enable **Entire file list**,
+and select a worker or automatic placement. Activate the completed corpus.
+The independent training token budget controls tokenization and training.
 
-[German Commons v1.1](https://huggingface.co/datasets/coral-nlp/german-commons)
-is pinned to revision `8debb79c07b3d4ee60c9e964860d32c4ecf6a3d2`. The
-bundled [inventory](samples/german-commons-v1.1.json) records 348 candidate
-Parquet paths, exact sizes and publisher SHA-256 values. Its own hash is
-validated on the coordinator and worker. The importer does not search the Hub,
-reinspect mutable metadata, call the rows API or use per-row HTTP ranges.
-Only complete files with matching SHA-256 are parsed; a worker retains partial
-raw files and clean content-addressed tiles. No access token is required.
-
-The initial licence policy accepts document-level CC0, CC-BY 4.0 and Public
-Domain Mark only. The collection's ODC-BY label is not a document licence;
-unknown or ineligible records are rejected, and source, revision, identifiers
-and attribution are retained. Public Domain Mark is not itself a licence or a
-legal guarantee; review source terms before redistributing data or artifacts.
-The `balanced` domain excludes the very large historical newspaper archives
-by default. It is not a guarantee of uniform genre or token proportions.
-
-Normal CLI and the approval-aware agent harness:
+The default reference list is [RedPajama Data v1](https://data.together.xyz/redpajama-data-1T/v1.0.0/urls.txt).
+There are no RedPajama-specific training rules. The same importer accepts a
+UTF-8 list with one absolute HTTPS URL per line, optionally followed by
+publisher SHA-256 and exact file size in bytes. Blank lines and comments are
+ignored. Supported formats: TXT, JSONL (text or raw_content), gzip, bzip2
+(JSONL) and Zstandard (JSONL). The list hostname is automatically permitted. If the list points to another
+public hostname, approve it in the Additional public download hosts field or
+with `--download-hosts` (comma-separated).
+Private addresses, credential-bearing URLs and unapproved redirects are refused.
 
 ```bash
 tns corpus inspect
-tns corpus build --domain balanced --target-gb 0.064 --download-gb 0.537
+tns corpus build --target-gb 0.064 --download-gb 0.537
 tns corpus status
 tns corpus activate <build_id> --budget 8000000
+# Acquire every file, with no aggregate byte limit:
+tns corpus build --unlimited
+# Or choose another public list:
+tns corpus build --manifest-url https://example.org/urls.txt --contains /text/ --unlimited
 ```
 
-Check the actual token availability before training (`tns preflight` in the
-agent, `tns train preflight` in the normal CLI). A byte target does not
-guarantee the requested BPE token count. A short trunk run should precede large
-training runs; do not silently substitute sources or activate an underfilled
-corpus without explicit approval.
+10 billion tokens is a scale/acceptance target, **not an implementation
+limit**. Aggregate acquisition and training budgets are independent. Unlimited
+acquisition reads through the pinned list until exhaustion; actual disk,
+network, metadata memory and source availability determine feasible scale.
+A byte budget does not guarantee a BPE token count. The uint32 token cache
+needs roughly 4 bytes/token plus provenance and source/tile storage. Use a
+short trunk run before large training runs.
 
-- The coordinator creates a non-overlapping plan from the fixed inventory.
-  Workers download the assigned files, deduplicate document hashes globally
-  and publish verified tile manifests; the coordinator need not stage the
-  full corpus. Whole files can exceed a small target; set an adequate raw
-  allowance. Small builds use one worker to avoid redundant downloads.
-- Temporary 429/5xx/network failures defer acquisition with a persisted next
-  retry timestamp (at least 60 seconds, respecting publisher cooldown);
-  completed tasks and raw partial files are retained. A fresh request starts
-  only after the cooldown. Malformed files, wrong hashes, and incompatible
-  pinned metadata fail rather than retrying bad bytes. Retries are bounded.
-- Training uses the prepared tiles and existing BPE/token caches, not a live
-  upstream connection. Tiles move directly across trusted workers by HTTP
-  or private BitTorrent; keep a tile owner online for activation and training.
-- German Commons requires **corpus protocol 4**. Update the coordinator and
-  all participating nodes while idle. Old saved corpora and local uploads
-  remain readable. The former CKAN/Croissant, arbitrary catalogue and live
-  Hub controls have been removed from the default panel; old explicit
-  CLI/API paths are described in [legacy corpus compatibility](docs/legacy-corpus.md).
+- The coordinator pins a non-overlapping file plan; workers stream raw
+  downloads to disk, verify available publisher checksums, and emit immutable
+  compressed JSONL tiles. When no publisher checksum exists, the recorded
+  SHA-256 is an observed content identity, not proof of authenticity.
+- Completed file receipts and raw partial downloads persist on each worker;
+  resumable HTTP uses Range with a validator or publisher checksum.
+  Transient 429/5xx/network failures respect Retry-After with bounded retries.
+  Resume retains the pinned plan. An exhausted byte budget is not completion.
+- Training uses pinned tile hashes, train-only BPE sampling and disk-backed
+  token shards, not live upstream calls. Keep an owner online; the existing
+  trusted private HTTP/BitTorrent transport distributes verified tiles.
+- Source/record provenance and available licence metadata are retained.
+  RedPajama is not blanket public domain; review the original terms before
+  redistribution or training. Private cluster access is not a licence.
+- Update the coordinator and all participating workers while idle (protocol
+  6 for prepared corpus work). The previous corpus subsystem was removed,
+  not emulated. Existing user files and checkpoints are retained; old remote
+  runs require their original version to resume. The first load backs up an
+  old configuration before replacing its remote source selection. Prepare a
+  new corpus explicitly. Local uploads remain available.
 
 ## OpenAI-compatible inference API (`/v1`)
 
