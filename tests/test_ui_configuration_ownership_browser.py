@@ -17,6 +17,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     import config
     import server
     import server_state
+    import server_corpus
 
     state_dir = tmp_path / ".tensornets"
     state_dir.mkdir()
@@ -33,6 +34,8 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     cfg["training"]["corpus"].update(source="path", path=str(tmp_path / "corpus.txt"))
     cfg["training"] = config.validate_training(cfg["training"])
     (tmp_path / "corpus.txt").write_text("TensorNets trains a small language model. " * 1200)
+    library=tmp_path/"training_data";library.mkdir()
+    (library/"chapter.txt").write_text("A second training dataset. " * 1500)
     cfg["workers"] = {"test-worker": {"slot": 0, "enabled": True}}
     cfg["setup_completed"] = True
     for key, value in {
@@ -42,6 +45,15 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
         "result": {"status": "Ready"}, "worker_errors": {}, "event": lambda *a, **kw: None,
     }.items():
         monkeypatch.setattr(server_state, key, value)
+    # A previous underfilled acquisition is independently stored and only
+    # becomes usable after explicit partial activation from Training Configuration.
+    prepared_id="corpus-"+"e"*16
+    pd=server_corpus.job_dir(prepared_id);pd.mkdir(parents=True)
+    digest="a"*64
+    (pd/"result.json").write_text(json.dumps({"tiles":[{"sha256":digest,"url":"tns://prepared/"+digest,
+                                                        "size_bytes":100,"format":"jsonl.gz"}],
+        "complete":False,"clean_bytes":30000,"documents":12,"manifest_url":"https://example.org/urls.txt"}))
+    monkeypatch.setattr(server_corpus,"tile_ready",lambda _:True)
     hdr = {"X-Token": server_state.TOKEN}
     client = server.app.test_client()
     requests, errors = [], []
@@ -82,16 +94,19 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                     if route.request.method=="POST":
                         payload=route.request.post_data_json
                         requests.append((path,copy.deepcopy(payload)))
-                        if payload.get("action")=="inspect":
+                        if payload.get("action") in ("inspect","activate"):
                             r=client.post(path,headers=hdr,json=payload)
                             return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
                         return send(route,{"id":"corpus-browser"})
                     return send(route, {"builds": []})
+                if path == "/api/corpus-upload":
+                    r=client.post(route.request.url.split("tns.test",1)[-1],headers={**hdr,"X-Filename":route.request.headers.get("x-filename","")},data=route.request.post_data_buffer)
+                    return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
                 if path in {"/api/training", "/api/presets", "/api/schema", "/api/arch",
-                            "/api/start"}:
+                            "/api/start","/api/data/library"}:
                     payload = route.request.post_data_json if route.request.method == "POST" else None
                     requests.append((path, copy.deepcopy(payload)))
-                    r = client.open(path, headers=hdr, method=route.request.method, json=payload)
+                    r = client.open(route.request.url.split("tns.test",1)[-1], headers=hdr, method=route.request.method, json=payload)
                     return route.fulfill(status=r.status_code, content_type="application/json", body=r.data)
                 return route.fulfill(status=503, content_type="application/json", body='{"error":"unrelated UI endpoint offline"}')
 
@@ -103,59 +118,71 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             assert page.locator("#page-training #merge").count() == 1
 
             page.locator("nav [data-page=data]").click()
-            page.wait_for_function("dataPanelState.loaded")
-            assert page.locator("#corpus-budget-m").count() == page.locator("#data-val-ratio").count() == 1
-            assert page.locator("#corpus-builder-card").is_hidden()
+            page.wait_for_function("document.querySelector('#data-library-list').innerText.includes('chapter.txt')")
+            assert page.locator("#page-data #data-val-ratio,#page-data #data-save-btn,#page-data #cb-progress").count()==0
+            assert page.locator("#page-data .data-library-card").count()==2
+            page.screenshot(path=str(tmp_path/"data-desktop.png"),full_page=True)
+            page.set_viewport_size({"width":420,"height":920})
+            page.screenshot(path=str(tmp_path/"data-mobile.png"),full_page=True)
+            page.set_viewport_size({"width":1500,"height":940})
+            page.locator('[data-library-ref="file:chapter.txt"]').click()
+            page.wait_for_function("document.querySelector('#data-library-preview').textContent.includes('A second training dataset')")
+            page.locator("#corpus-file").set_input_files({"name":"third.txt","mimeType":"text/plain","buffer":b"Third dataset "*3000})
+            page.wait_for_function("document.querySelector('#data-library-list').innerText.includes('third.txt')")
+            assert server_state.settings["training"]["corpus"]["path"]==str(tmp_path/"corpus.txt")
+            page.wait_for_function("document.getElementById('cb-manifest').value.endsWith('common-pile.urls.txt')")
+            page.locator('[data-filter="/arxiv_abstracts_filtered/"]').click()
+            page.locator("#cb-unlimited").check()
+            page.locator("#cb-start").click()
+            page.wait_for_function("document.getElementById('cb-details').textContent.includes('Acquisition scheduled')")
+            spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
+            assert spec["contains"]=="/arxiv_abstracts_filtered/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
+
+            page.locator("nav [data-page=training]").click()
+            page.wait_for_function("dataPanelState.loaded && !archStudio.busy")
+            assert page.locator("#page-training #corpus-budget-m").count()==page.locator("#page-training #data-val-ratio").count()==1
             page.locator("#data-val-ratio").fill("0.12")
             page.locator("#data-save-btn").click()
             page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
-            patch = [p for path,p in requests if path=="/api/training" and p][-1]
-            assert patch == {"training": {"hyperparameters": {"train_val_split": 0.88}}}
-            assert server_state.settings["training"]["model"] == original_model
-
-            page.locator("#dp-tab-prepared").click()
-            assert page.locator("#corpus-builder-card").is_visible()
-            page.wait_for_function("document.getElementById('cb-manifest').value.endsWith('common-pile.urls.txt')")
-            page.locator("#cb-contains").fill("/arxiv_abstracts_filtered/")
-            page.locator("#cb-unlimited").check()
-            page.locator("#cb-start").click()
-            page.wait_for_function("document.getElementById('cb-details').textContent !== 'Submitting start…'")
-            spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
-            assert spec["contains"]=="/arxiv_abstracts_filtered/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
+            patch=[p for path,p in requests if path=="/api/training" and p][-1]
+            assert patch=={"training":{"hyperparameters":{"train_val_split":0.88}}}
+            assert server_state.settings["training"]["model"]==original_model
+            page.locator("#data-dataset").select_option("prepared:"+prepared_id)
+            assert page.locator("#cb-partial").is_visible()
+            page.locator("#cb-partial").check()
             page.locator("#corpus-budget-m").fill("2")
+            page.locator("#data-save-btn").click()
+            page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
+            assert server_state.settings["training"]["corpus"]["source"]=="prepared"
+            assert server_state.settings["training"]["corpus"]["token_budget"]==2000000
+            page.locator("#data-dataset").select_option("file:chapter.txt")
             page.locator("#data-val-ratio").fill("0.15")
             page.locator("#data-seed").fill("1337")
             page.locator("#data-save-btn").click()
             page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
-            patch = [p for path,p in requests if path=="/api/training" and p][-1]
-            assert patch == {"training": {"corpus": {"source":"prepared", "token_budget":2000000}, "hyperparameters":{"train_val_split":0.85,"seed":1337}}}
-            assert server_state.settings["training"]["hyperparameters"]["train_val_split"] == 0.85
-            assert server_state.settings["training"]["model"] == original_model
-
-            page.locator("#dp-tab-local").click()
-            assert float(page.locator("#data-val-ratio").input_value()) == 0.15
-            page.locator("#data-save-btn").click()
-            page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
-            assert server_state.settings["training"]["corpus"]["token_budget"] == 2000000
+            assert server_state.settings["training"]["corpus"]["path"]=="training_data/chapter.txt"
+            assert server_state.settings["training"]["hyperparameters"]["train_val_split"]==0.85
+            assert server_state.settings["training"]["hyperparameters"]["seed"]==1337
+            assert server_state.settings["training"]["model"]==original_model
+            assert server_state.settings["training"]["corpus"]["token_budget"]==2000000
 
             # Data drafts survive tab navigation and block launching jobs.
             page.locator("#data-val-ratio").fill("0.13")
+            page.locator("nav [data-page=data]").click()
             page.locator("nav [data-page=training]").click()
             page.wait_for_function("document.getElementById('run-worker').value === 'test-worker' && !archStudio.busy")
             page.locator("#steps-override").fill("2")
             page.locator('[data-training-stage="trunk"]').click()
             page.wait_for_function("document.getElementById('run-status').textContent.includes('data configuration')")
             assert not server_state.jobs
-            page.locator("nav [data-page=data]").click()
-            assert float(page.locator("#data-val-ratio").input_value()) == 0.13
+            assert float(page.locator("#data-val-ratio").input_value())==0.13
             page.locator("#data-discard").click()
             page.wait_for_function("document.getElementById('data-save-status').textContent.includes('discarded')")
-            page.locator("nav [data-page=training]").click()
             page.wait_for_function("!archStudio.busy && !dataPanelState.dirty")
             page.locator('[data-training-stage="trunk"]').click()
             page.wait_for_function("document.getElementById('run-status').textContent.includes('Submitted trunk')")
             job = server_state.jobs["test-worker"]
-            assert job["steps"] == 2 and job["training"]["hyperparameters"]["train_val_split"] == 0.85
+            assert job["steps"] == 2 and job["training"]["hyperparameters"]["train_val_split"]==0.85
             assert (run_dir/job["run_id"]/"architecture-manifest.json").exists()
             # Switch topology using the real unified editor; clear the queued
             # test job without pretending it trained.

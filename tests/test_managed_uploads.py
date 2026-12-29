@@ -18,6 +18,7 @@ CORPUS_B = ("It is a truth universally acknowledged, that a single man in posses
 
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_state, "ROOT", tmp_path)
     monkeypatch.setattr(server_state, "RUN", tmp_path / "run")
     server_state.RUN.mkdir()
     monkeypatch.setattr(config, "save", lambda cfg: None)
@@ -67,7 +68,7 @@ def test_upload_registers_managed_entry(isolated):
     assert body["upload_id"].startswith("upload:up-")
     assert body["filename"] == "german corpus.txt"
     assert body["sha256"] == hashlib.sha256(CORPUS_A).hexdigest()
-    udir = server_state.RUN / "uploads"
+    udir = server_training.uploads_dir()
     idx = udir / "index.json"
     assert idx.is_file()
     assert stat.S_IMODE(idx.stat().st_mode) == 0o600
@@ -198,8 +199,8 @@ def test_files_delete(isolated):
         _tns("tns files delete 'upload:../index'")
     out = _tns(f"tns files delete {up}")
     assert out["ok"] is True and out["deleted"] == up
-    assert not (server_state.RUN / "uploads" / f"{uid}.txt").exists()
-    items = json.loads((server_state.RUN / "uploads" / "index.json").read_text())["uploads"]
+    assert not (server_training.uploads_dir() / f"{uid}.txt").exists()
+    items = json.loads((server_training.uploads_dir() / "index.json").read_text())["uploads"]
     assert items == []
     assert all(f["ref"] != up for f in _tns("tns files list")["files"])
 

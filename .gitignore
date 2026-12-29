@@ -10,3 +10,4 @@ __pycache__/
 .venv-backup-*
 .venv-new-*
 .runtime.lock
+training_data/

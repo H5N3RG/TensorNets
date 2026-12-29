@@ -82,6 +82,7 @@ if __name__ == "__main__":
     if a.local_worker_device != "auto":
         server_state.settings["hardware"]["device"] = a.local_worker_device
     cfg = config.load()
+    config.training_data_dir()
     config.ensure_instance_identity(cfg)
     server_state.settings["instance"] = cfg["instance"]
     server_state.settings["firewall"] = cfg["firewall"]

@@ -184,7 +184,8 @@ def corpus_sha256(training=None):
     p = corpus_path(t)
     if not p.is_file():
         return ""
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    from corpus_store import hash_file
+    return hash_file(p)[0]
 
 
 def corpus_ready(training=None):
@@ -1431,7 +1432,7 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
 
 
 # ---------------------------------------------------------------------------
-# Managed corpus uploads (RUN / "uploads")
+# Managed corpus uploads (training_data / "uploads"; legacy RUN / "uploads")
 #
 # Uploaded corpora are registered under stable IDs so the agent can refer to
 # them as "upload:<id>" instead of raw host filesystem paths.
@@ -1446,12 +1447,23 @@ CORPUS_REF_HINT = "Use 'upload:<id>' or 'sample:<id>' from 'tns files list' (or 
 
 
 def uploads_dir():
+    return config.training_data_dir(server_state.RUN.parent) / UPLOADS_DIRNAME
+
+
+def legacy_uploads_dir():
     return server_state.RUN / UPLOADS_DIRNAME
+
+
+def _upload_dirs():
+    # Keep old files in place: older frozen run paths may still refer to them.
+    return (uploads_dir(), legacy_uploads_dir())
 
 
 def _ensure_uploads_dir():
     d = uploads_dir()
     d.mkdir(parents=True, exist_ok=True)
+    if d.is_symlink():
+        raise ValueError("Managed uploads directory may not be a symlink")
     try:
         os.chmod(d, 0o700)
     except OSError:
@@ -1505,8 +1517,15 @@ def valid_upload_id(upload_id):
     )
 
 
-def _load_uploads_index():
-    idx = uploads_dir() / UPLOADS_INDEX_NAME
+def _load_uploads_index(directory=None):
+    if directory is None:
+        items = {}
+        for folder in reversed(_upload_dirs()):
+            items.update({it["id"]: it for it in _load_uploads_index(folder)})
+        return list(items.values())
+    if directory.is_symlink():
+        raise ValueError("Managed uploads directory may not be a symlink")
+    idx = directory / UPLOADS_INDEX_NAME
     if not idx.is_file():
         return []
     try:
@@ -1523,8 +1542,8 @@ def _load_uploads_index():
     return out
 
 
-def _save_uploads_index(items):
-    d = _ensure_uploads_dir()
+def _save_uploads_index(items, directory=None):
+    d = _ensure_uploads_dir() if directory is None else directory
     payload = {"uploads": list(items)}
     _write_private_bytes(d / UPLOADS_INDEX_NAME, (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
@@ -1532,6 +1551,10 @@ def _save_uploads_index(items):
 def upload_file_path(upload_id):
     if not valid_upload_id(upload_id):
         raise ValueError(f"Invalid upload id. {CORPUS_REF_HINT}")
+    for folder in _upload_dirs():
+        path = folder / f"{upload_id}.txt"
+        if path.is_file() and not path.is_symlink() and not folder.is_symlink():
+            return path
     return uploads_dir() / f"{upload_id}.txt"
 
 
@@ -1551,8 +1574,8 @@ def register_upload(raw, filename=""):
         raise ValueError("Upload content must be bytes")
     raw = bytes(raw)
     d = _ensure_uploads_dir()
-    items = _load_uploads_index()
-    known = {it["id"] for it in items}
+    items = _load_uploads_index(d)
+    known = {it["id"] for it in _load_uploads_index()}
     while True:
         uid = "up-" + _secrets.token_hex(6)
         if uid not in known and not (d / f"{uid}.txt").exists():
@@ -1575,16 +1598,26 @@ def register_upload(raw, filename=""):
 def delete_upload(upload_id):
     if not valid_upload_id(upload_id):
         raise ValueError(f"Invalid upload id. {CORPUS_REF_HINT}")
-    items = _load_uploads_index()
-    keep = [it for it in items if it.get("id") != upload_id]
-    if len(keep) == len(items):
+    if get_upload(upload_id) is None:
         raise ValueError(f"Unknown upload: upload:{upload_id}")
-    fp = uploads_dir() / f"{upload_id}.txt"
-    try:
-        fp.unlink()
-    except FileNotFoundError:
-        pass
-    _save_uploads_index(keep)
+    fp = upload_file_path(upload_id)
+    # A directly bound dataset remains necessary for the active or frozen run.
+    if fp.resolve() == corpus_path().resolve():
+        raise ValueError("Dataset is selected for training; select another dataset first")
+    for run in list_runs():
+        try:
+            t = load_run_meta(run["run_id"])["training"]
+            if corpus_path(t).resolve() == fp.resolve():
+                raise ValueError("Dataset is referenced by a saved run")
+        except (KeyError, OSError):
+            continue
+    for folder in _upload_dirs():
+        items = _load_uploads_index(folder)
+        keep = [it for it in items if it.get("id") != upload_id]
+        if len(keep) == len(items):
+            continue
+        (folder / f"{upload_id}.txt").unlink(missing_ok=True)
+        _save_uploads_index(keep, folder)
     active = _load_active_corpus_ref()
     if active and active.get("ref") == f"upload:{upload_id}":
         _clear_active_corpus_ref()
@@ -1592,8 +1625,9 @@ def delete_upload(upload_id):
 
 
 def _load_active_corpus_ref():
-    p = uploads_dir() / UPLOADS_ACTIVE_NAME
-    if not p.is_file():
+    p = next((folder / UPLOADS_ACTIVE_NAME for folder in _upload_dirs()
+              if (folder / UPLOADS_ACTIVE_NAME).is_file() and not folder.is_symlink()), None)
+    if p is None:
         return None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -1608,10 +1642,9 @@ def _save_active_corpus_ref(record):
 
 
 def _clear_active_corpus_ref():
-    try:
-        (uploads_dir() / UPLOADS_ACTIVE_NAME).unlink()
-    except FileNotFoundError:
-        pass
+    for folder in _upload_dirs():
+        if not folder.is_symlink():
+            (folder / UPLOADS_ACTIVE_NAME).unlink(missing_ok=True)
 
 
 def set_active_corpus_ref(ref, *, filename, sha256, size):
@@ -1663,7 +1696,7 @@ def list_managed_files():
     uploads = []
     for it in _load_uploads_index():
         uid = it["id"]
-        fp = uploads_dir() / f"{uid}.txt"
+        fp = upload_file_path(uid)
         if not fp.is_file():
             continue
         ref = f"upload:{uid}"
@@ -1718,70 +1751,15 @@ def parse_corpus_ref(ref):
     return "upload", uid
 
 
-def _corpus_change_guard():
-    """Raise RuntimeError when the corpus must not be changed right now (caller holds lock)."""
-    if server_state.jobs or server_state.active or server_state.merge_running:
-        raise RuntimeError("A job is running; stop training before changing the corpus")
-    rdir = active_run_dir()
-    if corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
-        raise RuntimeError("Weights already exist: do not change the corpus during an experiment")
-
-
 def activate_corpus_ref(ref):
     """Activate a managed upload or bundled sample as the local training corpus."""
     kind, ident = parse_corpus_ref(ref)
-    if kind == "upload":
-        entry = get_upload(ident)
-        fp = uploads_dir() / f"{ident}.txt"
-        if entry is None or not fp.is_file():
-            raise ValueError(f"Unknown upload: upload:{ident}. Run 'tns files list' to see available uploads.")
-        data = fp.read_bytes()
-        filename = sanitize_upload_filename(entry.get("filename"))
-        out_ref = f"upload:{ident}"
-        source = "upload"
-    else:
-        try:
-            src = config.sample_path(ident)
-        except ValueError as ex:
-            raise ValueError(f"{ex} Run 'tns files list' to see available samples.")
-        data = src.read_bytes()
-        filename = f"{ident}.txt"
-        out_ref = f"sample:{ident}"
-        source = "bundled"
-    t0 = server_state.settings["training"]
-    min_b = t0["corpus"]["min_bytes"]
-    max_b = t0["corpus"]["max_bytes"]
-    if len(data) < min_b:
-        raise ValueError(f"Corpus must be at least {min_b:,} bytes")
-    if len(data) > max_b:
-        raise ValueError(f"Corpus exceeds maximum size of {max_b:,} bytes")
-    data.decode("utf-8")
-    sha = hashlib.sha256(data).hexdigest()
+    out_ref = f"{kind}:{ident}"
+    source = "upload" if kind == "upload" else "bundled"
+    import server_data
     with server_state.lock:
-        _corpus_change_guard()
-        dst = corpus_path()
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if not (dst.exists() and dst.resolve() == (uploads_dir() / f"{ident}.txt").resolve() and kind == "upload"):
-            temp = dst.parent / ".corpus-upload.tmp"
-            temp.write_bytes(data)
-            os.replace(temp, dst)
-        training = copy.deepcopy(server_state.settings["training"])
-        training["corpus"] = {**training["corpus"], "source": source, "shards_dir": ""}
-        training = config.validate_training(training)
-        config.save({**server_state.settings, "training": training})
-        server_state.settings["training"] = training
-        set_active_corpus_ref(out_ref, filename=filename, sha256=sha, size=len(data))
-        ready = corpus_ready()
-    server_state.event("Coordinator", f"Corpus activated: {out_ref} ({filename}, {len(data):,} Bytes)")
-    result = {
-        "ok": True,
-        "ref": out_ref,
-        "filename": filename,
-        "bytes": len(data),
-        "sha256": sha,
-        "corpus_source": source,
-        "ready": ready,
-    }
+        bound = server_data.bind_locked(out_ref, {})
+    result = {**bound, "corpus_source": source}
     if kind == "upload":
         result["upload_id"] = out_ref
     else:

@@ -185,8 +185,8 @@ The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (6
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:
 
 - **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs.
-- **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, and explicit job controls in one workspace. Apply the configuration before starting a trunk, expert, baseline, or merge job.
-- **Training data:** Select a local source, upload a corpus or activate a prepared corpus, configure a remote mix, set the shared token budget and validation split, and optionally point to a compatible tokenizer file.
+- **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
+- **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text datasets, or acquire a known Common Pile subset/custom HTTPS file list. Job progress is shown in Overview, not duplicated here.
 - **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.
 - **Network:** Discover peers, connect to coordinators or brokers, manage firewall, federation, private swarm and transport settings.
 - **Instance:** Local identity, Coordinator/Worker/Broker roles, hardware audit and compute/precision preferences.
@@ -220,11 +220,37 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 ## Training data: prepare once, train from verified shards
 
-**Training data → File-list acquisition** is the single remote acquisition
-workflow. Paste a public HTTPS file-list URL, optionally filter the paths,
-choose clean-text and raw-download byte budgets or enable **Entire file list**,
-and select a worker or automatic placement. Activate the completed corpus.
-The independent training token budget controls tokenization and training.
+**Training data → Get training data** is the acquisition workspace. Choose a
+Common Pile subset or paste any compatible public HTTPS file-list URL, optionally
+filter paths, choose clean-text and raw-download byte budgets or enable
+**Entire file list**, and select a worker or automatic placement. Monitor
+acquisition progress in **Overview**. Completed/underfilled prepared manifests
+appear in the library; their verified tiles remain on the owning workers.
+
+The local library is stored in the install's private `training_data/` directory
+(default copied install: `~/.local/share/tensornets/training_data/`). Upload
+UTF-8 text files (up to 50 MB per device upload), or place larger `.txt` files
+and native token-shard directories there directly. Nested folders and bounded
+text previews are supported; symlinks are not browsed. Existing managed
+`run/uploads/` files and configured legacy corpora remain accessible without
+moving or overwriting them. Updates preserve `training_data/`. Previously
+prepared tiles and manifests remain in the existing distributed cache/store;
+their library entry does not imply a full local copy.
+
+In **Training Configuration → Dataset selection & preprocessing**, select a
+dataset, set validation split, seed, optional tokenizer file and prepared-data
+token budget, then save. Uploading or acquiring alone does not activate anything
+or change a running experiment. Managed files are bound in place, rather than
+overwriting another dataset. An underfilled prepared manifest requires explicit
+consent to use it. The existing worker protocol, file-list manifest format and
+training configuration schema are unchanged. The admin-only
+`GET /api/data/library` lists dataset references; `GET ...?ref=...` returns a
+bounded preview, `POST /api/data/library` binds a local reference using the
+existing training settings transaction. `POST /api/corpus-upload?store_only=yes`
+stores without activation; the legacy upload endpoint retains its activation
+behavior. The agent's existing `tns files list` and `tns corpus use` commands
+also expose and select local library references; prepared datasets still use
+`tns corpus activate`.
 
 The default reference list is [Common Pile (ModelScope mirror)](samples/common-pile.urls.txt):
 98 checksum-pinned gzip JSONL files from OER Commons, Pressbooks, USGPO,

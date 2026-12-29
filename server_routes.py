@@ -505,19 +505,21 @@ class H:
                     if server_training.corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
                         return s.send({"error": "Weights already exist: do not change the corpus during an experiment"}, code=409)
                     dst = server_training.corpus_path()
-                    if dst.resolve() == src.resolve():
-                        pass
+                    import server_data
+                    if server_data.is_library_path(dst):
+                        server_data.bind_locked(f"sample:{sample_id}", {})
                     else:
-                        temp = dst.parent / ".corpus-upload.tmp"
-                        temp.write_bytes(data)
-                        os.replace(temp, dst)
-                    training = {**server_state.settings["training"], "corpus": {**server_state.settings["training"]["corpus"], "source": "bundled"}}
-                    config.save({**server_state.settings, "training": training})
-                    server_state.settings["training"] = training
-                    server_training.set_active_corpus_ref(
-                        f"sample:{sample_id}", filename=f"{sample_id}.txt",
-                        sha256=hashlib.sha256(data).hexdigest(), size=len(data),
-                    )
+                        if dst.resolve() != src.resolve():
+                            temp = dst.parent / ".corpus-upload.tmp"
+                            temp.write_bytes(data)
+                            os.replace(temp, dst)
+                        training = {**server_state.settings["training"], "corpus": {**server_state.settings["training"]["corpus"], "source": "bundled"}}
+                        config.save({**server_state.settings, "training": training})
+                        server_state.settings["training"] = training
+                        server_training.set_active_corpus_ref(
+                            f"sample:{sample_id}", filename=f"{sample_id}.txt",
+                            sha256=hashlib.sha256(data).hexdigest(), size=len(data),
+                        )
                 server_state.event("Coordinator", f"Starter corpus loaded: {sample_id} ({len(data):,} Bytes)")
                 return s.send({"bytes": len(data), "sample": sample_id, "corpus_ready": server_training.corpus_ready(), "sha256": server_training.corpus_sha256()})
             if u.path == "/api/training":
@@ -928,6 +930,13 @@ class H:
                 body, code = server_training.enqueue_training_job(d)
                 return s.send(body, code=code)
             if u.path == "/api/corpus-upload":
+                if q.get("store_only") == "yes":
+                    if not raw:
+                        raise ValueError("Dataset is empty")
+                    raw.decode("utf-8")
+                    with server_state.lock:
+                        managed = server_training.register_upload(raw, q.get("filename") or unquote(request.headers.get("X-Filename") or "") or "corpus.txt")
+                    return s.send({"bytes":managed["bytes"], "upload_id":managed["ref"],"filename":managed["filename"],"sha256":managed["sha256"]})
                 min_b = server_state.settings["training"]["corpus"]["min_bytes"]
                 max_b = server_state.settings["training"]["corpus"]["max_bytes"]
                 if len(raw) < min_b:
@@ -944,14 +953,18 @@ class H:
                     if server_training.corpus_ready() and rdir is not None and any(rdir.glob("*.pt")):
                         return s.send({"error": "Weights already exist: do not change the corpus during an experiment"}, code=409)
                     dst = server_training.corpus_path()
-                    temp = dst.parent / ".corpus-upload.tmp"
-                    temp.write_bytes(raw)
-                    os.replace(temp, dst)
+                    import server_data
                     upload_name = q.get("filename") or unquote(request.headers.get("X-Filename") or "") or "corpus.txt"
                     managed = server_training.register_upload(raw, upload_name)
-                    server_training.set_active_corpus_ref(
-                        managed["ref"], filename=managed["filename"], sha256=managed["sha256"], size=managed["bytes"]
-                    )
+                    if server_data.is_library_path(dst):
+                        server_data.bind_locked(managed["ref"], {})
+                    else:
+                        temp = dst.parent / ".corpus-upload.tmp"
+                        temp.write_bytes(raw)
+                        os.replace(temp, dst)
+                        server_training.set_active_corpus_ref(
+                            managed["ref"], filename=managed["filename"], sha256=managed["sha256"], size=managed["bytes"]
+                        )
                 server_state.event("Coordinator", f"Corpus saved ({len(raw):,} Bytes, {managed['ref']})")
                 return s.send({
                     "bytes": len(raw),
@@ -1516,6 +1529,8 @@ def api_uploads_delete(upload_id):
 
 def register_routes(app):
     import server_arch
+    import server_data
+    app.add_url_rule('/api/data/library', endpoint='dataset_library', methods=['GET','POST'], view_func=server_data.api)
     app.add_url_rule('/api/arch',methods=['GET','POST'],view_func=server_arch.api)
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)
     app.add_url_rule('/pairing/info', methods=['GET'], view_func=panel_pairing)

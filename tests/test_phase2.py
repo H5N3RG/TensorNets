@@ -352,9 +352,9 @@ class UiSanityTest(unittest.TestCase):
         for needle in (
             'data-page="training"', 'id="page-training"', 'id="training-preset"', 'id="training-recipe"',
             'id="arch-studio-experts"', 'id="arch-add-expert"', 'id="training-saved-hash"', 'id="arch-use"',
-            'id="steps-override"', 'id="load-sample"', 'id="job-list"', 'id="job-detail-card"',
-            "/api/schema", "/api/presets", "/api/training", "/api/arch", "/api/samples", "/api/corpus/sample",
-            "Broker Index", "Load starter corpus",
+            'id="steps-override"', 'id="data-library-list"', 'id="job-list"', 'id="job-detail-card"',
+            "/api/schema", "/api/presets", "/api/training", "/api/arch", "/api/data/library", "/api/corpus-upload?store_only=yes",
+            "Broker Index", "Local training data", "Get training data",
         ):
             self.assertIn(needle, self.combined, needle)
         for legacy in ('id="page-architecture"', 'id="steps-override-workers"', 'id="training-experts"', "/api/presets/apply", "['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):

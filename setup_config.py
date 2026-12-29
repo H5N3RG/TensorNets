@@ -32,6 +32,7 @@ def main():
     ap.add_argument('--python', default=sys.executable)
     a = ap.parse_args()
     cfg = config.load()
+    config.training_data_dir()
     net = dict(cfg['network'])
     if a.host:
         net['bind_host'] = a.host

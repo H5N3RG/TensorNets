@@ -1252,12 +1252,19 @@ def _tns_compare(args):
 
 
 def _tns_files_list(args):
+    import server_data
     with server_state.lock:
-        return server_training.list_managed_files()
+        listing = server_training.list_managed_files()
+        library = server_data.inventory(listing)
+        return {**listing,"files":library["files"],"selected_dataset":library["active_ref"]}
 
 
 def _tns_corpus_use(args):
-    return server_training.activate_corpus_ref((args or {}).get("ref", ""))
+    ref = (args or {}).get("ref", "")
+    if isinstance(ref,str) and ref.startswith(("file:", "shards:")):
+        import server_data
+        return server_data.bind(ref,{})
+    return server_training.activate_corpus_ref(ref)
 
 
 def _tns_files_delete(args):

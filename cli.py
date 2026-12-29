@@ -1206,7 +1206,7 @@ _UPDATE_TOP_FILES = (
 )
 _UPDATE_DIRS = ("docs", "tests", "samples", "assets")
 _UPDATE_EXECUTABLES = ("setup.sh", "tns", "cli.py", "hardware.py")
-_PROTECTED_NAMES = {".tensornets", "run", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
+_PROTECTED_NAMES = {".tensornets", "run", "training_data", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
 
 
 def _install_metadata_path() -> Path:
@@ -1431,7 +1431,7 @@ def _fetch_update_source(source: str, branch: str, tmp: Path):
         shutil.copytree(
             root,
             dest,
-            ignore=shutil.ignore_patterns(".git", ".tensornets", "run", "venv", ".venv", ".runtime", ".venv-backup-*", "__pycache__", "corpus", "corpus.txt"),
+            ignore=shutil.ignore_patterns(".git", ".tensornets", "run", "training_data", "venv", ".venv", ".runtime", ".venv-backup-*", "__pycache__", "corpus", "corpus.txt"),
             symlinks=False,
         )
         return dest, ""

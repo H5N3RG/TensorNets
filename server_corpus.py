@@ -97,6 +97,34 @@ def status(jid=None):
         rows=[status(p.name) for p in root.iterdir() if (p/"status.json").exists()] if root.exists() else []
         return {"builds":sorted(rows,key=lambda r:r.get("created_at",""),reverse=True)[:50]}
 
+def library():
+    """All completed manifests, not the bounded recent acquisition-job list."""
+    jobs = _root()/"jobs"
+    if not jobs.is_dir():
+        return []
+    entries = []
+    with _lock:
+        for folder in sorted(jobs.iterdir()):
+            if not re.fullmatch(r"corpus-[a-f0-9]{16}",folder.name):
+                continue
+            try:
+                r = result(folder.name)
+                if not r.get("tiles"):
+                    continue
+                try:
+                    spec=_read(folder/"spec.json")
+                    contains=spec.get("contains","")
+                except (OSError,ValueError,TypeError):
+                    contains=""
+                entries.append({"ref":"prepared:"+folder.name,"filename":folder.name,
+                                "kind":"prepared","bytes":r["clean_bytes"],"filter":contains,
+                                "complete":bool(r["complete"]),"tiles":len(r["tiles"]),
+                                "documents":r["documents"],"source":r["manifest_url"]})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return entries
+
+
 def discover_plan(spec,*,fetcher_factory=builder.Fetcher):
     f=fetcher_factory(builder.allowed_hosts(spec));raw=f.index(spec["manifest_url"])
     items=builder.decode_list(raw,spec)

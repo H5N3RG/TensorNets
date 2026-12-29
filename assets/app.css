@@ -2532,3 +2532,19 @@ body.tile-dragging-resize * {
 .job-task {padding:9px 12px;border:1px solid var(--line);border-radius:11px;margin:8px 0}
 .job-detail {scroll-margin-top:96px}
 @media(max-width:700px){.job-process {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Training data is a two-pane package library, not a live job dashboard. */
+.data-library-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:16px;align-items:start}
+.data-library-card{min-width:0}
+.data-library-list,.data-source-list{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.data-library-list{max-height:58vh;min-height:180px;overflow:auto}
+.data-library-list button,.data-source-list button{display:flex;text-align:left;flex-direction:column;align-items:flex-start;gap:3px;white-space:normal;overflow-wrap:anywhere;width:100%}
+.data-library-list button[aria-pressed=true],.data-source-list button[aria-pressed=true]{border-color:var(--accent,#167c56);box-shadow:inset 3px 0 var(--accent,#167c56)}
+.data-library-list button span,.data-source-list button span{font-size:.82rem;opacity:.8}
+.data-library-detail{border-top:1px solid var(--border,#d9e2dd);padding-top:12px;overflow-wrap:anywhere}
+.data-library-preview{white-space:pre-wrap;overflow:auto;max-height:220px;font-size:.8rem;padding:10px;background:var(--surface,#f2f5f3);border-radius:8px}
+#training-data-binding{margin:16px 0}
+@media(max-width:850px){.data-library-grid{grid-template-columns:1fr}}
+.data-source-list{max-height:300px;overflow:auto}
+
+#data-library-filter{width:100%;max-width:none}

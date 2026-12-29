@@ -78,8 +78,9 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "use `--new-run` to force a new run or `--resume [<run_id>]` to continue from saved checkpoints. "
     "4) Monitor and wait cleanly with `tns wait`, `tns status`, `tns metrics`, and `tns logs` (check `tns logs` and `worker_errors` on failure). "
     "5) Test and evaluate finished runs with `tns eval`, `tns compare`, and `tns infer`. "
-    "Corpora: uploaded files are managed by ID. Check `tns files list` and activate one with "
-    "`tns corpus use upload:<id>` (or `tns corpus use sample:<id>` / `bundled`) instead of asking the user for local file paths."
+    "Corpora: check `tns files list` for dataset library references. Select local datasets with "
+    "`tns corpus use upload:<id>` (also sample:, file:, shards: or bundled) instead of asking for arbitrary host paths. "
+    "Prepared datasets use `tns corpus activate <build_id>`."
 )
 
 
@@ -780,6 +781,15 @@ def migrate_v1(raw):
 def ensure_state():
     STATE.mkdir(mode=0o700, exist_ok=True)
     os.chmod(STATE, 0o700)
+
+
+def training_data_dir(root=None):
+    """Private, persistent dataset library, separate from runs and source files."""
+    path = Path(root if root is not None else ROOT) / "training_data"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("training_data must be a real directory")
+    return path
 
 
 def write_atomic(path, data):
@@ -1637,6 +1647,9 @@ def list_samples():
     out = []
     if SAMPLES_DIR.is_dir():
         for p in sorted(SAMPLES_DIR.glob('*.txt')):
+            # File-list indexes are acquisition metadata, never training text.
+            if p.name.endswith(".urls.txt"):
+                continue
             try:
                 size = p.stat().st_size
             except OSError:
@@ -1659,7 +1672,7 @@ def sample_path(sample_id=STARTER_SAMPLE):
     if not isinstance(sample_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', sample_id) or '..' in sample_id:
         raise ValueError('Invalid sample id.')
     p = SAMPLES_DIR / f'{sample_id}.txt'
-    if not p.is_file():
+    if not p.is_file() or p.name.endswith(".urls.txt"):
         known = ', '.join(s['id'] for s in list_samples()) or 'none'
         raise ValueError(f'Unknown sample corpus: {sample_id!r}. Available: {known}.')
     return p

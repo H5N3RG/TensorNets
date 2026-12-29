@@ -300,84 +300,54 @@
 </dialog>
 </section>
 <section class="page" id="page-data" hidden>
-<div class="card">
-  <div class="cardhead">
-    <h2>Data provider</h2>
-    <span class="pill" id="dp-active-pill">Local</span>
-  </div>
-  <p class="muted">Choose a local corpus or acquire files from a public HTTPS URL list. Acquisition and training budgets are separate.</p>
-  <div class="dp-switch" role="tablist" aria-label="Data provider">
-    <button type="button" class="dp-tab" id="dp-tab-local" data-dp="local" role="tab" aria-selected="true">Local Corpus / Shards</button>
-    <button type="button" class="dp-tab" id="dp-tab-prepared" data-dp="prepared" role="tab" aria-selected="false">File-list acquisition</button>
-  </div>
-  <div class="grid" style="margin-top:12px">
-    <label class="field">Validation split (fraction)<input id="data-val-ratio" type="number" step="any" min="0.01" max="0.95" value="0.05"><span class="small muted" id="data-split-hint">Fraction held out for validation.</span></label>
-    <label class="field">Tokenizer file (optional)<input id="data-tokenizer-path" type="text" maxlength="512" placeholder="Auto-train BPE from selected data"><span class="small muted" id="data-tokenizer-hint">Tokenizer type and vocabulary are set in Training Configuration.</span></label>
-  </div>
-  <div id="data-remote-budget" hidden>
-    <div class="grid">
-      <label class="field">Training token budget (millions)<div class="controls"><input id="corpus-budget-m" type="number" min="0.001024" step="any" value="80"></div></label>
-      <label class="field">Dataset split seed<input id="data-seed" type="number" min="0" max="2147483647" step="1" value="42"></label>
+<div class="data-library-grid">
+  <div class="card data-library-card">
+    <div class="cardhead"><h2>Local training data</h2><button id="data-library-refresh" type="button" class="subtle">Refresh</button></div>
+    <p class="small muted">Persistent datasets in <code>training_data/</code>, existing uploads, and prepared datasets. Select an entry to browse its contents. Device uploads: UTF-8 text up to 50 MB; place larger files directly in the directory.</p>
+    <input id="data-library-filter" type="search" placeholder="Filter datasets…" aria-label="Filter datasets">
+    <div id="data-library-list" class="data-library-list" aria-label="Available datasets"></div>
+    <div id="data-library-detail" class="data-library-detail" hidden>
+      <h3 id="data-library-title"></h3><p id="data-library-meta" class="small muted"></p>
+      <pre id="data-library-preview" class="data-library-preview" hidden></pre>
+      <button id="data-library-configure" type="button" class="subtle" data-page="training">Open Training Configuration</button>
     </div>
-    <p id="data-budget-estimate" class="small muted"></p>
+    <p id="data-library-message" class="small status-text" role="status"></p>
   </div>
-  <div class="controls"><button type="button" id="data-save-btn" class="primary">Save data configuration</button><button type="button" id="data-discard">Discard draft</button><span id="data-save-status" role="status" class="status-text"></span></div>
-</div>
-
-<div id="data-panel-local">
-<div class="card-grid" data-grid-id="data-local">
-  <div class="card collapsible-card" data-collapsible="data-local">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Training corpus</h2></div></div>
-    <div class="card-body">
-    <p id="corpus-info" class="muted"></p>
-    <details class="advanced"><summary>Local source and limits</summary>
+  <div class="card data-library-card" id="corpus-builder-card">
+    <div class="cardhead"><h2>Get training data</h2><button id="upload-corpus" class="primary" type="button">Upload from device</button></div>
+    <input id="corpus-file" type="file" accept=".txt,text/plain" hidden multiple>
+    <p id="sample-status" class="small status-text" role="status"></p>
+    <h3>Browse online datasets</h3>
+    <div class="data-source-list">
+      <button type="button" data-source="reference" aria-pressed="true"><strong>Common Pile</strong><span>Open text collections · checksum-pinned file list</span></button>
+      <button type="button" data-source="reference" data-filter="/oercommons_filtered/" aria-pressed="false"><strong>OER Commons</strong><span>Open educational resources</span></button>
+      <button type="button" data-source="reference" data-filter="/project_gutenberg_filtered/" aria-pressed="false"><strong>Project Gutenberg</strong><span>Digitized books</span></button>
+      <button type="button" data-source="reference" data-filter="/wikimedia_filtered/" aria-pressed="false"><strong>Wikimedia</strong><span>Reference text</span></button>
+      <button type="button" data-source="reference" data-filter="/arxiv_abstracts_filtered/" aria-pressed="false"><strong>arXiv abstracts</strong><span>Scientific abstracts</span></button>
+      <button type="button" data-source="reference" data-filter="/pressbooks_filtered/" aria-pressed="false"><strong>Pressbooks</strong><span>Open books</span></button>
+      <button type="button" data-source="reference" data-filter="/usgpo_filtered/" aria-pressed="false"><strong>US Government Publishing Office</strong><span>Government publications</span></button>
+      <button type="button" data-source="reference" data-filter="/library_of_congress_filtered/" aria-pressed="false"><strong>Library of Congress</strong><span>Digitized collections</span></button>
+      <button type="button" data-source="custom" aria-pressed="false"><strong>Custom file-list source</strong><span>Any compatible public HTTPS URL list</span></button>
+    </div>
+    <details class="advanced" id="cb-source-settings"><summary>Acquisition settings</summary>
       <div class="grid">
-        <label class="field">Source<select id="data-corpus-source"><option value="upload">Uploaded corpus</option><option value="path">Coordinator file</option><option value="bundled">Bundled sample</option></select></label>
-        <label class="field">Corpus file path<input id="data-corpus-path" maxlength="512"></label>
-        <label class="field">Pre-tokenized shard directory<input id="data-shards-dir" maxlength="512"></label>
-        <label class="field">Minimum bytes<input type="number" id="data-min-bytes" min="64" max="500000000" step="1"></label>
-        <label class="field">Maximum bytes<input type="number" id="data-max-bytes" min="64" max="2000000000" step="1"></label>
+        <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" placeholder="Loading reference file list…"></label>
+        <label class="field">Additional public download hosts (optional)<input id="cb-hosts" placeholder="cdn.example.org, data.example.org"></label>
+        <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
+        <label class="field">Clean text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
+        <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
+        <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
+        <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
       </div>
+      <button type="button" class="primary" id="cb-start">Acquire dataset</button>
     </details>
-    <div class="controls">
-      <input id="corpus-file" type="file" accept=".txt,text/plain">
-      <button id="upload-corpus" class="primary">Upload corpus</button>
-      <button id="load-sample" type="button">Load starter corpus</button>
-    </div>
-    <p id="sample-info" class="small muted"></p>
-    <p id="sample-status" role="status" class="status-text"></p>
-    </div>
+    <details class="advanced"><summary>Manage acquisition jobs</summary>
+      <div class="controls"><select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
+        <button type="button" id="cb-refresh">Refresh</button><button type="button" id="cb-resume" disabled>Resume</button><button type="button" id="cb-cancel" disabled>Cancel</button></div>
+      <button type="button" class="subtle" data-page="overview">View job progress in Overview</button>
+    </details>
+    <p id="cb-details" class="small status-text" role="status"></p>
   </div>
-</div>
-</div>
-
-<div id="data-panel-prepared" hidden>
-<div class="card" id="corpus-builder-card" style="margin-bottom:16px">
-  <h2>Prepare training data</h2>
-  <p class="muted">The coordinator pins one URL list. Workers stream files, verify checksums when supplied, prepare tiles and retain progress. Activate the completed build before training.</p>
-  <div class="grid">
-    <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" placeholder="Loading reference file list…"></label>
-    <label class="field">Additional public download hosts (optional)<input id="cb-hosts" placeholder="cdn.example.org, data.example.org"></label>
-    <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
-    <label class="field">Clean text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
-    <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
-    <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
-    <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
-  </div>
-  <div class="controls"><button type="button" class="primary" id="cb-start">Acquire corpus</button></div>
-  <div class="controls" style="margin-top:12px">
-    <select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
-    <button type="button" id="cb-refresh">Refresh</button>
-    <button type="button" id="cb-resume" disabled>Resume</button>
-    <button type="button" id="cb-cancel" disabled>Cancel</button>
-  </div>
-  <progress id="cb-progress" style="width:100%;margin-top:10px" max="1" value="0"></progress>
-  <p id="cb-status" class="small status-text" role="status">No build selected.</p>
-  <p id="cb-details" class="small muted"></p>
-  <div class="controls"><button class="primary" id="cb-activate" type="button" disabled>Activate prepared corpus</button><label class="small"><input id="cb-partial" type="checkbox"> Allow underfilled corpus</label></div>
-</div>
-
-<div class="card"><h2>Active prepared corpus</h2><p id="prepared-summary" class="muted"></p></div>
 </div>
 </section>
 <section class="page" id="page-training" hidden>
@@ -443,7 +413,7 @@
       <div class="controls"><button type="button" id="arch-create">Save new profile</button><button type="button" id="arch-edit">Save new revision</button></div>
       <hr>
       <h2>Training parameters</h2>
-      <p class="small muted">AdamW settings and step budgets for the existing training stages. Data selection and split are managed under Training Data.</p>
+      <p class="small muted">AdamW settings and step budgets for the existing training stages. Dataset selection and split are configured below.</p>
       <form id="training-recipe">
         <details class="advanced" open><summary>Steps, learning rate and batch size</summary><div id="training-stage-fields" class="training-stage-fields"></div></details>
         <details class="advanced"><summary>Optimizer, schedule and evaluation</summary><div class="arch-field-grid" id="training-hyper"></div></details>
@@ -464,7 +434,7 @@
         </div>
         <p id="training-dirty" class="pill warn" hidden>Unapplied changes</p>
         <button class="primary" type="button" id="arch-use" disabled>Apply Configuration</button>
-        <p class="small muted">Applies architecture and training parameters together. It does not change data/instance settings, or start jobs. Incompatible architectures cannot be applied.</p>
+        <p class="small muted">Applies architecture and training parameters together. Dataset selection is saved separately below; no jobs are started. Incompatible architectures cannot be applied.</p>
       </div>
       <div class="card">
         <h2>Training topology</h2>
@@ -474,6 +444,33 @@
       </div>
     </div>
   </div>
+<div class="card" id="training-data-binding">
+  <div class="cardhead"><h2>Dataset selection &amp; preprocessing</h2><button type="button" class="subtle" data-page="data">Manage datasets</button></div>
+  <p class="small muted">Choose a dataset for the next run. Acquisition is independent of training.</p>
+  <label class="field">Dataset<select id="data-dataset"><option value="current">Current / custom local source</option></select></label>
+  <div class="grid">
+    <label class="field">Validation split (fraction)<input id="data-val-ratio" type="number" step="any" min="0.01" max="0.95" value="0.05"></label>
+    <label class="field">Tokenizer file (optional)<input id="data-tokenizer-path" type="text" maxlength="512" placeholder="Auto-train BPE from selected data"></label>
+    <label class="field">Training / dataset seed<input id="data-seed" type="number" min="0" max="2147483647" step="1" value="42"></label>
+  </div>
+  <div id="data-remote-budget" hidden>
+    <div class="grid">
+      <label class="field">Training token budget (millions)<input id="corpus-budget-m" type="number" min="0.001024" step="any" value="80"></label>
+    </div>
+    <p id="data-budget-estimate" class="small muted"></p>
+    <label class="small" id="cb-partial-label" hidden><input id="cb-partial" type="checkbox"> Allow underfilled prepared dataset</label>
+  </div>
+  <details class="advanced" id="data-local-advanced"><summary>Advanced local source and limits</summary>
+    <div class="grid">
+      <label class="field" id="data-custom-source">Source<select id="data-corpus-source"><option value="upload">Uploaded corpus</option><option value="path">Coordinator file</option><option value="bundled">Bundled sample</option></select></label>
+      <label class="field" id="data-custom-path">Corpus file path<input id="data-corpus-path" maxlength="512"></label>
+      <label class="field" id="data-custom-shards">Pre-tokenized shard directory<input id="data-shards-dir" maxlength="512"></label>
+      <label class="field">Minimum bytes<input type="number" id="data-min-bytes" min="64" max="500000000" step="1"></label>
+      <label class="field">Maximum bytes<input type="number" id="data-max-bytes" min="64" max="2000000000" step="1"></label>
+    </div>
+  </details>
+  <div class="controls"><button type="button" id="data-save-btn" class="primary">Save dataset selection</button><button type="button" id="data-discard">Discard draft</button><span id="data-save-status" role="status" class="status-text"></span></div>
+</div>
 <div class="card" id="training-run-controls">
   <h2>Run controls</h2>
   <p class="small muted">Launch jobs using the applied configuration. Allocate slots under Workers first.</p>

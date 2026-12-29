@@ -789,6 +789,8 @@ class TnsUpdateTest(unittest.TestCase):
         (prefix / "run" / "keep.txt").write_text("run-data\n", encoding="utf-8")
         (prefix / "corpus").mkdir(exist_ok=True)
         (prefix / "corpus" / "mine.txt").write_text("corpus\n", encoding="utf-8")
+        (prefix / "training_data").mkdir(exist_ok=True)
+        (prefix / "training_data" / "mine.txt").write_text("dataset\n", encoding="utf-8")
         return prefix
 
     def run_installed(self, prefix, *args):
@@ -803,6 +805,7 @@ class TnsUpdateTest(unittest.TestCase):
         self.assertEqual((prefix / ".tensornets" / "config.json").read_text(encoding="utf-8"), '{"user": "state"}\n')
         self.assertEqual((prefix / "run" / "keep.txt").read_text(encoding="utf-8"), "run-data\n")
         self.assertEqual((prefix / "corpus" / "mine.txt").read_text(encoding="utf-8"), "corpus\n")
+        self.assertEqual((prefix / "training_data" / "mine.txt").read_text(encoding="utf-8"), "dataset\n")
 
     def _copied_install_flow(self, source):
         prefix = self.make_copied_install()
