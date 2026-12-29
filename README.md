@@ -183,11 +183,17 @@ choose clean-text and raw-download byte budgets or enable **Entire file list**,
 and select a worker or automatic placement. Activate the completed corpus.
 The independent training token budget controls tokenization and training.
 
-The default reference list is [RedPajama Data v1](https://data.together.xyz/redpajama-data-1T/v1.0.0/urls.txt).
-There are no RedPajama-specific training rules. The same importer accepts a
+The default reference list is [Common Pile (ModelScope mirror)](samples/common-pile.urls.txt):
+98 checksum-pinned gzip JSONL files from OER Commons, Pressbooks, USGPO,
+arXiv abstracts, Project Gutenberg, Library of Congress and Wikimedia
+(53.2 GB of compressed source files in total). The list is ordered from small
+to large, so a smoke run can acquire the first 17 MB OER Commons file.
+The reference list automatically permits its two public download hosts.
+This is an interchangeable reference list, not a Common Pile-specific core.
+The same importer accepts a
 UTF-8 list with one absolute HTTPS URL per line, optionally followed by
 publisher SHA-256 and exact file size in bytes. Blank lines and comments are
-ignored. Supported formats: TXT, JSONL (text or raw_content), gzip, bzip2
+ignored. Supported formats: TXT, JSONL (text or raw_content), gzip (including Dolma `.json.gz`), bzip2
 (JSONL) and Zstandard (JSONL). The list hostname is automatically permitted. If the list points to another
 public hostname, approve it in the Additional public download hosts field or
 with `--download-hosts` (comma-separated).
@@ -195,9 +201,10 @@ Private addresses, credential-bearing URLs and unapproved redirects are refused.
 
 ```bash
 tns corpus inspect
-tns corpus build --target-gb 0.064 --download-gb 0.537
+# First live smoke: one 17 MB raw file, at least 8 MB cleaned text.
+tns corpus build --target-gb 0.008 --download-gb 0.03
 tns corpus status
-tns corpus activate <build_id> --budget 8000000
+tns corpus activate <build_id> --budget 1000000
 # Acquire every file, with no aggregate byte limit:
 tns corpus build --unlimited
 # Or choose another public list:
@@ -219,13 +226,18 @@ short trunk run before large training runs.
 - Completed file receipts and raw partial downloads persist on each worker;
   resumable HTTP uses Range with a validator or publisher checksum.
   Transient 429/5xx/network failures respect Retry-After with bounded retries.
-  Resume retains the pinned plan. An exhausted byte budget is not completion.
+  Resume retains the pinned plan. Known oversized files are skipped before GET,
+  and size/remaining-budget diagnostics are emitted. An exhausted byte budget
+  is not completion.
 - Training uses pinned tile hashes, train-only BPE sampling and disk-backed
   token shards, not live upstream calls. Keep an owner online; the existing
   trusted private HTTP/BitTorrent transport distributes verified tiles.
 - Source/record provenance and available licence metadata are retained.
-  RedPajama is not blanket public domain; review the original terms before
-  redistribution or training. Private cluster access is not a licence.
+  Common Pile targets openly licensed/public-domain text, but individual
+  metadata can be wrong. Review source-specific terms before redistribution
+  or training; retain attribution where required. Private cluster access is
+  not a licence. The reference corpus is predominantly English; custom lists
+  can select other languages without a code change.
 - Update the coordinator and all participating workers while idle (protocol
   6 for prepared corpus work). The previous corpus subsystem was removed,
   not emulated. Existing user files and checkpoints are retained; old remote

@@ -232,3 +232,45 @@ def test_unbounded_raw_only_budget_cannot_claim_full_dataset(tmp_path,monkeypatc
     items.append({"url":spec["manifest_url"].replace("urls.txt","large.jsonl"),"sha256":"","size_bytes":2*1024**2})
     r=cb.build(spec,tmp_path/"job",tmp_path/"cas",items=items,fetcher_factory=factory(origin))
     assert r["tiles"] and not r["complete"]
+
+
+def test_reference_manifest_is_pinned_and_hosts_scoped(monkeypatch):
+    monkeypatch.delenv("TN_CORPUS_ALLOWED_HOSTS",raising=False)
+    spec=cb.validate_spec({})
+    assert spec["manifest_url"]==cb.DEFAULT_LIST
+    assert set(spec["download_hosts"])==set(cb.DEFAULT_DOWNLOAD_HOSTS)
+    listing=Path(__file__).resolve().parents[1]/"samples"/"common-pile.urls.txt"
+    items=cb.decode_list(listing.read_bytes(),spec)
+    assert len(items)==98 and sum(i["size_bytes"] for i in items)>50_000_000_000
+    assert items[0]["size_bytes"]==17_028_282
+    assert all(i["sha256"] and i["size_bytes"] for i in items)
+    assert [i["size_bytes"] for i in items]==sorted(i["size_bytes"] for i in items)
+    custom=cb.validate_spec({"manifest_url":"https://custom.example/list.txt"})
+    assert cb.allowed_hosts(custom)=={"custom.example"}
+    with pytest.raises(ValueError,match="Unapproved"):
+        cb.decode_list(listing.read_bytes(),custom)
+
+
+def test_generic_nested_metadata_preserves_attribution(tmp_path):
+    path=tmp_path/"raw"
+    data={"id":"record-1","source":"source-label","text":"Example text",
+          "metadata":{"author":"Author","title":"Title","license":"CC BY 4.0",
+                      "url":"https://example.org/article?token=secret",
+                      "provenance":"https://example.org/archive?key=secret"}}
+    path.write_bytes(gzip.compress((json.dumps(data)+"\n").encode()))
+    item={"url":"https://example.org/example.json.gz"}
+    row=next(cb.records(path,item))
+    assert row["id"]=="record-1" and row["author"]=="Author" and row["title"]=="Title"
+    assert row["license"]=="CC BY 4.0" and row["source"]=="source-label"
+    assert row["source_url"]=="https://example.org/article"
+    assert row["provenance"]=="https://example.org/archive"
+
+
+def test_approved_cdn_redirect_keeps_resume_headers():
+    import urllib.request
+    f=cb.Fetcher({"origin.example","cdn.example"},resolver=lambda *a,**k:[(socket.AF_INET,socket.SOCK_STREAM,6,"",("93.184.216.34",443))])
+    req=urllib.request.Request("https://origin.example/file",headers={"Range":"bytes=100-","If-Range":'"etag"',"Authorization":"Bearer secret"})
+    redirected=cb._Redirect(f).redirect_request(req,None,302,"Found",{},"https://cdn.example/file")
+    assert redirected.get_header("Range")=="bytes=100-"
+    assert redirected.get_header("If-range")=='"etag"'
+    assert redirected.get_header("Authorization") is None

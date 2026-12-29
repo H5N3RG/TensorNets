@@ -129,7 +129,7 @@ class H:
                 d=request.get_json(force=True)
                 action=d.get("action","start")
                 if action=="inspect":
-                    return s.send({"manifest_url":corpus_builder.DEFAULT_LIST,"formats":["jsonl","jsonl.gz","jsonl.zst","jsonl.bz2","txt","txt.gz"],"notice":"Static HTTPS URL list. Publisher SHA256 and size optional; complete downloads always get an observed hash."})
+                    return s.send({**corpus_builder.reference_source(),"formats":["jsonl","json.gz","jsonl.gz","jsonl.zst","jsonl.bz2","txt","txt.gz"],"notice":"Static HTTPS URL list. Publisher SHA256 and size optional; complete downloads always get an observed hash."})
                 if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
                 if action=="resume":return s.send(server_corpus.resume(d["id"]))

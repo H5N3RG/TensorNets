@@ -2673,14 +2673,23 @@ setTimeout(()=>{
 
 
 // ---- Corpus Builder ----
-let cbBusy=false,cbSelected=null;
+let cbBusy=false,cbSelected=null,cbReference=null;
+async function loadCorpusReference(){
+  if(cbReference)return;
+  const r=await api('/api/data/builder',{action:'inspect'});
+  cbReference=r;
+  const field=$('cb-manifest');
+  if(!field.value.trim())field.value=r.manifest_url;
+  field.placeholder=r.manifest_url;
+  $('cb-hosts').placeholder='Optional additional hosts (reference hosts already approved)';
+}
 const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
 function cbSpec(){
   const unlimited=$('cb-unlimited').checked;
   const target=unlimited?null:Math.round(Number($('cb-target').value)*1e9);
   const max=unlimited?null:($('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.max(512*1024**2,target*8));
   if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid clean/raw budget');
-  return {manifest_url:$('cb-manifest').value.trim(),contains:$('cb-contains').value.trim(),download_hosts:$('cb-hosts').value.split(',').map(h=>h.trim()).filter(Boolean),target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
+  return {...($('cb-manifest').value.trim()?{manifest_url:$('cb-manifest').value.trim()}:{}),contains:$('cb-contains').value.trim(),download_hosts:$('cb-hosts').value.split(',').map(h=>h.trim()).filter(Boolean),target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
 }
 $('cb-unlimited').onchange=()=>{$('cb-target').disabled=$('cb-unlimited').checked;$('cb-download').disabled=$('cb-unlimited').checked};
 function renderCorpusBuilds(rows){
@@ -2714,7 +2723,7 @@ function renderCorpusBuilds(rows){
 async function loadCorpusBuilds(){
   if(cbBusy||!$('cb-jobs'))return;
   cbBusy=true;
-  try{const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[])}
+  try{await loadCorpusReference();const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[])}
   catch(e){$('cb-details').textContent=e.message}
   finally{cbBusy=false}
 }

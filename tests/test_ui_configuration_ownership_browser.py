@@ -115,13 +115,13 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
 
             page.locator("#dp-tab-prepared").click()
             assert page.locator("#corpus-builder-card").is_visible()
-            assert page.locator("#cb-manifest").input_value().endswith("urls.txt")
-            page.locator("#cb-contains").fill("/arxiv/")
+            page.wait_for_function("document.getElementById('cb-manifest').value.endsWith('common-pile.urls.txt')")
+            page.locator("#cb-contains").fill("/arxiv_abstracts_filtered/")
             page.locator("#cb-unlimited").check()
             page.locator("#cb-start").click()
             page.wait_for_function("document.getElementById('cb-details').textContent !== 'Submitting start…'")
             spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
-            assert spec["contains"]=="/arxiv/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
+            assert spec["contains"]=="/arxiv_abstracts_filtered/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
             page.locator("#corpus-budget-m").fill("2")
             page.locator("#data-val-ratio").fill("0.15")
             page.locator("#data-seed").fill("1337")

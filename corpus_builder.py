@@ -23,7 +23,12 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from corpus_store import hash_file, MAX_TILE_BYTES, MAX_DOC_CHARS
 
-DEFAULT_LIST="https://data.together.xyz/redpajama-data-1T/v1.0.0/urls.txt"
+# Reference configuration only; custom lists retain their own explicit host policy.
+DEFAULT_LIST="https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/common-pile.urls.txt"
+DEFAULT_DOWNLOAD_HOSTS=("modelscope.cn","cdn-lfs-cn-1.modelscope.cn")
+
+def reference_source():
+    return {"manifest_url":DEFAULT_LIST,"download_hosts":list(DEFAULT_DOWNLOAD_HOSTS)}
 MAX_RECORD=64*1024**2
 CHUNK=1024**2
 TRANSIENT=(408,429,500,502,503,504)
@@ -75,7 +80,7 @@ def validate_spec(raw):
     hosts=raw.get("download_hosts",[])
     if not isinstance(hosts,list) or any(not isinstance(h,str) or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}",h) for h in hosts):
         raise ValueError("Download hosts must be explicit public hostnames")
-    hosts=sorted({h.lower() for h in hosts})
+    hosts=sorted({h.lower() for h in hosts} | (set(DEFAULT_DOWNLOAD_HOSTS) if url==DEFAULT_LIST else set()))
     target=raw.get("target_bytes",64_000_000)
     if target is not None and (type(target) is not int or target<1024):raise ValueError("Invalid clean-byte budget")
     budget=raw.get("max_download_bytes",None if target is None else max(512*CHUNK,target*8))
@@ -116,8 +121,8 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
         r=super().redirect_request(req,fp,code,msg,headers,newurl)
         if r and url_host(newurl)!=url_host(req.full_url):
             r.remove_header("Authorization")
-            r.remove_header("Range")
-            r.remove_header("If-Range")
+            # Range and If-Range are needed for resumed downloads at approved
+            # CDN origins. The received range and final digest are still checked.
         return r
 
 
@@ -188,7 +193,7 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
     expected=item.get("sha256") or ""
     size=item.get("size_bytes")
     cap=max_bytes
-    if cap is not None and (cap<=0 or (size is not None and size>cap)):raise DownloadBudgetExceeded("Origin exceeds remaining download budget")
+    if cap is not None and (cap<=0 or (size is not None and size>cap)):raise DownloadBudgetExceeded(f"Origin size {size} bytes exceeds remaining download budget {cap} bytes")
     if dest.is_file() and meta.is_file():
         saved=json.loads(meta.read_text())
         digest,n=hash_file(dest)
@@ -234,7 +239,7 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
                     raise ValueError(f"Unexpected origin status {status}")
                 if size is not None and total is not None and total!=size:
                     raise ValueError("Origin length differs from catalog")
-                if cap is not None and total is not None and total>cap:raise DownloadBudgetExceeded("Origin exceeds remaining download budget")
+                if cap is not None and total is not None and total>cap:raise DownloadBudgetExceeded(f"Origin size {total} bytes exceeds remaining download budget {cap} bytes")
                 atomic_json(pmeta,{"etag":response.headers.get("ETag"),"last_modified":response.headers.get("Last-Modified")})
                 count=offset;last=0
                 with part.open("ab" if offset else "wb") as out:
@@ -314,10 +319,20 @@ def records(path,item):
             row=json.loads(line)
             text=row.get("text",row.get("raw_content")) if isinstance(row,dict) else None
             if not isinstance(text,str):raise ValueError("JSONL requires text or raw_content")
-            meta=row.get("meta") if isinstance(row.get("meta"),dict) else row
+            # Both common JSONL metadata conventions, without provider-specific logic.
+            meta={**row}
+            for key in ("meta","metadata"):
+                if isinstance(row.get(key),dict):
+                    meta.update(row[key])
+            provenance={}
+            for key,limit in (("author",300),("title",500),("source",200),("provenance",500)):
+                value=meta.get(key)
+                if isinstance(value,str):
+                    # URL-shaped provenance must not preserve signed query parameters.
+                    provenance[key]=provenance_url(value,item["url"]) if value.startswith(("http://","https://")) else value[:limit]
             # Bound internal document records independently of dataset size.
             for off in range(0,len(text),MAX_DOC_CHARS//8):
-                yield {"text":text[off:off+MAX_DOC_CHARS//8],"id":str(meta.get("id",""))[:300],
+                yield {**provenance,"text":text[off:off+MAX_DOC_CHARS//8],"id":str(row.get("id",meta.get("id","")))[:300],
                        "record_offset":off,"license":str(meta.get("license","unknown"))[:150],
                        "source_url":provenance_url(meta.get("url") or item["url"],item["url"])}
     if urlpath.endswith(".zst"):
@@ -364,10 +379,11 @@ def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelle
             remaining=None if spec["max_download_bytes"] is None else spec["max_download_bytes"]-used
             if remaining is not None and remaining<=0:break
             if remaining is not None and item.get("size_bytes") and item["size_bytes"]>remaining:
-                skipped+=1;cursor=index+1;record_progress();continue
+                progress(phase="budget_skip",url=item["url"],message=f"Origin size {item['size_bytes']} bytes exceeds remaining download budget {remaining} bytes");skipped+=1;cursor=index+1;record_progress();continue
             before_download(item)
             try:path,sha=download(item,raw_dir,fetcher,progress,cancelled,max_bytes=remaining)
             except DownloadBudgetExceeded as ex:
+                progress(phase="budget_skip",url=item["url"],message=str(ex))
                 used+=ex.consumed
                 skipped+=1;cursor=index+1;record_progress()
                 if ex.consumed:break

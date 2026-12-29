@@ -350,7 +350,7 @@
   <h2>Prepare training data</h2>
   <p class="muted">The coordinator pins one URL list. Workers stream files, verify checksums when supplied, prepare tiles and retain progress. Activate the completed build before training.</p>
   <div class="grid">
-    <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" value="https://data.together.xyz/redpajama-data-1T/v1.0.0/urls.txt"></label>
+    <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" placeholder="Loading reference file list…"></label>
     <label class="field">Additional public download hosts (optional)<input id="cb-hosts" placeholder="cdn.example.org, data.example.org"></label>
     <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
     <label class="field">Clean text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
