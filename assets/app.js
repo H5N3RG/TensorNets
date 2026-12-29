@@ -3964,6 +3964,7 @@ initWorkspaceDrawers();
 // Editing fields does not validate or estimate a model locally. Every analysis,
 // registry operation goes through /api/arch; unified Apply uses /api/training.
 const archStudio={draft:null,selected:null,revision:null,registry:null,analysis:null,analyzed:null,busy:false,dirty:false};
+const archDiagramPreview={timer:null,epoch:0};
 const archComponents=[
   ['normalization','Normalization',['layernorm','rmsnorm']],
   ['activation','FFN activation',['gelu','swiglu','relu','silu']],
@@ -4009,10 +4010,10 @@ function archReadDraft(){
   if(!value||Array.isArray(value)||typeof value!=='object')throw Error('Specification must be a JSON object.');
   return structuralSpec(value);
 }
-function archWriteDraft(value){archStudio.draft=structuralSpec(value);$('arch-json').value=JSON.stringify(archStudio.draft,null,2);archRenderFields()}
+function archWriteDraft(value,render=true){archStudio.draft=structuralSpec(value);$('arch-json').value=JSON.stringify(archStudio.draft,null,2);if(render)archRenderFields()}
 function archDraftFingerprint(value){return JSON.stringify(value)}
 function archSetDraftDirty(){
-  archStudio.dirty=true;archStudio.analysis=null;archStudio.analyzed=null;markTrainingDirty();archRenderAnalysis();
+  archStudio.dirty=true;archStudio.analysis=null;archStudio.analyzed=null;markTrainingDirty();archRenderAnalysis({keepDiagram:true});archScheduleLiveDiagram();
 }
 function archCurrentSaved(){
   const target=$('arch-save-id').value.trim();
@@ -4104,13 +4105,13 @@ function archRenderExperts(){
       input.type=type;if(type==='number')input.step='1';
       input.value=entry?.[key]??'';
       input.setAttribute('aria-label','Expert '+(index+1)+' '+label);
-      input.onchange=()=>{
+      input.oninput=()=>{
         try{
           const draft=archReadDraft();
           if(!Array.isArray(draft.experts)||!draft.experts[index])throw Error('Read JSON into fields before editing expert rows.');
-          const value=type==='number'?(input.value===''?undefined:Number(input.value)):input.value;
+          const value=type==='number'?(input.value===''?null:Number(input.value)):input.value;
           if(value===undefined)delete draft.experts[index][key];else draft.experts[index][key]=value;
-          archWriteDraft(draft);archSetDraftDirty();archStatus('Expert draft changed. Analyze to validate.')
+          archWriteDraft(draft,false);archSetDraftDirty();archStatus('Expert draft changed. Analyze to validate.')
         }catch(e){archStatus(e.message,true)}
       };
       lab.append(input);row.append(lab)
@@ -4150,13 +4151,49 @@ function archRenderTopology(plan){
     }
   }
 }
+function archCancelLiveDiagram(){
+  archDiagramPreview.epoch++;
+  clearTimeout(archDiagramPreview.timer);
+  archDiagramPreview.timer=null;
+}
+function archScheduleLiveDiagram(){
+  archCancelLiveDiagram();
+  const epoch=archDiagramPreview.epoch;
+  const host=$('arch-model-diagram'),note=$('arch-diagram-note');
+  host.setAttribute('aria-busy','true');host.classList.add('is-updating');
+  $('arch-download-svg').disabled=true;
+  note.textContent='Updating live diagram from the current draft…';
+  // Resolve only after a short pause. This is read-only and deliberately does
+  // not set archStudio.analysis or enable Apply: explicit validation owns that.
+  archDiagramPreview.timer=setTimeout(async()=>{
+    archDiagramPreview.timer=null;
+    let fingerprint=null;
+    const current=()=>{
+      if(epoch!==archDiagramPreview.epoch)return false;
+      if(fingerprint===null)return true;
+      try{return archDraftFingerprint(archReadDraft())===fingerprint}catch{return false}
+    };
+    try{
+      const spec=archReadDraft();fingerprint=archDraftFingerprint(spec);
+      const result=await archRequest('validate',{spec});
+      if(!current())return;
+      archRenderModelDiagram(result);
+      if($('arch-model-diagram').querySelector('svg'))
+        note.textContent='Live draft preview · generated from resolved parameters. Apply remains explicit.';
+    }catch(e){
+      if(!current())return;
+      archRenderModelDiagram(null);
+      note.textContent='No valid live diagram: '+e.message;
+    }
+  },260);
+}
 function archRenderModelDiagram(result){
   const host=$('arch-model-diagram'),button=$('arch-download-svg'),note=$('arch-diagram-note');
-  host.replaceChildren();button.disabled=true;
+  host.replaceChildren();host.classList.remove('is-updating');host.setAttribute('aria-busy','false');button.disabled=true;
   const manifest=result?.manifest,m=manifest?.spec?.model;
   const q=manifest?.implementation?.config,c=manifest?.resolved_components;
   if(!m || (!q&&!c) || !manifest?.plan?.trainable){
-    note.textContent=result?'Only validated executable graphs have structural diagrams. Preview metadata is not an implemented model.':'Resolve and validate the model to generate its structural diagram.';
+    note.textContent=result?'Only validated executable graphs have structural diagrams. Preview metadata is not an implemented model.':'Live diagram updates when architecture parameters change.';
     return;
   }
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),W=360,X=180;
@@ -4211,11 +4248,11 @@ function archRenderModelDiagram(result){
   note.textContent='Generated from the resolved configuration. Repeated identical layers are grouped; residual paths and tensor dimensions are shown.';
 }
 $('arch-download-svg').onclick=()=>{
-  const svg=$('arch-model-diagram').querySelector('svg');if(!svg)return;
+  const svg=$('arch-model-diagram').querySelector('svg');if(!svg||$('arch-download-svg').disabled)return;
   const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'}));
   const link=document.createElement('a');link.href=url;link.download='tensornets-model-architecture.svg';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
-function archRenderAnalysis(){
+function archRenderAnalysis({keepDiagram=false}={}){
   const result=archStudio.analysis,estimate=result?.estimate||{},plan=result?.plan||{},manifest=result?.manifest||{};
   const pill=$('arch-draft-pill'),compatible=$('arch-compatible');
   pill.textContent=result?(trainingDirty?'Analyzed draft':'Resolved specification'):(trainingDirty?'Unapplied · not analyzed':'Not analyzed');
@@ -4237,11 +4274,12 @@ function archRenderAnalysis(){
   }
   $('arch-strategy').textContent=result?(plan.strategy||'No compatible strategy'):'A validated plan will appear here.';
   archRenderTopology(plan);
-  archRenderModelDiagram(result);
+  if(!keepDiagram)archRenderModelDiagram(result);
   $('arch-plan-json').textContent=result?JSON.stringify({manifest,plan},null,2):'No resolved plan';
   archRenderButtons()
 }
 function archAcceptAnalysis(result,{apply=false,dirty=archStudio.dirty}={}){
+  archCancelLiveDiagram();
   if(apply&&result?.spec)archWriteDraft(result.spec);
   renderRecipe();archStudio.analysis=result;archStudio.analyzed=archDraftFingerprint(archStudio.draft);archStudio.dirty=dirty;archRenderAnalysis();
 }
@@ -4302,13 +4340,28 @@ function archRenderComponentControls(){
   }
 }
 archRenderComponentControls();
+function archUpdateNumberDraft(el){
+  const draft=archReadDraft(),path=el.dataset.archPath;
+  const optional=path==='model.n_kv_heads'||path.startsWith('model.components.');
+  const value=el.value===''?(optional?undefined:null):Number(el.value);
+  if(archGet(draft,path)===value)return;
+  archSet(draft,path,value);
+  if(path==='tokenizer.vocab_size')archSet(draft,'model.vocab_size',value);
+  archWriteDraft(draft,false);
+  archSetDraftDirty();archStatus('Specification changed. Analyze to validate.');
+}
+$('page-training').addEventListener('input',e=>{
+  const el=e.target.closest('input[type="number"][data-arch-path]');
+  if(!el)return;
+  try{archUpdateNumberDraft(el)}catch(err){archStatus(err.message,true)}
+});
 $('page-training').addEventListener('change',e=>{
   const el=e.target.closest('[data-arch-path]');if(!el)return;
   try{
+    if(el.type==='number'){archUpdateNumberDraft(el);return}
     const draft=archReadDraft(),path=el.dataset.archPath,old=archGet(draft,path);
     let value=el.type==='checkbox'?el.checked:el.value;
-    if(el.type==='number')value=el.value===''?undefined:Number(el.value);
-    else if(path.startsWith('model.components.')&&value==='')value=undefined;
+    if(path.startsWith('model.components.')&&value==='')value=undefined;
     else if(path.startsWith('model.components.')&&['true','false'].includes(value))value=value==='true';
     if(path==='backend'&&value==='transformers'){
       draft.topology='dense';draft.experts=[];draft.model.arch_type='qwen3';delete draft.model.components;
@@ -4370,10 +4423,16 @@ $('arch-load-active').onclick=()=>archLoadProfile(null);
 $('arch-load-revision').onclick=()=>{const r=$('arch-revision').value;if(archStudio.selected&&r)archLoadProfile(archStudio.selected+'@'+r)};
 $('arch-refresh-registry').onclick=()=>archRun(async()=>{await archRefreshList();archStatus('Registry refreshed; current draft kept.')});
 $('arch-analyze').onclick=()=>archRun(async()=>{
-  const spec=archReadDraft();archStudio.draft=spec;
+  archCancelLiveDiagram();
   archStudio.analysis=null;archStudio.analyzed=null;archRenderAnalysis();
-  const detail=await archRequest('validate',{spec});
-  archAcceptAnalysis(detail,{apply:true});archRenderFields();archStatus(detail?.plan?.trainable?'Architecture valid and trainable.':'Architecture resolved for inspection only; review planner compatibility.')
+  try{
+    const spec=archReadDraft();archStudio.draft=spec;
+    const detail=await archRequest('validate',{spec});
+    archAcceptAnalysis(detail,{apply:true});archRenderFields();archStatus(detail?.plan?.trainable?'Architecture valid and trainable.':'Architecture resolved for inspection only; review planner compatibility.')
+  }catch(e){
+    archRenderModelDiagram(null);
+    $('arch-diagram-note').textContent='No valid live diagram: '+e.message;throw e;
+  }
 });
 for(const [id,action] of [['arch-create','create'],['arch-edit','edit']]){
   $(id).onclick=()=>archRun(async()=>{

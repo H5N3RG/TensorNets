@@ -421,6 +421,11 @@
       </form>
     </div>
     <div class="arch-results">
+      <div class="card arch-diagram-card">
+        <div class="arch-title"><h2>Model architecture</h2><button id="arch-download-svg" type="button" class="subtle" disabled>SVG</button></div>
+        <p id="arch-diagram-note" class="small muted" role="status">Live diagram updates when architecture parameters change.</p>
+        <div id="arch-model-diagram" class="arch-model-diagram" aria-label="Model architecture diagram" aria-busy="false"></div>
+      </div>
       <div class="card">
         <div class="arch-title"><h2>Validation &amp; estimate</h2><span id="arch-compatible" class="pill warn">Not analyzed</span></div>
         <p id="arch-plan-reason" class="small muted">Analyze a specification to see compatibility and parameter estimates.</p>
@@ -436,11 +441,6 @@
         <p id="training-dirty" class="pill warn" hidden>Unapplied changes</p>
         <button class="primary" type="button" id="arch-use" disabled>Apply Configuration</button>
         <p class="small muted">Applies architecture and training parameters together. Dataset selection is saved separately below; no jobs are started. Incompatible architectures cannot be applied.</p>
-      </div>
-      <div class="card arch-diagram-card">
-        <div class="arch-title"><h2>Model architecture</h2><button id="arch-download-svg" type="button" class="subtle" disabled>SVG</button></div>
-        <p id="arch-diagram-note" class="small muted">Resolve and validate the model to generate its structural diagram.</p>
-        <div id="arch-model-diagram" class="arch-model-diagram" aria-label="Model architecture diagram"></div>
       </div>
       <div class="card">
         <h2>Training topology</h2>

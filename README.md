@@ -548,7 +548,7 @@ event turns per user message. A manual message resets the bound and suspension.
 `/api/arch` coordinator contract shared by the GUI, CLI and agent harness. It
 provides built-in profiles, a JSON/field editor, immutable saved revisions
 (`name@revision`), shape validation, analytic parameter counts, approximate
-resource requirements, a generated/downloadable SVG model diagram and a separate dependency/partition visualization. The diagram is generated from the resolved manifest, groups identical layers, shows residual paths and structural dimensions, and is invalidated when the architecture changes. Preview-only configurations are not presented as executable model graphs. Validation and
+resource requirements, a generated/downloadable SVG model diagram and a separate dependency/partition visualization. The diagram is generated from the resolved manifest, groups identical layers, shows residual paths and structural dimensions, and updates live in the upper-right card after a short debounce while fields or Source JSON are edited. The read-only resolver preview never applies a training draft; stale results cannot replace a newer diagram and invalid drafts show a diagnostic instead of a stale graph. Preview-only configurations are not presented as executable model graphs. Validation and
 planning never allocate model tensors. Saving a design is not activating or
 training it; **Apply Configuration** atomically validates and applies the
 architecture and training recipe through `POST /api/training`, without

@@ -225,10 +225,64 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                 page.locator("#arch-download-svg").click()
             assert downloaded.value.suggested_filename.endswith(".svg")
             assert b"Q/K headwise RMSNorm" in downloaded.value.path().read_bytes()
-            # Size and layer edits invalidate the graph until the resolver runs.
-            page.locator('[data-arch-path="model.n_layers"]').fill("3")
-            page.locator('[data-arch-path="model.n_layers"]').press("Tab")
+            # Live resolver does not require blur or an explicit Analyze click.
+            assert page.locator(".arch-results > .card").first.locator("#arch-model-diagram").count()==1
+            layers=page.locator('[data-arch-path="model.n_layers"]')
+            # Deliberately delay one valid resolver response; the next edit
+            # must win even if the earlier response completes later.
+            page.evaluate("""() => {
+              const original=window.fetch.bind(window);
+              window.fetch=async (url,options)=>{
+                const response=await original(url,options);
+                if(String(url).includes('/api/arch') && options?.body){
+                  const body=JSON.parse(options.body);
+                  if(body.action==='validate' && body.spec?.model?.n_layers===7){
+                    window.delayedSvgStarted=true;
+                    await new Promise(resolve=>setTimeout(resolve,900));
+                    window.delayedSvgFinished=true;
+                  }
+                }
+                return response;
+              };
+            }""")
+            layers.fill("7")
+            page.wait_for_function("window.delayedSvgStarted===true")
+            layers.fill("3")
+            page.wait_for_function("document.querySelector('#arch-model-diagram svg')?.textContent.includes('Layer 1–3') && !document.querySelector('#arch-download-svg').disabled")
+            assert layers.evaluate("el => el === document.activeElement")
+            page.wait_for_function("window.delayedSvgFinished===true")
+            assert "Layer 1–3" in svg.text_content()
+            assert "Layer 1–7" not in svg.text_content()
+            assert page.locator("#arch-use").is_disabled()
+            assert server_state.settings["training"]["model"]["arch_type"]!="qwen3"
+            # Invalid widths must clear the old SVG and prevent exporting it.
+            width=page.locator('[data-arch-path="model.d_model"]')
+            width.fill("385")
+            page.wait_for_function("document.querySelector('#arch-diagram-note').textContent.includes('No valid live diagram')")
+            assert svg.count()==0
             assert page.locator("#arch-download-svg").is_disabled()
+            width.fill("384")
+            page.wait_for_function("document.querySelector('#arch-model-diagram svg')?.textContent.includes('Layer 1–3')")
+            assert page.locator("#arch-download-svg").is_enabled()
+            with page.expect_download() as downloaded_live:
+                page.locator("#arch-download-svg").click()
+            assert "Layer 1–3" in downloaded_live.value.path().read_text()
+            # Source JSON is also live. A malformed edit must not leave the
+            # last good SVG looking current; repairing the draft redraws it.
+            page.locator("#arch-json-details summary").click()
+            source=page.locator("#arch-json")
+            original=source.input_value()
+            source.fill("{")
+            page.wait_for_function("document.querySelector('#arch-diagram-note').textContent.includes('No valid live diagram')")
+            assert svg.count()==0 and page.locator("#arch-download-svg").is_disabled()
+            draft=json.loads(original)
+            draft["model"]["n_layers"]=4
+            source.fill(json.dumps(draft))
+            page.wait_for_function("document.querySelector('#arch-model-diagram svg')?.textContent.includes('Layer 1–4')")
+            source.fill(original)
+            page.wait_for_function("document.querySelector('#arch-model-diagram svg')?.textContent.includes('Layer 1–3')")
+            assert page.locator("#arch-use").is_disabled()
+            # Manual validation remains separate from the read-only preview.
             page.locator("#arch-analyze").click()
             page.wait_for_function("archStudio.analysis?.spec?.model?.n_layers === 3 && !archStudio.busy")
             assert "Layer 1–3" in svg.text_content()
