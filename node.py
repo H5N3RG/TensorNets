@@ -409,7 +409,7 @@ def run(job):
         elapsed = max(.001, time.monotonic() - training_started)
         rate = max(0, s-first_step) / elapsed
         print(f"TRAIN {label} · Step {s}/{n} · Loss {l:.5f}", flush=True)
-        return call("/api/progress", {"name": a.name, "job": label, "step": s, "total": n, "loss": l,
+        return call("/api/progress", {"name": a.name, "job": label, "job_id": job.get("job_id"), "event_id": job.get("event_id"), "step": s, "total": n, "loss": l,
                                       "elapsed_s": round(elapsed, 2), "tokens_s": round(rate*batch_size*ctx_len*grad_accum, 1),
                                       "eta_s": round((n-s)/rate, 1) if rate else None})
 

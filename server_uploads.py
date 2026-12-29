@@ -314,6 +314,7 @@ class UploadRequestParser(HTTPRequestParser):
         self._transfer_last = 0
         self._transfer_reported = 0
         self._transfer_run_id = None
+        self._transfer_job_id = None
         self._transfer_worker = "Coordinator"
         self._transfer_id = secrets.token_hex(6)
 
@@ -331,7 +332,7 @@ class UploadRequestParser(HTTPRequestParser):
             return
         try:
             server_state.event(self._transfer_worker, message, level, category="transfer", code=code,
-                               run_id=self._transfer_run_id,
+                               run_id=self._transfer_run_id, job_id=self._transfer_job_id,
                                details={"transfer_id": self._transfer_id, "direction": "receive",
                                         **eventlog.transfer_fields(done, None if self.chunked else self.content_length, self._transfer_started)})
         except Exception:
@@ -390,8 +391,11 @@ class UploadRequestParser(HTTPRequestParser):
                 job = server_state.active.get(claimed)
                 pref = server_state.settings.get("workers", {}).get(claimed, {})
                 peer = req.headers.get("X-Peer-Id", "")
+                eid = req.headers.get("X-TNS-Event-Id")
                 if job and job.get("run_id") == self._transfer_run_id and (not peer or pref.get("peer_id") == peer):
                     self._transfer_worker = claimed
+                    if eid and eid == job.get("event_id"):
+                        self._transfer_job_id = job.get("job_id")
             elif kind == "federation":
                 self._transfer_run_id = _FED_UPLOAD.fullmatch(path).group(1)
             self._transfer_event("wire_receive_start", "Coordinator accepted authenticated upload headers", 0)

@@ -352,7 +352,7 @@ class UiSanityTest(unittest.TestCase):
         for needle in (
             'data-page="training"', 'id="page-training"', 'id="training-preset"', 'id="training-recipe"',
             'id="arch-studio-experts"', 'id="arch-add-expert"', 'id="training-saved-hash"', 'id="arch-use"',
-            'id="steps-override"', 'id="load-sample"', 'id="arch-experts"',
+            'id="steps-override"', 'id="load-sample"', 'id="job-list"', 'id="job-detail-card"',
             "/api/schema", "/api/presets", "/api/training", "/api/arch", "/api/samples", "/api/corpus/sample",
             "Broker Index", "Load starter corpus",
         ):

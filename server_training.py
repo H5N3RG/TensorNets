@@ -21,6 +21,7 @@ import corpus_tokens
 import dataset
 import inference
 import job_events
+import eventlog
 import server_state
 import tokenizer
 
@@ -455,17 +456,20 @@ def merge_device():
 
 
 def merge(run_id):
+    def report(message, level="INFO", *, code="", details=None):
+        server_state.event("Merge", message, level, category="merge", code=code,
+                           details=details, run_id=run_id, job_id=server_state.merge_event_id)
     try:
         server_state.result.clear()
         mdev, mprec = merge_device()
         mprec_resolved, mnote = core.resolve_precision(mprec, mdev)
-        server_state.event("Merge", f"Merge and evaluation on {mdev} ({core.backend_of(mdev)}), precision {mprec_resolved}" + (f" ({mnote})" if mnote else ""))
+        report(f"Merge and evaluation on {mdev} ({core.backend_of(mdev)}), precision {mprec_resolved}" + (f" ({mnote})" if mnote else ""))
         server_state.result["device"] = mdev
         meta = load_run_meta(run_id)
         training = meta["training"]
         dense = not training["experts"]
         server_state.result["status"] = "Evaluating dense model …" if dense else "Evaluating experts …"
-        server_state.event("Merge", "Evaluating and exporting dense weights" if dense else "Evaluating experts against the trunk")
+        report("Evaluating and exporting dense weights" if dense else "Evaluating experts against the trunk", code="evaluation_start")
         factory=core.ModelFactory(training,meta.get("architecture_manifest"))
         rdir = run_dir_for(run_id)
         n_experts = len(training["experts"])
@@ -501,7 +505,7 @@ def merge(run_id):
             b = core.evaluate(lambda x: factory.forward(trunk, x, [e]), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
             # Keep legacy response keys for compatibility with existing panels.
             gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
-            server_state.event("Merge", f"Expert {i}: Loss {a:.4f} → {b:.4f}; {'accepted' if b < a else 'rejected'}")
+            report(f"Expert {i}: Loss {a:.4f} → {b:.4f}; {'accepted' if b < a else 'rejected'}", code="expert_gate", details={"slot":i,"without":a,"with":b,"accepted":b<a})
             if b < a:
                 good.append(e)
                 good_slots.append(i)
@@ -511,7 +515,7 @@ def merge(run_id):
         router = None
         if len(good) > 1:
             server_state.result["status"] = "Training router …"
-            server_state.event("Merge", "Training router for accepted experts")
+            report("Training router for accepted experts", code="router_start")
             core.seed_all(seed)
             router = factory.create("router",accepted=len(good)).to(mdev)
             core.train(
@@ -520,7 +524,7 @@ def merge(run_id):
                 tr,
                 hp["steps"]["router"],
                 mdev,
-                lambda s, n, l: curve("router", s, l),
+                lambda s, n, l: (curve("router", s, l, run_id=run_id, job_id=server_state.merge_event_id, progress={"total":n}), report(f"Router step {s}/{n}", code="step", details={"step":s,"total":n,"loss":l})),
                 lr=hp["lr"]["router"],
                 size=hp["batch_size"]["router"],
                 ctx_len=ctx_len,
@@ -532,6 +536,8 @@ def merge(run_id):
                 warmup_steps=hp.get("warmup_steps", 0),
                 min_lr_ratio=hp.get("min_lr_ratio", 1.0),
             )
+        server_state.result["status"] = "Validating model variants …"
+        report("Validating model variants", code="validation_start")
         server_state.result["stamm"] = core.evaluate(lambda x: factory.forward(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         server_state.result["merged"] = core.evaluate(lambda x: factory.forward(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed) if n_experts else server_state.result["stamm"]
         base = rdir / "baseline.pt"
@@ -544,6 +550,8 @@ def merge(run_id):
             ).eval().to(mdev)
             tr_m, exps, rtr = factory.parts(m)
             server_state.result["baseline"] = core.evaluate(lambda x: factory.forward(tr_m, x, exps, rtr), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        server_state.result["status"] = "Exporting Safetensors …"
+        report("Exporting Safetensors", code="export_start")
         server_state.result["snapshot"] = inference.export_merged(
             rdir / "merged.safetensors",
             trunk,
@@ -572,13 +580,13 @@ def merge(run_id):
             "accepted_experts": good_slots,
             "summary": server_state.result["status"],
         })
-        server_state.event("Merge", server_state.result["status"])
+        report(server_state.result["status"], code="export_done")
     except Exception as ex:
         server_state.result["status"] = f"Error: {ex}"
-        server_state.event("Merge", str(ex), "ERROR")
+        report(str(ex), "ERROR", code="merge_failed")
 
 
-def curve(name, step, loss, run_id=None):
+def curve(name, step, loss, run_id=None, *, job_id=None, progress=None):
     with server_state.lock:
         c = server_state.curves.setdefault(name, [])
         if c and step <= c[-1][0]:
@@ -595,6 +603,8 @@ def curve(name, step, loss, run_id=None):
                 "name": str(name),
                 "step": int(step),
                 "loss": round(float(loss), 6),
+                **({"job_id": job_id} if job_id else {}),
+                **eventlog.safe_details({k:v for k,v in (progress or {}).items() if k in ("total","tokens_s","elapsed_s","eta_s")}),
             })
     except Exception:
         pass
@@ -618,9 +628,16 @@ def merge_job(run_id, event_id=None, pipeline_id=None):
         merge_err = str(ex)
     finally:
         with server_state.lock:
+            results = {key + "_loss": server_state.result[src] for key, src in
+                       (("trunk", "stamm"), ("merged", "merged"), ("baseline", "baseline"))
+                       if src in server_state.result and not merge_err}
+            if not merge_err:
+                results["accepted_experts"] = sum(bool(g.get("ok")) for g in server_state.result.get("gate", []))
+                results["evaluated_experts"] = len(server_state.result.get("gate", []))
             server_state.merge_running = False
             server_state.merge_event_id = None
-    job_events.finish(event_id, "failed" if merge_err else "completed", run_id=run_id, message=merge_err or status_str)
+            job_events.finish(event_id, "failed" if merge_err else "completed", run_id=run_id,
+                              message=merge_err or status_str, **results)
     advance_pipeline(completed_job={"type": "merge", "run_id": run_id, "pipeline_id": pipeline_id}, error=merge_err)
 
 
@@ -654,25 +671,28 @@ def cancel_queued_job(job, reason):
 
 def _handle_upload_stream(rdir, run_id, training, name):
     import server_uploads
+    from flask import request
 
     if name not in allowed_upload_names(training):
         return {"error": f"Invalid upload artifact name: {name}"}, 400
+    reported_event = request.headers.get("X-TNS-Event-Id")
+    with server_state.lock:
+        matched = _matching_job_checkpoint_locked(run_id, name, reported_event)
+        upload_job_id = matched.get("job_id") if matched and reported_event else None
     limit = server_uploads.checkpoint_limit()
     started = time.monotonic()
-    server_state.event("Coordinator", f"Copying buffered checkpoint {name} to temporary file", category="checkpoint", code="disk_stage_start", run_id=run_id)
+    server_state.event("Coordinator", f"Copying buffered checkpoint {name} to temporary file", category="checkpoint", code="disk_stage_start", run_id=run_id, job_id=upload_job_id)
     try:
         with server_uploads.receive_to_temp(rdir, name, limit) as received:
             tmp = received["path"]
-            server_state.event("Coordinator", f"Checkpoint {name} staged; checking envelope and architecture", category="checkpoint", code="validate_start", run_id=run_id,
+            server_state.event("Coordinator", f"Checkpoint {name} staged; checking envelope and architecture", category="checkpoint", code="validate_start", run_id=run_id, job_id=upload_job_id,
                                details={"bytes_total": received["size"], "elapsed_s": round(time.monotonic()-started,2), "sha256": received["sha256"]})
             validation_started = time.monotonic()
             meta, _ = core.inspect_checkpoint_file(tmp)
             _verify_upload_checkpoint(meta, run_id, training, name)
             del meta
-            server_state.event("Coordinator", f"Checkpoint {name} validation passed; committing to run", category="checkpoint", code="validate_done", run_id=run_id,
+            server_state.event("Coordinator", f"Checkpoint {name} validation passed; committing to run", category="checkpoint", code="validate_done", run_id=run_id, job_id=upload_job_id,
                                details={"elapsed_s": round(time.monotonic()-validation_started,2)})
-            from flask import request
-            reported_event = request.headers.get("X-TNS-Event-Id")
             with server_state.lock:
                 matching = _matching_job_checkpoint_locked(run_id, name, reported_event)
                 if reported_event and matching is None:
@@ -682,12 +702,12 @@ def _handle_upload_stream(rdir, run_id, training, name):
                     matching["checkpoint_committed"] = True
             size = received["size"]
     except server_uploads.UploadError as ex:
-        server_state.event("Coordinator", f"Checkpoint {name} upload failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id)
+        server_state.event("Coordinator", f"Checkpoint {name} upload failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id, job_id=upload_job_id)
         return ex.body(), ex.code
     except Exception as ex:
-        server_state.event("Coordinator", f"Checkpoint {name} validation or commit failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id)
+        server_state.event("Coordinator", f"Checkpoint {name} validation or commit failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id, job_id=upload_job_id)
         raise
-    server_state.event("Coordinator", f"Weights uploaded: {name} ({size:,} Bytes); atomically saved", category="checkpoint", code="commit_done", run_id=run_id,
+    server_state.event("Coordinator", f"Weights uploaded: {name} ({size:,} Bytes); atomically saved", category="checkpoint", code="commit_done", run_id=run_id, job_id=upload_job_id,
                        details={"bytes_total": size, "elapsed_s": round(time.monotonic()-started,2)})
     return {}, 200
 
@@ -795,7 +815,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
                 return {"error": "Wait for running jobs to finish"}, 409
             rid = server_state.active_run_id
             _assert_run_corpus_unchanged(rid, load_run_meta(rid)["training"])
-            event_id = job_events.begin("merge", run_id=rid, type="merge")
+            event_id = job_events.begin("merge", run_id=rid, type="merge", dense=dense, pipeline_id=pipeline_id)
             server_state.merge_running = True
             server_state.merge_event_id = event_id
         server_state.event("Coordinator", "Dense evaluation/export started" if dense else "Merge started")
@@ -982,7 +1002,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             return {"error": "Worker or merge is busy"}, 409
         if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
             return {"error": "This part of the model is already training"}, 409
-        event_id = job_events.begin("training", job_id=job_id, run_id=rid, node=name, type=typ, slot=slot)
+        event_id = job_events.begin("training", job_id=job_id, run_id=rid, node=name, type=typ, slot=slot,
+                                    steps=steps, dense=dense, pipeline_id=pipeline_id, resume=job_payload["resume"])
         job_payload["event_id"] = event_id
         if pipeline_id:
             job_payload["pipeline_id"] = pipeline_id
@@ -1033,7 +1054,7 @@ def pipeline_snapshot():
 
 
 def _pipeline_terminal(pipe):
-    job_events.finish(pipe.get("event_id"), pipe["status"], run_id=pipe.get("run_id"), job_id=pipe.get("id"), message=pipe.get("error") or pipe.get("stage"))
+    job_events.finish(pipe.get("event_id"), pipe["status"], run_id=pipe.get("run_id"), job_id=pipe.get("id"), message=pipe.get("error") or pipe.get("stage"), completed_stages=len(pipe.get("completed_stages", [])))
 
 
 def stop_pipeline(reason="Stopped by user"):
@@ -1121,7 +1142,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         with server_state.lock:
             server_state.pipeline = {
                 "id": pid,
-                "event_id": job_events.begin("pipeline", job_id=pid, run_id=server_state.active_run_id),
+                "event_id": job_events.begin("pipeline", job_id=pid, run_id=server_state.active_run_id, total_stages=n_exp, experts=n_exp, experts_only=True, no_merge=True),
                 "status": "running",
                 "stage": "experts",
                 "run_id": server_state.active_run_id,
@@ -1160,7 +1181,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
     def _install_pipeline(body):
         server_state.pipeline = {
             "id": pid,
-            "event_id": job_events.begin("pipeline", job_id=pid, run_id=body.get("run_id")),
+            "event_id": job_events.begin("pipeline", job_id=pid, run_id=body.get("run_id"), total_stages=1+n_exp+int(not no_merge and any(st["type"]=="merge" for st in partition["stages"])), experts=n_exp, dense=not n_exp, no_merge=bool(no_merge or not any(st["type"]=="merge" for st in partition["stages"]))),
             "status": "running",
             "stage": "trunk",
             "run_id": body.get("run_id"),

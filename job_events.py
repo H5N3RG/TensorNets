@@ -132,3 +132,31 @@ def finish_pending_on_restart():
         conn.close()
     for eid in ids:
         finish(eid, "interrupted", message="Coordinator restarted; verify saved checkpoints/corpus before resuming.")
+
+
+def list_receipts(*, limit=25, before=None):
+    """Pending executions plus a bounded page of terminal receipts.
+
+    rowid is an insertion cursor, not a lifecycle identity. The same receipt
+    appears only once, and pending operations are never paginated away.
+    """
+    path = _root() / "agent_job_events.sqlite3"
+    if not path.is_file():
+        return [], [], None
+    conn = _connect(path.parent)
+    try:
+        # A single read transaction prevents a pending -> terminal transition
+        # from appearing in both collections (or disappearing between reads).
+        with conn:
+            conn.execute("BEGIN")
+            pending = conn.execute("SELECT payload FROM receipts WHERE status='pending' ORDER BY rowid DESC").fetchall()
+            sql = "SELECT rowid, payload FROM receipts WHERE status!='pending'"
+            args = []
+            if before is not None:
+                sql += " AND rowid < ?"
+                args.append(before)
+            rows = conn.execute(sql + " ORDER BY rowid DESC LIMIT ?", (*args, limit + 1)).fetchall()
+        next_cursor = rows[limit - 1][0] if len(rows) > limit else None
+        return [json.loads(row[0]) for row in pending], [json.loads(row[1]) for row in rows[:limit]], next_cursor
+    finally:
+        conn.close()

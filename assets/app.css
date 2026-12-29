@@ -2474,3 +2474,61 @@ body.tile-dragging-resize * {
 #training-recipe .field {gap:4px;}
 #training-recipe label:has(input[type="checkbox"]) {display:flex;flex-wrap:wrap;align-items:center;}
 #training-recipe input[type="checkbox"] {width:auto;}
+
+/* Overview is a fixed, stacked job console, not four resizable summary tiles. */
+.overview-stack {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start}
+.overview-stack>.card {min-width:0;margin:0}
+.job-detail[hidden] {display:none}
+.job-board .cardhead,.job-detail .cardhead {align-items:flex-start}
+.job-board .cardhead p,.job-detail .cardhead p {margin:3px 0 0;overflow-wrap:anywhere}
+.job-group {padding:12px 0;border-top:1px solid var(--line)}
+.job-group-heading {display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.job-group-heading h3 {font-size:14px}
+.job-empty {margin:5px 0}
+.job-row {width:100%;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.65fr) auto 14px;align-items:center;gap:12px;text-align:left;background:var(--surface2);border:1px solid var(--line);border-radius:11px;padding:11px 13px;margin:6px 0;min-width:0}
+.job-row.selected {border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 3px 0 var(--accent)}
+.job-row-left {display:flex;flex-direction:column;min-width:0}
+.job-row-meta,.job-row-progress {overflow-wrap:anywhere}
+.job-row .pill {justify-self:end;white-space:nowrap}
+.job-chevron {font-size:20px;line-height:1;text-align:right;color:var(--muted)}
+.job-pagination {display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.job-pagination .small {margin-right:auto}
+.job-pagination button {padding:6px 11px}
+.job-detail-heading {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.job-process {display:flex;list-style:none;padding:0;margin:18px 0 22px;gap:8px;flex-wrap:wrap}
+.job-stage {position:relative;display:flex;flex:1 1 105px;min-width:0;gap:5px;flex-direction:column;align-items:center;text-align:center;padding:11px 7px;border-radius:12px;border:1px solid var(--line);background:var(--surface2);font-size:13px;font-weight:650}
+.job-stage-dot {display:grid;place-items:center;width:25px;height:25px;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--muted)}
+.job-stage.done .job-stage-dot {background:var(--accent);color:var(--surface);border-color:var(--accent)}
+.job-stage.current {border-color:var(--accent);background:var(--accent-soft)}
+.job-stage.current .job-stage-dot {border:2px solid var(--accent);color:var(--accent)}
+.job-stage.failed {border-color:var(--error)}
+.job-stage.failed .job-stage-dot,.job-error {color:var(--error)}
+.job-stage.skipped {opacity:.67}
+.job-bar {margin:12px 0}
+.job-bar>div {display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.job-bar progress {width:100%;height:8px;accent-color:var(--accent);display:block;margin-top:8px}
+.job-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin:14px 0}
+.job-stats>div {padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--surface2);display:flex;flex-direction:column;gap:3px}
+.job-stats strong {font-size:18px}
+.job-charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin:16px 0}
+.job-chart {min-width:0;margin:0;border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--surface2)}
+.job-chart figcaption {display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.job-chart figcaption span {color:var(--accent);font-weight:650}
+.job-chart svg {display:block;width:100%;max-height:none;overflow:visible;margin-top:7px}
+.job-chart svg text {fill:var(--muted);font-size:10px}
+.job-gridline {stroke:var(--line);stroke-width:1}
+.job-chart-line {fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.job-chart-point {fill:var(--accent)}
+.job-result-row {display:grid;grid-template-columns:minmax(85px,.25fr) minmax(0,1fr) 70px;gap:12px;align-items:center;margin:10px 0}
+.job-result-row strong {text-align:right}
+.job-result-track {background:var(--surface2);border-radius:6px;height:14px;overflow:hidden}
+.job-result-track span {display:block;height:100%;background:var(--accent);border-radius:6px}
+.job-outcome {background:var(--surface2);border-radius:10px;padding:12px;overflow-wrap:anywhere}
+.job-recent summary {cursor:pointer;color:var(--muted);font-size:13px}
+.job-recent ul {list-style:none;padding:0;margin:8px 0;max-height:230px;overflow:auto}
+.job-recent li {display:flex;align-items:baseline;gap:10px;padding:6px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+@media(max-width:700px){.job-row {grid-template-columns:minmax(0,1fr) auto 12px;gap:6px}.job-row-progress{grid-column:1;grid-row:2}.job-row .pill{grid-column:2;grid-row:1 / 3}.job-chevron{grid-column:3;grid-row:1 / 3}.job-stage{flex-basis:100px}.job-detail .cardhead{flex-wrap:wrap}.job-recent li{display:block}}
+.job-group-rows {max-height:300px;overflow:auto;padding-right:3px}
+.job-task {padding:9px 12px;border:1px solid var(--line);border-radius:11px;margin:8px 0}
+.job-detail {scroll-margin-top:96px}
+@media(max-width:700px){.job-process {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}

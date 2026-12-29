@@ -450,11 +450,13 @@ def test_wire_progress_is_observable_before_flask_checkpoint_validation(live, mo
     import time
     import eventlog
     monkeypatch.setattr(server_uploads, "TRANSFER_LOG_INTERVAL", 0)
+    eid="evt-"+"1"*32
+    monkeypatch.setattr(server_state,"active",{"wire-worker":{"job_id":"wire-job","event_id":eid,"run_id":"run-up","type":"trunk"}})
     data = checkpoint(extra_bytes=2_000_000)
     first = len(data) // 2
     with socket.create_connection(("127.0.0.1", live.port), timeout=5) as conn:
         header = (f"POST /api/runs/run-up/upload?name=trunk HTTP/1.1\r\nHost: localhost\r\n"
-                  f"X-Token: {live.headers['X-Token']}\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n")
+                  f"X-Token: {live.headers['X-Token']}\r\nX-TNS-Worker: wire-worker\r\nX-TNS-Event-Id: {eid}\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n")
         conn.sendall(header.encode() + data[:first])
         deadline = time.monotonic()+3
         while not any(e.get("code")=="wire_receive_progress" for e in live.structured) and time.monotonic()<deadline:
@@ -468,6 +470,8 @@ def test_wire_progress_is_observable_before_flask_checkpoint_validation(live, mo
     stages = [e.get("code") for e in live.structured]
     assert stages.index("wire_receive_start") < stages.index("wire_receive_progress") < stages.index("wire_receive_done") < stages.index("disk_stage_start") < stages.index("validate_start") < stages.index("commit_done")
     assert (live.rdir/"trunk.pt").read_bytes() == data
+    assert all(e.get("job_id")=="wire-job" for e in live.structured if e.get("code") in
+               {"wire_receive_start","wire_receive_progress","wire_receive_done","disk_stage_start","validate_start","commit_done"})
 
 
 def test_worker_upload_telemetry_matches_real_byte_count(live, monkeypatch):

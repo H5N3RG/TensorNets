@@ -178,7 +178,7 @@ The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (6
 
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:
 
-- **Overview:** Read-only run status, weight availability, loss, evaluation results, and worker status.
+- **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs.
 - **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, and explicit job controls in one workspace. Apply the configuration before starting a trunk, expert, baseline, or merge job.
 - **Training data:** Select a local source, upload a corpus or activate a prepared corpus, configure a remote mix, set the shared token budget and validation split, and optionally point to a compatible tokenizer file.
 - **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.

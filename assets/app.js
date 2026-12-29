@@ -325,7 +325,7 @@ function page(p) {
   document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);
   document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
   $('page-title').textContent=titles[p];
-  if(p==='overview'&&lastState)draw(lastState.curves);
+  if(p==='overview'&&lastState)refreshOverview();
   if(p==='network') {
     loadRadar(true).catch(()=>{});
     loadConfig(false).catch(e=>{if($('network-info'))$('network-info').textContent=e.message});
@@ -1174,40 +1174,160 @@ $('log-json').onclick=async()=>{
   }catch(e){$('log-state').textContent='Export: '+e.message}
 };
 setInterval(readLog,1500);
-function draw(cur) {
-  const cv=$('c');
-  if(!cv||cv.offsetParent===null)return;
-  const w=cv.width||800,h=cv.height||240;
-  const sig=curvesSignature(cur,w,h);
-  if(cv._lastCurveSig===sig)return;
-  cv._lastCurveSig=sig;
-  const x=cv.getContext('2d'),names=Object.keys(cur||{});
-  x.clearRect(0,0,w,h);
-  const bounds=curveBounds(cur);
-  if(!bounds.count) {
-    setHtmlIfChanged($('leg'),'No measurements yet. Train the trunk first.');
-    return;
-  }
-  const X=bounds.maxX,lo=bounds.minY,hi=bounds.maxY;
-  const span=hi-lo||0.01;
-  const maxPts=Math.max(w*2,400);
-  const cols=['#19a36a','#d29a35','#3b7dd8','#b4519a','#d45a4a','#7a8a84'];
-  for(let i=0;i<names.length;i++) {
-    const n=names[i],pts=downsampleCurve(cur[n],maxPts);
-    if(!pts.length)continue;
-    x.strokeStyle=cols[i%6];
-    x.lineWidth=2.5;
-    x.beginPath();
-    for(let k=0;k<pts.length;k++) {
-      const p=pts[k];
-      const px=10+(w-20)*p[0]/X;
-      const py=(h-15)-(h-30)*(p[1]-lo)/span;
-      if(k)x.lineTo(px,py);else x.moveTo(px,py);
-    }
-    x.stroke();
-  }
-  setHtmlIfChanged($('leg'),names.map((n,i)=>`<span style="color:${cols[i%6]};margin-right:12px">${esc(n)}: ${cur[n].at(-1)?.[1]}</span>`).join(''));
+// Overview: execution identity, not run/model name, owns the detail panel.
+let jobBoard={selected:null,listing:null,cursors:[null],page:0,listGeneration:0,detailGeneration:0,busy:false,lastDetail:null};
+const jobTerminal=j=>!['queued','running','pending'].includes(j.status);
+function jobTitle(j){
+  if(j.kind==='corpus')return 'Corpus acquisition';
+  if(j.kind==='pipeline')return j.experts_only?'Expert pipeline':'Training pipeline';
+  if(j.kind==='merge')return j.dense?'Evaluate & export':'Evaluate & merge';
+  if(j.type==='expert')return 'Expert '+j.slot;
+  if(j.type==='trunk')return j.dense?'Dense training':'Train trunk';
+  if(j.type==='baseline')return 'Baseline training';
+  return j.type||j.kind||'Job';
 }
+const jobStateLabels={queued:'Queued',pending:'Pending',running:'Running',completed:'Completed',failed:'Failed',cancelled:'Cancelled',stopped:'Stopped',interrupted:'Interrupted',underfilled:'Underfilled'};
+function jobPill(j){return '<span class="pill '+(j.status==='completed'?'good':j.status==='running'||j.status==='queued'?'warn':jobTerminal(j)?'job-error':'')+'">'+esc(jobStateLabels[j.status]||j.status)+'</span>'}
+const jobNumber=x=>typeof x==='number'&&Number.isFinite(x);
+const jobFmt=(x,d=3)=>jobNumber(x)?x.toLocaleString('en-US',{maximumFractionDigits:d}):'—';
+function jobBytes(n){if(!jobNumber(n))return '—';return n>=1e9?jobFmt(n/1e9,2)+' GB':n>=1e6?jobFmt(n/1e6,2)+' MB':jobFmt(n,0)+' B'}
+function jobDate(t){return jobNumber(t)?new Date(t*1000).toLocaleString():''}
+function jobDuration(t){if(!jobNumber(t)||t<0)return '—';const s=Math.floor(t);return (s>=3600?Math.floor(s/3600)+'h ':'')+(s>=60?Math.floor(s%3600/60)+'m ':'')+(s%60)+'s'}
+function jobProgress(j){
+  const p=j.progress||j;
+  if(j.kind==='training'&&jobNumber(p.step)&&jobNumber(p.total))return jobFmt(p.step,0)+' / '+jobFmt(p.total,0)+' steps'+(j.status==='running'&&j.phase&&j.phase!=='train_start'?' · '+workerPhase({busy:j}):'');
+  if(j.kind==='training'&&j.steps!=null)return jobFmt(j.steps,0)+' requested steps';
+  if(j.kind==='pipeline'&&jobNumber(j.completed_stages)&&jobNumber(j.total_stages))return j.completed_stages+' / '+j.total_stages+' stages';
+  if(j.kind==='corpus'&&jobNumber(j.clean_bytes))return jobBytes(j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):' clean text');
+  return j.phase?String(j.phase).replaceAll('_',' '):'';
+}
+function jobRow(j){
+  const selected=jobBoard.selected===j.event_id;
+  const meta=[j.node?workerLabel(j.node):null,j.run_id||j.corpus_id,jobDate(j.finished_at||j.created_at)].filter(Boolean).join(' · ');
+  return `<button type="button" class="job-row ${selected?'selected':''}" data-job-id="${esc(j.event_id)}" aria-expanded="${selected}" aria-controls="job-detail-card"><span class="job-row-left"><strong>${esc(jobTitle(j))}${j.resume?' <span class="small muted">(resume)</span>':''}</strong><span class="small muted job-row-meta">${esc(meta)}</span></span><span class="job-row-progress small">${esc(jobProgress(j))}${j.status==='running'&&j.online===false?' <span class="job-error">Worker offline</span>':''}</span>${jobPill(j)}<span aria-hidden="true" class="job-chevron">${selected?'▾':'›'}</span></button>`;
+}
+function renderJobBoard(){
+  const data=jobBoard.listing;if(!data)return;
+  const groups=[['Running',data.active.filter(j=>j.status==='running')],['Queued',data.active.filter(j=>j.status!=='running')],['Finished',data.finished]];
+  const focus=document.activeElement?.dataset?.jobId;
+  const changed=setHtmlIfChanged($('job-list'),groups.map(([name,jobs])=>`<section class="job-group"><div class="job-group-heading"><h3>${name}</h3><span class="pill">${jobs.length}</span></div>${jobs.length?'<div class="job-group-rows">'+jobs.map(jobRow).join('')+'</div>':'<p class="small muted job-empty">No '+name.toLowerCase()+' jobs.</p>'}</section>`).join(''));
+  if(changed&&focus){const btn=[...$('job-list').querySelectorAll('[data-job-id]')].find(e=>e.dataset.jobId===focus);btn?.focus({preventScroll:true})}
+  $('job-newer').disabled=jobBoard.page===0;
+  $('job-older').disabled=data.next_cursor==null;
+  $('job-page-label').textContent='Finished history · page '+(jobBoard.page+1);
+  $('job-list-status').textContent='';
+}
+async function refreshJobList(force=false){
+  if($('page-overview').hidden||(!force&&jobBoard.busy))return;
+  const gen=++jobBoard.listGeneration;jobBoard.busy=true;
+  const before=jobBoard.cursors[jobBoard.page];
+  try{
+    const data=await api('/api/jobs?limit=15'+(before?'&before='+encodeURIComponent(before):''));
+    if(gen!==jobBoard.listGeneration)return;
+    if(!Array.isArray(data.active)||!Array.isArray(data.finished))throw Error('Job history not available');
+    jobBoard.listing=data;renderJobBoard();
+  }catch(e){if(gen===jobBoard.listGeneration)$('job-list-status').textContent=e.message}
+  finally{if(gen===jobBoard.listGeneration)jobBoard.busy=false}
+}
+function jobStageModel(j,d){
+  const codes=new Set(d.observed||[]),phase=j.phase||d.latest_phase||'',done=j.status==='completed',queued=j.status==='queued'||j.status==='pending';
+  let labels=[],index=0,skip=[];
+  if(j.kind==='training'){
+    labels=['Queued','Prepare','Train','Checkpoint','Transfer','Verify','Finished'];
+    const rank=c=>c==='job_completed'?6:/^(upload_ack|disk_stage|validate_|commit_)/.test(c)?5:/^(upload|wire_receive)/.test(c)?4:/^(optimizer_cpu|weights_cpu|serialize)/.test(c)?3:/^(step|train_start)/.test(c)?2:/^(job_started|job_config|shard|http_download|peer_|prepared_)/.test(c)?1:0;
+    index=Math.max(j.status==='running'?1:0,rank(phase),...[...codes].map(rank));
+    if(j.checkpoint_committed)index=Math.max(index,5);
+  }else if(j.kind==='merge'){
+    labels=['Evaluate experts','Router (if needed)','Validate','Export','Finished'];
+    if(j.dense)labels=['Prepare','Validate','Export','Finished'];
+    const m=j.dense?{evaluation_start:0,validation_start:1,export_start:2,export_done:3}:{evaluation_start:0,expert_gate:0,router_start:1,step:1,validation_start:2,export_start:3,export_done:4};
+    index=Math.max(0,...[...codes].map(c=>m[c]??0),/export/i.test(phase)?labels.length-2:/validat/i.test(phase)?labels.length-3:/router/i.test(phase)&&!j.dense?1:0);
+    if(!j.dense&&!codes.has('router_start')&&index>1)skip=[1];
+  }else if(j.kind==='pipeline'){
+    labels=[...(!j.experts_only?[j.dense?'Dense training':'Trunk training']:[]),...(j.experts||j.experts_only||phase==='experts'?['Experts'+(j.experts?' ('+j.experts+')':'')]:[]),...(!j.no_merge?['Evaluate & export']:[]),'Finished'];
+    if(phase==='experts')index=labels.findIndex(l=>l.startsWith('Experts'));
+    else if(phase==='merge')index=labels.findIndex(l=>l.startsWith('Evaluate'));
+    else if(phase==='done')index=labels.length-1;
+    index=Math.max(0,index);
+  }else if(j.kind==='corpus'){
+    labels=['Plan sources','Await workers','Acquire & prepare','Ready'];
+    index=phase==='waiting_workers'?1:phase==='acquiring'||phase==='retry_wait'?2:phase==='ready'?3:0;
+  }else labels=['Queued','Running','Finished'],index=queued?0:1;
+  if(done)index=labels.length-1;
+  const failed=jobTerminal(j)&&!done;
+  return {labels,index,skip,failed,queued,done};
+}
+function jobProcess(j,d){
+  const {labels,index,skip,failed,queued,done}=jobStageModel(j,d);
+  return `<ol class="job-process" aria-label="Execution process">${labels.map((l,i)=>{
+    const state=skip.includes(i)?'skipped':i<index||done?'done':i===index?(failed?'failed':queued?'waiting':'current'):'waiting';
+    const mark=state==='done'?'✓':state==='failed'?'!':state==='skipped'?'–':i+1;
+    return `<li class="job-stage ${state}" ${state==='current'?'aria-current="step"':''}><span class="job-stage-dot">${mark}</span><span>${esc(l)}</span><span class="small muted">${state==='done'?'Done':state==='current'?'In progress':state==='failed'?'Stopped here':state==='skipped'?'Skipped':'Waiting'}</span></li>`;
+  }).join('')}</ol>`;
+}
+function jobBar(label,done,total,unit=''){
+  if(!jobNumber(done)||!jobNumber(total)||total<=0)return '';
+  const pct=Math.max(0,Math.min(100,done/total*100));
+  const value=unit==='bytes'?jobBytes(done)+' / '+jobBytes(total):jobFmt(done,0)+' / '+jobFmt(total,0);
+  return `<div class="job-bar"><div><strong>${esc(label)}</strong><span class="small muted">${esc(value)} · ${jobFmt(pct,1)}%</span></div><progress aria-label="${esc(label)}" max="100" value="${pct}"></progress></div>`;
+}
+function jobChart(title,points,unit){
+  const pts=downsampleCurve((points||[]).filter(p=>jobNumber(p[0])&&jobNumber(p[1])),400);
+  if(!pts.length)return '';
+  const w=540,h=190,pad=43,r=14,t=14,b=31;
+  const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),xmin=Math.min(...xs),xmax=Math.max(...xs);let lo=Math.min(...ys),hi=Math.max(...ys);if(lo===hi){const delta=Math.max(.01,Math.abs(lo)*.05);lo-=delta;hi+=delta}
+  const x=v=>pad+(w-pad-r)*(v-xmin)/(xmax-xmin||1),y=v=>t+(h-t-b)*(hi-v)/(hi-lo||1);
+  const path=pts.map((p,i)=>(i?'L':'M')+x(p[0]).toFixed(2)+' '+y(p[1]).toFixed(2)).join(' ');
+  const ticks=[hi,(hi+lo)/2,lo].map(v=>`<line x1="${pad}" y1="${y(v)}" x2="${w-r}" y2="${y(v)}" class="job-gridline"/><text x="${pad-5}" y="${y(v)+4}" text-anchor="end">${esc(jobFmt(v,2))}</text>`).join('');
+  return `<figure class="job-chart"><figcaption><strong>${esc(title)}</strong><span>${esc(jobFmt(pts.at(-1)[1],3))} ${esc(unit)}</span></figcaption><svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(title)} over training steps">${ticks}<path d="${path}" class="job-chart-line"/><circle cx="${x(pts.at(-1)[0])}" cy="${y(pts.at(-1)[1])}" r="3" class="job-chart-point"/><text x="${pad}" y="${h-10}">${esc(jobFmt(xmin,0))}</text><text x="${w-r}" y="${h-10}" text-anchor="end">${esc(jobFmt(xmax,0))}</text><text x="${w/2}" y="${h-10}" text-anchor="middle">Step</text></svg></figure>`;
+}
+function jobResults(j,d){
+  const rows=[['Dense model',j.dense?j.merged_loss:null],['Trunk',!j.dense?j.trunk_loss:null],['Merged',!j.dense?j.merged_loss:null],['Baseline',j.baseline_loss]].filter(([,v])=>jobNumber(v));
+  if(!rows.length&&!(d.gate||[]).length)return j.kind==='merge'&&jobTerminal(j)?'<p class="muted small">No execution-specific validation metrics recorded.</p>':'';
+  const max=Math.max(0.01,...rows.map(([,v])=>v));
+  return '<h3>Validation results</h3><p class="small muted">Validation loss · lower is better</p><div class="job-result-bars">'+rows.map(([name,v])=>`<div class="job-result-row"><span>${esc(name)}</span><span class="job-result-track"><span style="width:${Math.max(0,v/max*100).toFixed(2)}%"></span></span><strong>${esc(jobFmt(v,4))}</strong></div>`).join('')+'</div>'+
+    ((d.gate||[]).length?'<div class="job-gates">'+d.gate.map(g=>`<p class="small">Expert ${esc(g.slot)} · ${esc(jobFmt(g.without,4))} → ${esc(jobFmt(g.with,4))} · <strong>${g.accepted?'Accepted':'Rejected'}</strong></p>`).join('')+'</div>':'');
+}
+function renderJobDetail(d){
+  const j=d.job,p=j.progress||{};
+  $('job-detail-title').textContent=jobTitle(j);
+  $('job-detail-meta').textContent=[j.node?workerLabel(j.node):null,j.run_id||j.corpus_id,j.job_id||j.event_id].filter(Boolean).join(' · ');
+  $('job-detail-status').textContent='';
+  const bars=jobBar('Training steps',p.step,p.total)+jobBar('Stages completed',j.completed_stages,j.total_stages)+jobBar('Clean data',j.clean_bytes,j.target_bytes,'bytes')+jobBar('Files processed',j.files_done,j.files_total);
+  const phaseDetail=j.phase_details||{}, tr=d.transfer&&String(d.transfer.phase).startsWith('wire_receive')?d.transfer:jobNumber(phaseDetail.bytes_done)&&jobNumber(phaseDetail.bytes_total)?{...phaseDetail,phase:j.phase}:d.transfer;
+  const transfer=tr?jobBar('Transfer · '+String(tr.phase||'').replaceAll('_',' '),tr.bytes_done,tr.bytes_total,'bytes'):'';
+  const tasks=(j.tasks||[]).filter(t=>t.worker&&t.status!=='complete').map(t=>'<div class="job-task"><strong>'+esc(workerLabel(t.worker))+'</strong> <span class="small muted">'+esc(t.phase||t.status)+'</span>'+jobBar('Download',t.downloaded_bytes,t.download_total,'bytes')+'</div>').join('');
+  const stats=[['Training loss',p.loss],['Tokens / s',p.tokens_s],['ETA (training)',jobNumber(p.eta_s)?jobDuration(p.eta_s):null],['Elapsed',jobNumber(j.created_at)?jobDuration((j.finished_at||Date.now()/1000)-j.created_at):null],['Documents',j.documents],['Tiles',j.tiles],['Raw data',jobNumber(j.raw_bytes)?jobBytes(j.raw_bytes):null],['Clean text',jobNumber(j.clean_bytes)?jobBytes(j.clean_bytes):null]].filter(([,v])=>v!=null);
+  const charts=jobChart(j.kind==='merge'?'Router training loss':'Training loss',d.loss,'')+jobChart('Throughput',d.speed,'tokens/s');
+  const finalNote=j.kind==='training'&&j.status==='completed'?(j.message||'Execution completed')+'. Training loss is not validation loss.':j.message||'';
+  const recentOpen=$('job-detail-content').querySelector('.job-recent')?.open;
+  const recent=(d.recent||[]).map(e=>`<li><span class="small muted">${esc(e.time?new Date(e.time).toLocaleTimeString():'')}</span><span>${esc(e.message)}</span></li>`).join('');
+  setHtmlIfChanged($('job-detail-content'),`<div class="job-detail-heading">${jobPill(j)}<span class="small muted">${esc(!jobTerminal(j)&&(d.latest_phase||j.phase)?String(d.latest_phase||j.phase).replaceAll('_',' '):jobDate(j.finished_at||j.created_at))}</span></div>${jobProcess(j,d)}${j.status==='running'&&j.online===false?'<p class="job-error">Worker heartbeat expired. The job remains running until the coordinator receives a terminal result.</p>':''}${bars}${transfer}${tasks}${stats.length?'<div class="job-stats">'+stats.map(([k,v])=>`<div><span class="small muted">${esc(k)}</span><strong>${esc(typeof v==='number'?jobFmt(v,4):v)}</strong></div>`).join('')+'</div>':''}${charts?'<div class="job-charts">'+charts+'</div>':j.kind==='training'?'<p class="small muted">No execution-specific training measurements recorded yet.</p>':''}${jobResults(j,d)}${finalNote?`<p class="job-outcome ${jobTerminal(j)&&j.status!=='completed'?'job-error':''}">${esc(finalNote)}</p>`:''}${recent?'<details class="job-recent"><summary>Recent execution events</summary><ul>'+recent+'</ul></details>':''}`);
+  if(recentOpen&&$('job-detail-content').querySelector('.job-recent'))$('job-detail-content').querySelector('.job-recent').open=true;
+}
+async function refreshJobDetail(force=false){
+  const id=jobBoard.selected;if(!id||$('page-overview').hidden)return;
+  if(!force&&(jobBoard.detailBusy||(jobBoard.lastDetail&&jobTerminal(jobBoard.lastDetail.job))))return;
+  const gen=++jobBoard.detailGeneration;jobBoard.detailBusy=true;
+  try{
+    const data=await api('/api/jobs/'+encodeURIComponent(id));
+    if(gen!==jobBoard.detailGeneration||id!==jobBoard.selected)return;
+    jobBoard.lastDetail=data;renderJobDetail(data);
+  }catch(e){if(gen===jobBoard.detailGeneration&&id===jobBoard.selected)$('job-detail-status').textContent=e.message}
+  finally{if(gen===jobBoard.detailGeneration)jobBoard.detailBusy=false}
+}
+function selectJob(id){
+  jobBoard.selected=id;jobBoard.detailGeneration++;jobBoard.detailBusy=false;jobBoard.lastDetail=null;
+  $('job-detail-card').hidden=!id;
+  renderJobBoard();
+  if(id){$('job-detail-title').textContent='Job details';$('job-detail-meta').textContent='';$('job-detail-status').textContent='Loading execution…';setHtmlIfChanged($('job-detail-content'),'');refreshJobDetail(true)}
+}
+$('job-list').addEventListener('click',e=>{const btn=e.target.closest('[data-job-id]');if(btn){selectJob(jobBoard.selected===btn.dataset.jobId?null:btn.dataset.jobId);if(jobBoard.selected)requestAnimationFrame(()=>$('job-detail-card').scrollIntoView({block:'nearest',behavior:'smooth'}))}});
+$('job-detail-close').onclick=()=>selectJob(null);
+$('job-refresh').onclick=()=>{refreshJobList(true);refreshJobDetail(true)};
+$('job-older').onclick=()=>{if(jobBoard.listing?.next_cursor!=null){jobBoard.cursors[++jobBoard.page]=jobBoard.listing.next_cursor;refreshJobList(true)}};
+$('job-newer').onclick=()=>{if(jobBoard.page>0){jobBoard.page--;refreshJobList(true)}};
+function refreshOverview(){if(!$('page-overview').hidden){refreshJobList();refreshJobDetail()}}
 function render(s) {
   modelControls(s);
   const list=Object.entries(s.nodes);
@@ -1250,30 +1370,13 @@ function render(s) {
   const localData=s.roles?.coordinator&&s.training?.corpus?.source!=='prepared';
   if($('upload-corpus'))$('upload-corpus').disabled=!localData;
   if($('load-sample'))$('load-sample').disabled=!localData||!!(samplesInfo&&!samplesInfo.samples?.[0]?.usable);
-  $('metric-online').textContent=list.filter(([,v])=>v.online).length;
-  $('metric-total').textContent=list.length+' registered';
-  $('metric-selected').textContent=list.filter(([,v])=>v.enabled).length;
-  $('metric-jobs').textContent=Object.keys(s.queued).length+list.filter(([,v])=>v.busy||v.corpus_busy).length+(s.merge_running?1:0);
-  $('metric-corpus').textContent=s.corpus_ready?'Ready':'Missing';
+  $('job-overview-meta').textContent=list.filter(([,v])=>v.online).length+'/'+list.length+' workers online · '+(s.corpus_ready?'Data ready':'Data missing');
   $('corpus-info').textContent=s.corpus_ready?'Training data ready':'No training corpus yet. Upload a UTF-8 text file larger than 20 KB or acquire files from a public URL list.';
   $('worker-count').textContent=list.length+' workers';
   renderRunControls(s);
-  renderArchitecture(s);
   trainingFromState(s);
-  draw(s.curves);
-setHtmlIfChanged($('quick-workers'),list.map(([n,v])=>`<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0"><b>${esc(workerLabel(n))}</b><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')} · ${esc(v.capabilities?.backend?String(v.capabilities.backend).toUpperCase():(v.device||'–'))}</span></div>`).join('')||'No workers yet. Remote workers appear here automatically after registration.');
 if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy||s.training?.experts?.length===0)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>${s.training?.experts?.length===0?'Dense · no slot required':'No slot'}</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button></div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
-const r=s.result;
-setHtmlIfChanged($('res'),(r.gate||[]).map(g=>`<div>Expert ${g.slot}: ${g.ohne.toFixed(3)} without, ${g.mit.toFixed(3)} with, <b>${g.ok?'accepted':'rejected'}</b></div>`).join('')+['stamm','merged','baseline'].filter(k=>r[k]!==undefined).map(k=>`<div><b>${{stamm:'Trunk only',merged:'Merged',baseline:'Centrally trained baseline'}[k]}:</b> ${r[k].toFixed(3)}</div>`).join('')||'Available after merging.');
-  const onlineCount=list.filter(([,v])=>v.online).length;
-  $('overview-workers-pill').textContent=onlineCount+'/'+list.length+' online';
-  $('overview-workers-pill').className='pill '+(onlineCount>0?'good':'');
-  const curveNames=Object.keys(s.curves||{}).filter(k=>(s.curves[k]||[]).length);
-  const lastCurve=curveNames.length?s.curves[curveNames[0]].at(-1):null;
-  $('overview-loss-pill').textContent=lastCurve?(curveNames[0]+' '+lastCurve[1]):'No curves';
-  const hasRes=Boolean((r.gate&&r.gate.length)||r.merged!==undefined||r.stamm!==undefined||r.baseline!==undefined);
-  $('overview-res-pill').textContent=r.merged!==undefined?('Merged '+r.merged.toFixed(3)):(hasRes?'Ready':'Pending');
-  $('overview-res-pill').className='pill '+(hasRes?'good':'');
+  refreshOverview();
 }
 function workerPhase(v){
   if(v.corpus_busy){const c=v.corpus_busy;return 'Corpus · '+(c.phase||'assigned').replaceAll('_',' ')+(c.download_total?' · '+Math.min(100,Math.round(100*(c.downloaded_bytes||0)/c.download_total))+'%':'')}
@@ -1293,24 +1396,6 @@ const clone=o=>JSON.parse(JSON.stringify(o));
 function slotOptions(s,selected) {
   const ex=(s.training&&s.training.experts)||(trainingSaved&&trainingSaved.training.experts)||[];
   return ex.map((e,i)=>`<option value="${i}" ${selected===i?'selected':''}>${i} · ${esc(e.name)} · width ${esc(e.width)}</option>`).join('')
-}
-function renderArchitecture(s){const ex=(s.training&&s.training.experts)||[];const n=ex.length;const g=$('arch-experts');
-const parts=['trunk',...ex.map((_,i)=>'expert'+i)];
-$('trunk').classList.toggle('done',s.files.includes('trunk'));
-$('model-count').textContent=parts.filter(f=>s.files.includes(f)).length+'/'+(n+1)+' weights';
-$('arch-diagram').setAttribute('aria-label',n?'Trunk and '+n+' expert'+(n===1?'':'s'):'Dense transformer');
-$('arch-trunk-label').textContent=n?'Trunk':'Dense model';
-const maxW=Math.max(1,...ex.map(e=>e.width));const key=JSON.stringify(ex);
-if(g.dataset.key!==key){g.dataset.key=key;const fs=n>8?8:11;
-g.innerHTML=ex.map((e,i)=>{const x=n===1?200:36+328*i/(n-1);const y=n>1&&i%2===1?44:30;const sw=(3+17*e.width/maxW).toFixed(1);
-const cx=(200+x)/2;const d=Math.abs(x-200)<1?`M200 112V${y+8}`:`M200 112Q${cx.toFixed(1)} 66 ${x.toFixed(1)} ${y+8}`;
-const label=n>6?`${i}`:`${i} · ${esc(e.name)}`;
-return `<path id="expert${i}" class="br" stroke-width="${sw}" d="${d}"><title>Slot ${i} · ${esc(e.name)} · width ${esc(e.width)}</title></path><text x="${x.toFixed(1)}" y="${y-8}" fill="currentColor" font-size="${fs}" text-anchor="middle">${label}</text>`+(n>6?'':`<text x="${x.toFixed(1)}" y="${y+2}" fill="currentColor" font-size="9" text-anchor="middle" opacity=".7">width ${esc(e.width)}</text>`)}).join('')}
-ex.forEach((_,i)=>{const el=$('expert'+i);if(el)el.classList.toggle('done',s.files.includes('expert'+i))});
-if(s.training) {
-  const m=s.training.model;
-  $('arch-summary').textContent=`Preset ${s.training.preset} · d_model ${m.d_model} · ${m.n_layers} layers · ${n} expert${n===1?'':'s'} · arch ${String(s.arch_hash||'').slice(0,12)}`
-}
 }
 function trainingSpec(t){
   return structuralSpec({schema_version:1,backend:'tns-native',topology:t.experts?.length===0?'dense':'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
@@ -1622,7 +1707,7 @@ async function tick() {
   if(ticking||document.hidden)return;
   ticking=true;
   try {
-    const s=await api('/api/state');
+    const s=await api('/api/state?include_curves=0');
     lastState=s;
     render(s);
     if(!configLoaded||!$('page-network').hidden)await loadConfig(false);
@@ -2959,9 +3044,7 @@ function normalizeRowSpans(desiredSpans) {
 
 function fireTileRevealHooks(card, isResize) {
   const key = card.dataset.collapsible || '';
-  if (key === 'overview-loss' && lastState) {
-    requestAnimationFrame(() => draw(lastState.curves || {}));
-  } else if (!isResize && key === 'net-index') {
+  if (!isResize && key === 'net-index') {
     loadBrokerIndex().catch(() => {});
   } else if (!isResize && key.startsWith('agent-') && !agentConfig) {
     loadAgentConfig().catch(() => {});
@@ -3013,8 +3096,6 @@ function evaluateTileScore(card, width, height) {
 
   if (visible && !prevVisible) {
     fireTileRevealHooks(card, false);
-  } else if (visible && prevVisible && (card.dataset.collapsible === 'overview-loss')) {
-    fireTileRevealHooks(card, true);
   }
 }
 

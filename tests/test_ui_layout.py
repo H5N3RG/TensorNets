@@ -30,7 +30,8 @@ def test_all_tiles_expanded_by_default_in_markup():
     assert 'data-default-expanded="false"' not in html
     assert '<div class="card-header" role="button" tabindex="0" aria-expanded="false">' not in html
     expanded_headers = html.count('<div class="card-header" role="button" tabindex="0" aria-expanded="true">')
-    assert expanded_headers >= 20
+    # Overview intentionally uses two fixed stacked cards, not resizable tiles.
+    assert expanded_headers >= 16
 
 
 def test_workspace_css_fills_edge_to_edge_and_anchors_dock():

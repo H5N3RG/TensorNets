@@ -51,7 +51,10 @@ def _status(jid,job):
 
 def _terminal(jid,job):
     _save(jid,job);_active.pop(jid,None)
-    s=job["state"];job_events.finish(s.get("event_id"),"completed" if s["status"]=="complete" else s["status"],message=s.get("message"),corpus_id=jid)
+    s=_status(jid,job)
+    job_events.finish(s.get("event_id"),"completed" if s["status"]=="complete" else s["status"],
+                      message=s.get("message"),corpus_id=jid,
+                      **{k:s.get(k) for k in ("clean_bytes","target_bytes","raw_bytes","documents","tiles","files_done","files_total")})
 
 def _finish(jid,job):
     tasks=job["tasks"]

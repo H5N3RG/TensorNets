@@ -20,6 +20,7 @@ import core
 import corpus_builder
 import inference
 import job_events
+import eventlog
 import pairing
 import radar
 import server_auth
@@ -549,7 +550,8 @@ class H:
                             "error": server_state.worker_errors.get(n, ""),
                         }
                     snap_run_id = server_state.active_run_id
-                    snap_curves = {k: list(v) for k, v in server_state.curves.items()}
+                    include_curves = q.get("include_curves") != "0"
+                    snap_curves = {k: list(v) for k, v in server_state.curves.items()} if include_curves else {}
                     snap_result = copy.deepcopy(server_state.result)
                     snap_jobs = copy.deepcopy(server_state.jobs)
                     snap_merge_running = server_state.merge_running
@@ -570,7 +572,7 @@ class H:
                 inf_models = inference.available(rdir) if rdir is not None and rdir.is_dir() else []
                 state_curves = snap_curves
                 curves_run_id = snap_run_id if snap_curves else None
-                if not snap_curves:
+                if include_curves and not snap_curves:
                     fallback_rid = (
                         snap_run_id
                         if (snap_run_id and rdir is not None and (rdir / server_state.METRICS_FILE).is_file())
@@ -851,10 +853,26 @@ class H:
                 d = json.loads(raw)
                 progress_run = None
                 with server_state.lock:
-                    pj = server_state.active.get(d.get("name")) or server_state.jobs.get(d.get("name"))
-                    if isinstance(pj, dict):
+                    name = d.get("name")
+                    pj = server_state.active.get(name)
+                    peer_id = request.headers.get("X-Peer-Id", "")
+                    if peer_id and not pj:
+                        name = next((wn for wn, wp in server_state.settings["workers"].items()
+                                     if wp.get("peer_id") == peer_id), name)
+                        pj = server_state.active.get(name)
+                    if d.get("job_id") or d.get("event_id"):
+                        if not pj or any(d.get(k) and d[k] != pj.get(k) for k in ("job_id","event_id")):
+                            return s.send({})  # late report for a previous execution
+                    if pj:
+                        if peer_id and server_state.settings["workers"].get(name, {}).get("peer_id") != peer_id:
+                            return s.send({"error": "Job progress identity mismatch"}, code=403)
+                        label = f"expert{pj.get('slot')}" if pj.get("type") == "expert" else pj.get("type")
+                        if d.get("job") != label:
+                            return s.send({})
                         progress_run = pj.get("run_id")
-                server_training.curve(d["job"], d["step"], d["loss"], run_id=progress_run)
+                        pj["progress"] = eventlog.safe_details({k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s") if k in d})
+                server_training.curve(d["job"], d["step"], d["loss"], run_id=progress_run,
+                                      job_id=(pj or {}).get("job_id"), progress=d)
                 server_state.event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN", category="training", code="step", details={k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s") if k in d}, run_id=progress_run, job_id=(pj or {}).get("job_id"))
                 with server_state.lock:
                     if d["name"] in server_state.nodes:
@@ -892,7 +910,9 @@ class H:
                             error = "Worker reported completion without a saved checkpoint"
                     job_events.finish(completed_job.get("event_id"), "failed" if error else "completed",
                                       extra_secrets=(request.headers.get("X-Peer-Secret", ""),),
-                                      message=str(error) if error else "Checkpoint saved and worker finished")
+                                      message=str(error) if error else "Checkpoint saved and worker finished",
+                                      checkpoint_committed=bool(completed_job.get("checkpoint_committed")) or not bool(error),
+                                      **(completed_job.get("progress") or {}))
                     server_state.active.pop(name, None)
                     if error:
                         server_state.worker_errors[name] = str(error)[:500]
@@ -1411,6 +1431,30 @@ def serve_asset(name):
 
 
 
+def api_jobs_list():
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    import server_jobs
+    try:
+        limit = int(request.args.get("limit", 25))
+        before = int(request.args["before"]) if "before" in request.args else None
+        if not 1 <= limit <= 100 or (before is not None and not 0 < before < 2**63):
+            raise ValueError()
+    except (ValueError, OverflowError):
+        return H().send({"error":"Invalid job history page"}, code=400)
+    return H().send(server_jobs.listing(limit, before))
+
+
+def api_job_detail(event_id):
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    import server_jobs
+    data = server_jobs.detail(event_id)
+    return H().send(data) if data is not None else H().send({"error":"Unknown job execution"}, code=404)
+
+
 def api_pipeline_state():
     err = server_auth._require_api_token()
     if err is not None:
@@ -1486,6 +1530,8 @@ def register_routes(app):
     app.add_url_rule('/api/connections/activate', methods=['POST'], view_func=api_connections_activate)
     app.add_url_rule('/api/connections/switch-role', methods=['POST'], view_func=api_connections_switch_role)
     app.add_url_rule('/api/connections/disconnect', methods=['POST'], view_func=api_connections_disconnect)
+    app.add_url_rule('/api/jobs', methods=['GET'], view_func=api_jobs_list)
+    app.add_url_rule('/api/jobs/<event_id>', methods=['GET'], view_func=api_job_detail)
     app.add_url_rule('/api/runs', methods=['GET'], view_func=api_runs_list)
     app.add_url_rule('/api/pipeline', methods=['GET'], view_func=api_pipeline_state)
     app.add_url_rule('/api/pipeline', methods=['POST'], view_func=api_pipeline_start)
