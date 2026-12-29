@@ -560,7 +560,9 @@
       <p id="infer-model-info" class="small muted" aria-live="polite">No trained model variants detected yet.</p>
       <div id="infer-model-details" class="small" aria-live="polite"></div>
       <details id="infer-history"><summary>Training history</summary><div id="infer-history-content" class="small muted">Select a trained model.</div></details>
-      <div class="controls"><button id="download-model" type="button" class="subtle">Download selected Safetensors</button></div>
+      <div class="controls"><button id="download-model" type="button" class="subtle">Download selected Safetensors</button><button id="infer-model-delete" type="button" class="subtle danger-action" disabled>Delete selected model</button></div>
+      <p id="infer-model-delete-reason" class="small muted"></p>
+      <p id="infer-model-delete-status" class="small muted" role="status"></p>
     </article>
     <article class="card infer-api-bar">
       <div><h2>OpenAI-Compatible API server</h2><p class="small muted" id="infer-api-url">/v1</p><p id="infer-api-note" class="small muted">External clients only. The local chat remains available.</p></div>

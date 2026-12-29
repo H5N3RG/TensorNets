@@ -82,7 +82,7 @@ def test_single_model_selector_actual_inference_and_remote_api(tmp_path, monkeyp
                     return reply(route, federated)
                 if path.startswith("/api/inference/") or path in ("/v1/models", "/v1/chat/completions", "/api/infer", "/api/model"):
                     method = route.request.method
-                    payload = route.request.post_data_json if method == "POST" else None
+                    payload = route.request.post_data_json if method in ("POST", "DELETE") else None
                     requests.append((path, payload))
                     res = client.open(url, method=method, headers={"X-Token": server_state.TOKEN}, json=payload)
                     return route.fulfill(status=res.status_code, headers=dict(res.headers), body=res.get_data())
@@ -194,6 +194,28 @@ def test_single_model_selector_actual_inference_and_remote_api(tmp_path, monkeyp
             assert boxes[0]["y"] < boxes[1]["y"] < boxes[2]["y"] < boxes[3]["y"]
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert any(path == "/api/federation/inference/models" for path, _ in requests)
+            # A local variant is deletable only after its exact metadata is loaded.
+            page.set_viewport_size({"width":1500,"height":940})
+            page.locator("#infer-run-select").select_option(historical)
+            selector.select_option(f"{historical}:merged")
+            page.wait_for_function("!document.querySelector('#infer-model-delete').disabled")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.locator("#infer-model-delete").click()
+            assert (run_root / historical / "merged.safetensors").is_file()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#infer-model-delete").click()
+            page.wait_for_function("document.querySelector('#infer-model-delete-status').textContent.includes('Deleted')")
+            assert not (run_root / historical / "merged.safetensors").exists()
+            assert (run_root / historical / "run.json").is_file()
+            assert (run_root / historical / "trunk.pt").is_file()
+            assert (run_root / active / "merged.safetensors").is_file()
+            assert f"{historical}:merged" not in selector.locator("option").evaluate_all("opts => opts.map(o => o.value)")
+            selector.select_option(f"{historical}:trunk")
+            page.wait_for_function("document.querySelector('#infer-model-delete-reason').textContent.includes('dependent expert')")
+            assert page.locator("#infer-model-delete").is_disabled()
+            page.locator("#infer-run-select").select_option("all")
+            selector.select_option(label="tensornets:merged · Alpha (remote)")
+            assert page.locator("#infer-model-delete").is_hidden()
             assert not errors, errors
         finally:
             browser.close()

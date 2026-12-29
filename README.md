@@ -190,7 +190,7 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.
 - **Network:** Discover peers, connect to coordinators or brokers, manage firewall, federation, private swarm and transport settings.
 - **Instance:** Local identity, Coordinator/Worker/Broker roles, hardware audit and compute/precision preferences.
-- **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
+- **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download and protected local model deletion). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
 - **Agent:** Configure providers, auth, behavior, tools and MCP. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
 
 The architecture and training recipe share one draft and one **Apply Configuration**
@@ -347,7 +347,14 @@ disable the Coordinator or authenticated internal panel/Harness inference.
 The external API switch is not a firewall; the panel and admin API retain
 their existing token protection. Technical details and history use the
 selected run's saved metadata and recorded metrics, not the current training
-draft. Remote models show their direct base URL, never receive the local token.
+draft. Remote models show their direct base URL, never receive the local token. Local model variants can be permanently deleted from the Model Manager after confirmation.
+The authenticated DELETE operation targets an exact run-qualified checkpoint
+and verifies the selected file revision; queued/running jobs, evaluation/inference
+and known federated leases block deletion. A trunk with dependent expert checkpoint
+files is protected until those experts are deleted. Merged Safetensors and baseline
+snapshots are independent. Deletion removes only the selected weight file from
+the coordinator, not run metadata, metrics, datasets, other variants or worker
+and temporary swarm caches. Remote models cannot be deleted through this panel.
 
 Connect **Open WebUI**, `curl`, or any OpenAI SDK by pointing the base URL to `http://<coordinator-ip>:8700/v1` and using the instance token as the API key:
 

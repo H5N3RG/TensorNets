@@ -1,5 +1,8 @@
 """OpenAI-compatible /v1/* inference endpoints and model resolution for TensorNets server."""
 import json
+import hashlib
+import re
+import stat
 import secrets
 import time
 
@@ -211,6 +214,102 @@ def api_switch():
                                           "available": external_api_enabled()})
 
 
+def model_artifact(rdir, variant):
+    if variant == "merged":
+        return rdir / "merged.safetensors"
+    if variant in ("trunk", "baseline") or re.fullmatch(r"expert[0-9]+", variant):
+        return rdir / (variant + ".pt")
+    raise ValueError("Invalid model variant")
+
+
+def artifact_revision(path):
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("Only regular local checkpoint files can be deleted")
+    return hashlib.sha256(f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}".encode()).hexdigest()
+
+
+def deletion_dependency(rdir, variant):
+    if rdir.is_symlink() or model_artifact(rdir, variant).is_symlink():
+        return "Symbolic links cannot be deleted from the model manager."
+    if variant == "trunk" and any(re.fullmatch(r"expert[0-9]+\.pt", p.name) for p in rdir.iterdir()):
+        return "Delete dependent expert checkpoints before deleting their trunk."
+    return None
+
+
+def delete_model():
+    """Delete one explicitly selected local variant; preserve the run and its history."""
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    body = request.get_json(force=True, silent=True)
+    ref = body.get("model") if isinstance(body, dict) else None
+    revision = body.get("revision") if isinstance(body, dict) else None
+    if not isinstance(ref, str) or ref.count(":") != 1 or not isinstance(revision, str):
+        return server_auth.json_response({"error": "Select an exact run-qualified model and its current revision"}, code=400)
+    rid, variant = ref.split(":")
+    try:
+        if rid == "tensornets":
+            raise ValueError("Active model aliases cannot be deleted; select an exact run")
+        rdir = server_training.run_dir_for(rid)
+        path = model_artifact(rdir, variant)
+    except ValueError as ex:
+        return server_auth.json_response({"error": str(ex)}, code=400)
+    with server_state.lock:
+        if not server_state.settings["roles"].get("coordinator"):
+            return server_auth.json_response({"error": "Coordinator disabled"}, code=409)
+        pipe = server_state.pipeline
+        if (server_state.merge_running or server_state.active or server_state.jobs or
+                isinstance(pipe, dict) and pipe.get("status") == "running"):
+            return server_auth.json_response({"error": "Wait for training, queued jobs and merge to finish"}, code=409)
+        if not server_state.inference_lock.acquire(blocking=False):
+            return server_auth.json_response({"error": "Wait for inference or evaluation to finish"}, code=409)
+        fed = getattr(server_state, "federation", None)
+        fed_lock = getattr(fed, "_lock", None)
+        fed_acquired = False
+        try:
+            # Federation status can acquire the coordinator lock while holding
+            # its own lock. Never block on the reverse order.
+            if fed_lock is not None:
+                fed_acquired = fed_lock.acquire(blocking=False)
+                if not fed_acquired:
+                    return server_auth.json_response({"error": "Federation is busy; retry when idle"}, code=409)
+                leases = list(fed.active_leases.values()) + list(fed.pending_leases.values())
+                if any(l.get("run_id") == rid for l in leases) or any(
+                    l.get("run_id") == rid and l.get("expires_at", 0) > time.time()
+                    for l in fed.lease_tokens.values()
+                ):
+                    return server_auth.json_response({"error": "A federated lease still references this run"}, code=409)
+            if not rdir.is_dir() or rdir.is_symlink():
+                return server_auth.json_response({"error": "Unknown or non-local model run"}, code=404)
+            meta = server_training.load_run_meta(rid)
+            available = inference.available(rdir, training=meta["training"])
+            if variant not in {m["id"] for m in available}:
+                return server_auth.json_response({"error": "Model variant is not available"}, code=404)
+            blocked = deletion_dependency(rdir, variant)
+            if blocked:
+                return server_auth.json_response({"error": blocked}, code=409)
+            if artifact_revision(path) != revision:
+                return server_auth.json_response({"error": "Model changed since selection; refresh before deleting"}, code=409)
+            # One file, no recursive removal, no implicit deletion of dependent
+            # weights, run metadata, logs, datasets or independent snapshots.
+            path.unlink()
+            if rid == server_state.active_run_id:
+                if variant == "merged":
+                    server_state.result.pop("snapshot", None)
+                server_state.result["status"] = f"Model variant removed: {variant}"
+            remaining = [m for m in available if m["id"] != variant]
+        except (ValueError, KeyError, OSError) as ex:
+            return server_auth.json_response({"error": str(ex)}, code=400)
+        finally:
+            if fed_acquired:
+                fed_lock.release()
+            server_state.inference_lock.release()
+    server_state.event("Inference", f"Deleted local model variant {variant}", run_id=rid)
+    return server_auth.json_response({"deleted": ref, "run_id": rid, "variant": variant,
+                                       "remaining": remaining})
+
+
 def model_details():
     err = server_auth._require_api_token()
     if err:
@@ -222,8 +321,9 @@ def model_details():
         model = training["model"]
         metrics = server_training._run_metrics_payload(rid)
         evaluation = server_training.load_run_eval(rid) or {}
-        artifact = rdir / ("merged.safetensors" if variant == "merged" else
-                           "trunk.pt" if variant == "trunk" else variant + ".pt")
+        artifact = model_artifact(rdir, variant)
+        blocked = deletion_dependency(rdir, variant)
+        revision = None if blocked else artifact_revision(artifact)
         counts = core.count_parameters(training)
         selected_count = counts.get("trunk")
         selected_slots = []
@@ -249,6 +349,7 @@ def model_details():
             "parameters": selected_count, "included_expert_slots": selected_slots,
             "planned_parameters": counts.get("total"),
             "artifact_bytes": artifact.stat().st_size if artifact.is_file() else None,
+            "delete_revision": revision, "delete_blocked": blocked,
             "history": metrics["summary"], "validation_losses": evaluation.get("val_losses", {}),
         })
     except (ValueError, KeyError, OSError) as ex:
@@ -387,6 +488,7 @@ def openai_chat_completions():
 def register_routes(app):
     app.add_url_rule("/api/inference/settings", "inference_settings", api_switch, methods=["GET", "POST"])
     app.add_url_rule("/api/inference/models", "internal_inference_models", openai_list_models, methods=["GET"])
+    app.add_url_rule("/api/inference/models", "delete_inference_model", delete_model, methods=["DELETE"])
     app.add_url_rule("/api/inference/chat", "internal_inference_chat", openai_chat_completions, methods=["POST"])
     app.add_url_rule("/api/inference/download", "inference_download", download_model, methods=["GET"])
     app.add_url_rule("/api/inference/details", "inference_details", model_details, methods=["GET"])

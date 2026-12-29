@@ -625,6 +625,9 @@ function selectedInferModel() {
 }
 
 let inferDetailKey = null;
+let inferDeleteDetails = null;
+let inferDeleting = false;
+const inferRemoved = new Set();
 let inferDetailsRequest = 0;
 let inferApiSettings = null;
 let inferApiSaving = false;
@@ -694,6 +697,8 @@ async function loadInferDetails(force=false) {
   const requestId=++inferDetailsRequest;
   $('infer-model-details').textContent='';
   $('infer-history-content').textContent='Select a trained model.';
+  inferDeleteDetails=null;
+  updateInferDelete();
   if (!model) return;
   if (model.source==='federated') {
     $('infer-model-details').textContent='Remote endpoint: '+model.base_url;
@@ -703,7 +708,11 @@ async function loadInferDetails(force=false) {
   $('infer-model-details').textContent='Loading model details…';
   try {
     const data=await api('/api/inference/details?model='+encodeURIComponent(model.apiModel));
-    if(requestId===inferDetailsRequest) renderInferDetails(data);
+    if(requestId===inferDetailsRequest) {
+      renderInferDetails(data);
+      inferDeleteDetails={id:key,revision:data.delete_revision,blocked:data.delete_blocked};
+      updateInferDelete();
+    }
   } catch(e) {
     if(requestId===inferDetailsRequest) {
       $('infer-model-details').textContent='Model details unavailable: '+e.message;
@@ -720,7 +729,7 @@ function buildInferCatalog(s) {
   const items = [];
   const seen = new Set();
   const add = m => {
-    if (!m.id || seen.has(m.id)) return;
+    if (!m.id || seen.has(m.id) || inferRemoved.has(m.id)) return;
     seen.add(m.id);
     items.push(m);
   };
@@ -797,6 +806,9 @@ async function loadInferenceCatalog(silent) {
       api('/api/federation/inference/models').catch(() => ({ networks: [] })),
     ]);
     inferOpenaiModels = Array.isArray(mRes.data) ? mRes.data : [];
+    if (!inferDeleting) for (const id of inferRemoved) {
+      if (inferOpenaiModels.some(m=>m.id===id)) inferRemoved.delete(id);
+    }
     inferFederatedModels = readFederatedCatalog(fRes);
     if (lastState) modelControls(lastState);
     await Promise.all([loadInferApiSettings(),loadInferDetails(true)]);
@@ -805,18 +817,64 @@ async function loadInferenceCatalog(silent) {
   }
 }
 
+function updateInferDelete() {
+  const model = selectedInferModel();
+  const button = $('infer-model-delete');
+  const details = inferDeleteDetails?.id === model?.id ? inferDeleteDetails : null;
+  const remote = model?.source === 'federated';
+  const busy = inferRunning || inferDeleting || lastState?.merge_running ||
+    lastState?.pipeline?.status==='running' || Object.keys(lastState?.queued||{}).length>0 ||
+    Object.values(lastState?.nodes||{}).some(n=>n.busy);
+  button.hidden = !!remote;
+  button.disabled = !model || remote || busy || !lastState?.roles?.coordinator ||
+    !details?.revision || !!details?.blocked || model.apiModel!==model.run_id+':'+model.variant;
+  const reason=details?.blocked || (model&&!remote&&busy ? 'Wait for jobs and inference to finish.' : '');
+  button.title = reason || 'Permanently remove this checkpoint file.';
+  $('infer-model-delete-reason').textContent=reason;
+}
+$('infer-model-delete').onclick = async () => {
+  const model=selectedInferModel();
+  const details=inferDeleteDetails;
+  if($('infer-model-delete').disabled || !model || details?.id!==model.id) return;
+  if(!confirm('Permanently delete '+model.apiModel+'? This removes the selected checkpoint file. Other models, datasets and training history are kept.')) return;
+  inferDeleting=true;
+  $('infer-model-delete-status').textContent='Deleting…';
+  if(lastState) modelControls(lastState);
+  try {
+    const result=await api('/api/inference/models',{model:model.apiModel,revision:details.revision},'DELETE');
+    inferRemoved.add(model.id);
+    inferOpenaiModels=inferOpenaiModels.filter(m=>m.id!==model.id);
+    if(lastState?.run_id===result.run_id) {
+      lastState.inference_models=result.remaining||[];
+      lastState.files=(lastState.files||[]).filter(f=>f!==result.variant);
+    }
+    inferDetailKey=null;
+    modelKey='';
+    if(lastState) modelControls(lastState);
+    await loadInferenceCatalog(false);
+    $('infer-model-delete-status').textContent='Deleted '+result.deleted+'.';
+  } catch(e) {
+    $('infer-model-delete-status').textContent=e.message;
+    await loadInferDetails(true);
+  } finally {
+    inferDeleting=false;
+    if(lastState) modelControls(lastState);
+    else updateInferDelete();
+  }
+};
+
 function updateInferSelection(s) {
   const allowed = !!s?.roles?.coordinator && !s.merge_running;
   const localModels = s?.inference_models || [];
-  const has = id => localModels.some(m => m.id === id);
+  const has = id => !inferRemoved.has(s?.run_id+':'+id) && localModels.some(m => m.id === id);
   const model = selectedInferModel();
   const remote = model?.source === 'federated';
-  $('infer-model').disabled = inferRunning || !inferCatalog.length;
-  $('infer-run-select').disabled = inferRunning;
-  $('infer-button').disabled = inferRunning || !model || remote || !allowed;
+  $('infer-model').disabled = inferRunning || inferDeleting || !inferCatalog.length;
+  $('infer-run-select').disabled = inferRunning || inferDeleting;
+  $('infer-button').disabled = inferRunning || inferDeleting || !model || remote || !allowed;
   $('compare-button').hidden=lastState?.training?.experts?.length===0;
-  $('compare-button').disabled = inferRunning || !allowed || !has('trunk') || !has('merged');
-  $('download-model').disabled = !allowed || !model || remote || model.variant !== 'merged';
+  $('compare-button').disabled = inferRunning || inferDeleting || !allowed || !has('trunk') || !has('merged');
+  $('download-model').disabled = inferDeleting || !allowed || !model || remote || model.variant !== 'merged';
   $('infer-play-pill').textContent = inferRunning ? 'Generating…' : (remote ? 'Remote API only' : (model ? (allowed ? 'Ready' : 'Coordinator busy') : 'No model'));
   $('infer-model-info').textContent = !model ? 'No model in this view. Check saved runs or train a run.' :
     (remote ? model.label + ' · connect directly using the remote instance token.' :
@@ -824,6 +882,7 @@ function updateInferSelection(s) {
   updateInferConfigSummary();
   renderInferApiSettings();
   loadInferDetails().catch(()=>{});
+  updateInferDelete();
 }
 
 function modelControls(s) {
