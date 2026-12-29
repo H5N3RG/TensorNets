@@ -97,7 +97,7 @@ def default_agent():
 
 SCHEMA_VERSION = 2
 
-ARCH_TYPES = ('classic', 'modern', 'custom')
+ARCH_TYPES = ('classic', 'modern', 'custom', 'qwen3')
 TOKENIZER_TYPES = ('byte', 'bpe')
 
 _DEFAULT_TRAINING = {
@@ -357,8 +357,8 @@ def validate_training(raw):
     if d_model % n_heads != 0:
         raise ValueError(f'model.d_model ({d_model}) must be divisible by model.n_heads ({n_heads}).')
     head_dim = d_model // n_heads
-    if arch_type == 'modern' and head_dim % 2 != 0:
-        raise ValueError(f'model head_dim (d_model/n_heads = {head_dim}) must be even for modern RoPE architecture.')
+    if arch_type in ('modern','qwen3') and head_dim % 2 != 0:
+        raise ValueError(f'model head_dim (d_model/n_heads = {head_dim}) must be even for RoPE architecture.')
     n_kv_heads = model.get('n_kv_heads')
     if n_kv_heads is not None:
         n_kv_heads = _require_pos_int(n_kv_heads, 'model.n_kv_heads', 1, n_heads)
@@ -425,6 +425,8 @@ def validate_training(raw):
     experts = merged.get('experts')
     if not isinstance(experts, list) or not 0 <= len(experts) <= 64:
         raise ValueError('training.experts must be a list of 0 to 64 experts; an empty list selects native dense.')
+    if arch_type == 'qwen3' and experts:
+        raise ValueError('Qwen3 reference must be dense, with no TNS experts.')
     clean_experts = []
     for idx, exp in enumerate(experts):
         if not isinstance(exp, dict):
@@ -540,7 +542,7 @@ def resolve_training(base=None, *, preset=None, cli_overrides=None, api_override
     if api_overrides:
         resolved = _deep_merge(resolved, api_overrides)
         override_model=api_overrides.get('model',{}) if isinstance(api_overrides,dict) else {}
-        if isinstance(override_model,dict) and override_model.get('arch_type') in ('classic','modern') and 'components' not in override_model:
+        if isinstance(override_model,dict) and override_model.get('arch_type') in ('classic','modern','qwen3') and 'components' not in override_model:
             resolved['model'].pop('components',None)
     return validate_training(resolved)
 
@@ -1295,7 +1297,7 @@ def schema_fields():
     jobs = ('trunk', 'expert', 'baseline', 'router')
     fields = [
         _field('training.preset', 'preset', 'Preset', 'Named starting point for the training configuration.', 'beginner', d['preset'], 'preset'),
-        _field('training.model.arch_type', 'choice', 'Architecture', 'Classic and Modern legacy profiles; edit custom components in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
+        _field('training.model.arch_type', 'choice', 'Architecture', 'Native profiles or Qwen3 reference; edit structure in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
         _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the trunk. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
         _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the trunk.', 'advanced', m['n_layers'], 'model', min=1, max=128),
         _field('training.model.n_heads', 'integer', 'Attention heads', 'Number of attention heads; must divide d_model.', 'advanced', m['n_heads'], 'model', min=1, max=256),

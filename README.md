@@ -548,7 +548,7 @@ event turns per user message. A manual message resets the bound and suspension.
 `/api/arch` coordinator contract shared by the GUI, CLI and agent harness. It
 provides built-in profiles, a JSON/field editor, immutable saved revisions
 (`name@revision`), shape validation, analytic parameter counts, approximate
-resource requirements and a dependency/partition visualization. Validation and
+resource requirements, a generated/downloadable SVG model diagram and a separate dependency/partition visualization. The diagram is generated from the resolved manifest, groups identical layers, shows residual paths and structural dimensions, and is invalidated when the architecture changes. Preview-only configurations are not presented as executable model graphs. Validation and
 planning never allocate model tensors. Saving a design is not activating or
 training it; **Apply Configuration** atomically validates and applies the
 architecture and training recipe through `POST /api/training`, without
@@ -574,12 +574,28 @@ Executable profiles:
   Evaluation exports a self-describing Safetensors snapshot. Dense workers
   require protocol 7; update coordinator and workers together. Existing
   trunk-expert architecture hashes and checkpoints are unchanged.
+- **Qwen3 Dense reference** uses the upstream Apache-2.0
+  [Transformers Qwen3 implementation](https://huggingface.co/docs/transformers/model_doc/qwen3)
+  (`Qwen3ForCausalLM`, pinned Transformers 5.27.1), without copying model code,
+  downloading pretrained weights, Hub access or remote code. `qwen3-dense-20m`
+  (20,061,568 parameters) and `qwen3-dense-95m` (95,179,008 parameters)
+  are scaled, randomly initialized reference shapes, not official pretrained
+  Qwen models. They use Q/K RMSNorm, GQA/RoPE, SiLU-gated MLP, independent LM
+  head, and the same TNS local/manifest BPE data and training recipe.
+  Shapes, vocabulary and context are editable through the same architecture
+  UI/CLI/Harness. Qwen3 requires zero experts, a compatible protocol-8 worker
+  with the pinned Transformers library, and standard PyTorch devices.
+  CPU was execution-tested; physical CUDA/other accelerators need local
+  validation. TorchVulkan is not enabled for this reference path.
+  Qwen3 snapshots preserve the exact upstream implementation/configuration
+  in their manifest and the existing checkpoint, evaluation, inference and
+  Safetensors contracts.
 - **HF configuration templates/imports** (Llama, Mistral, Qwen2/Qwen3,
   GPT-2 and Mixtral) and native layer-MoE/hybrid topology templates
   are explicitly **preview-only**. The resolver validates declared dimensions,
   but will not activate them or execute remote code. A future backend must
   register a factory and a tested partition strategy before it can train.
-  No pretrained HF weights or Python plugins are downloaded.
+  No pretrained HF weights or Python plugins are downloaded. Use the explicitly registered Qwen3 reference profile rather than importing an arbitrary HF config to train.
 
 The native Partition Planner produces a frozen-trunk dependency graph:
 trunk → independent experts → coordinator merge/router, with a separate
@@ -594,6 +610,8 @@ For a native dense run after activating a corpus:
 
 ```bash
 tns arch use native-dense
+# Or choose an actual upstream random-init reference:
+# tns arch use qwen3-dense-20m
 tns worker set local --enabled --slots dense
 tns preflight
 tns start --type dense --node local --steps 100
@@ -608,7 +626,7 @@ The existing native checkpoint transport uses `trunk.pt` and
 backbone tensors and no expert or router tensors. The playground labels them
 as Dense model. Recipe keys `steps.trunk`, `lr.trunk`, and `batch_size.trunk`
 control dense pretraining; the panel hides unrelated expert/router settings.
-This is single-worker dense training, not distributed data-parallel training.
+This is single-worker dense training for both native and upstream models, not distributed data-parallel or tensor-sharded training. A reference checkpoint is not a pretrained or instruction-tuned chatbot.
 
 CLI / agent examples (the shell also supports `--file path.json`; chat
 uses inline JSON only):

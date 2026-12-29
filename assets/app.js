@@ -535,7 +535,8 @@ function renderRunControls(s){
   if(!select)return;
   const previous=select.value;
   const dense=s.training?.experts?.length===0;
-  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&(dense||v.slot!==null)&&!v.busy&&!v.corpus_busy);
+  const reference=s.training?.model?.arch_type==='qwen3';
+  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&(dense||v.slot!==null)&&!v.busy&&!v.corpus_busy&&(!reference||((v.protocol||v.capabilities?.protocol)>=8&&v.capabilities?.transformers_version==='5.27.1'&&!String(v.device).startsWith('vulkan')&&v.capabilities?.backend!=='vulkan')));
   // Use registered names to identify queued work (not a worker-supplied label).
   const available=workers.filter(([n])=>!s.queued[n]);
   setHtmlIfChanged(select,available.length?available.map(([n,v])=>`<option value="${esc(n)}">${esc(workerLabel(n))}${dense?' · Dense':' · slot '+esc(v.slot)}</option>`).join(''):'<option value="">No eligible worker</option>');
@@ -1558,7 +1559,7 @@ function slotOptions(s,selected) {
   return ex.map((e,i)=>`<option value="${i}" ${selected===i?'selected':''}>${i} · ${esc(e.name)} · width ${esc(e.width)}</option>`).join('')
 }
 function trainingSpec(t){
-  return structuralSpec({schema_version:1,backend:'tns-native',topology:t.experts?.length===0?'dense':'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
+  return structuralSpec({schema_version:1,backend:t.model?.arch_type==='qwen3'?'transformers':'tns-native',topology:t.experts?.length===0?'dense':'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
 }
 function recipeFromTraining(t){
   const hyperparameters=clone(t.hyperparameters||{});
@@ -1603,7 +1604,7 @@ function trainingInputFor(f,value,shortLabel){
 function renderRecipe(){
   if(!schema||!trainingRecipe)return;
   const fields=(schema.fields||[]).filter(f=>(f.section==='hyperparameters'&&!['training.hyperparameters.train_val_split','training.hyperparameters.seed'].includes(f.key))||f.key==='training.model.grad_checkpointing');
-  const dense=archStudio.draft?.topology==='dense'&&archStudio.draft?.backend==='tns-native';
+  const dense=archStudio.draft?.topology==='dense'&&['tns-native','transformers'].includes(archStudio.draft?.backend);
   const stages=dense?['trunk']:['trunk','expert','router','baseline'];
   const stageKeys=new Set();
   $('training-stage-fields').innerHTML=stages.map(stage=>{
@@ -4033,9 +4034,10 @@ function archRenderButtons(){
   $('arch-load-revision').disabled=archStudio.busy;
   $('page-training').querySelectorAll('[data-arch-path]').forEach(el=>{
     const native=archStudio.draft?.backend==='tns-native';
+    const reference=archStudio.draft?.backend==='transformers';
     const custom=archStudio.draft?.model?.arch_type==='custom';
     const component=el.dataset.archPath.startsWith('model.components.');
-    el.disabled=archStudio.busy||!draft||((el.dataset.archPath.startsWith('model.')||el.dataset.archPath.startsWith('tokenizer.'))&&!native)||(component&&!custom)||(el.dataset.archPath==='tokenizer.vocab_size'&&archStudio.draft?.tokenizer?.type==='byte');
+    el.disabled=archStudio.busy||!draft||((el.dataset.archPath.startsWith('model.')||el.dataset.archPath.startsWith('tokenizer.'))&&!native&&!reference)||(reference&&['topology','model.arch_type'].includes(el.dataset.archPath))||(component&&!custom)||(el.dataset.archPath==='tokenizer.vocab_size'&&archStudio.draft?.tokenizer?.type==='byte');
   });
   $('arch-json').disabled=archStudio.busy;
   $('arch-save-id').disabled=archStudio.busy;
@@ -4085,7 +4087,9 @@ function archRenderFields(){
     }else el.value=value==null?'':String(value);
   }
   $('arch-component-hint').textContent=archStudio.draft.model?.arch_type==='custom'?'Component values are independent. Empty values use the server resolver defaults. Set per-layer layer_overrides in Source JSON.':'Select Custom components to edit the component choices independently.';
-  $('arch-backend-hint').textContent=archStudio.draft.backend==='tns-native'?'Execution is enabled only when the server confirms strategy compatibility.':'External-backend specifications can be inspected and saved. They will be rejected for training until a compatible backend/strategy is registered.';
+  $('arch-backend-hint').textContent=archStudio.draft.backend==='transformers'?'Official Qwen3 implementation, randomly initialized; standalone dense training. Dimensions and tokenizer are editable.':archStudio.draft.backend==='tns-native'?'Execution is enabled only when the server confirms strategy compatibility.':'External-backend specifications can be inspected and saved. They will be rejected for training until a compatible backend/strategy is registered.';
+  $('arch-expert-details').hidden=archStudio.draft.backend==='transformers';
+  $('arch-component-details').hidden=archStudio.draft.backend==='transformers';
   archRenderExperts();
   archRenderButtons()
 }
@@ -4146,6 +4150,71 @@ function archRenderTopology(plan){
     }
   }
 }
+function archRenderModelDiagram(result){
+  const host=$('arch-model-diagram'),button=$('arch-download-svg'),note=$('arch-diagram-note');
+  host.replaceChildren();button.disabled=true;
+  const manifest=result?.manifest,m=manifest?.spec?.model;
+  const q=manifest?.implementation?.config,c=manifest?.resolved_components;
+  if(!m || (!q&&!c) || !manifest?.plan?.trainable){
+    note.textContent=result?'Only validated executable graphs have structural diagrams. Preview metadata is not an implemented model.':'Resolve and validate the model to generate its structural diagram.';
+    return;
+  }
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),W=360,X=180;
+  const el=(name,attrs={},label)=>{const n=document.createElementNS(ns,name);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(label!=null)n.textContent=String(label);return n};
+  svg.setAttribute('xmlns',ns);svg.setAttribute('role','img');svg.setAttribute('aria-label','Resolved model architecture');
+  svg.setAttribute('font-family','system-ui,sans-serif');
+  svg.append(el('title',{},'Resolved '+(q?'Qwen3':'TNS '+m.arch_type)+' model architecture'));
+  const defs=el('defs');const mk=el('marker',{id:'tns-model-arrow',markerWidth:6,markerHeight:6,refX:5,refY:3,orient:'auto'});mk.append(el('path',{d:'M0 0 L6 3 L0 6 Z',fill:'#52645e'}));defs.append(mk);svg.append(defs);
+  const bg=el('rect',{x:0,y:0,width:W,rx:14,fill:'#f7faf8'});svg.append(bg);
+  let y=18;
+  function label(x,y,t,size=12,weight=500,anchor='middle'){svg.append(el('text',{x,y,'text-anchor':anchor,fill:'#19332c','font-size':size,'font-weight':weight},t))}
+  function line(x1,y1,x2,y2,arrow=true){svg.append(el('line',{x1,y1,x2,y2,stroke:'#52645e','stroke-width':1.4,...(arrow?{'marker-end':'url(#tns-model-arrow)'}:{})}))}
+  function box(title,detail,fill='#e8f4ec',w=252){const top=y,h=detail?43:32;svg.append(el('rect',{x:X-w/2,y:top,width:w,height:h,rx:7,fill,stroke:'#9cafaa','stroke-width':1}));label(X,top+(detail?17:20),title,12,650);if(detail)label(X,top+33,detail,10);y+=h;return top}
+  function arrow(gap=14){line(X,y,X,y+gap);y+=gap}
+  function residual(start){const yy=y+11;svg.append(el('path',{d:`M ${X} ${start} H 26 V ${yy} H ${X-11}`,fill:'none',stroke:'#60736c','stroke-width':1.4,'marker-end':'url(#tns-model-arrow)'}));line(X,y,X,yy-9,false);svg.append(el('circle',{cx:X,cy:yy,r:9,fill:'#ffffff',stroke:'#60736c'}));label(X,yy+4,'+',12,700);y=yy+9}
+  const human=n=>Number(n).toLocaleString('en-US');
+  const normName=v=>v==='rmsnorm'?'RMSNorm':'LayerNorm';
+  box(q?'Qwen3 Dense · official':'TNS '+m.arch_type+' · '+manifest.spec.topology,null,'#d9ebdf',310);arrow();
+  box('Input token IDs','Context ≤ '+human(m.ctx_len));arrow();
+  box('Token embeddings',human(m.vocab_size)+' × '+human(m.d_model),'#e1e9fa');arrow();
+  if(c?.position_encoding==='learned'){box('Learned position embeddings','Add '+human(m.ctx_len)+' × '+human(m.d_model),'#f8ead2');arrow()}
+  const groups=[];
+  for(let i=0;i<m.n_layers;i++){
+    const layer=q?{normalization:'rmsnorm',attention:'gqa',activation:'swiglu',ffn_hidden:q.intermediate_size}: {...c,...(c.layer_overrides?.[String(i)]||{})};
+    const key=JSON.stringify([layer.normalization,layer.attention,layer.activation,layer.ffn_hidden,layer.norm_eps,layer.attention_bias,layer.ffn_bias]);
+    const prev=groups.at(-1);if(prev?.key===key)prev.count++;else groups.push({first:i+1,count:1,key,layer});
+  }
+  for(const g of groups){
+    const l=g.layer,top=y,frame=el('rect',{x:12,y:top,width:W-24,rx:10,fill:'none',stroke:'#789188','stroke-dasharray':'5 4'});
+    svg.append(frame);y+=21;label(X,y,'Layer '+g.first+(g.count>1?'–'+(g.first+g.count-1)+'  × '+g.count:''),12,700);y+=10;
+    const skip1=y;box(normName(l.normalization),null,'#f8ead2');arrow();
+    const kv=q?q.num_key_value_heads:l.attention==='fused_qkv'?m.n_heads:m.n_kv_heads||m.n_heads;
+    box(l.attention==='fused_qkv'?'Fused QKV projection':'Q / K / V projections','Q '+m.n_heads+' heads · K/V '+kv+' · head '+(m.d_model/m.n_heads),'#e1e9fa');arrow();
+    if(q){box('Q/K headwise RMSNorm',null,'#f8ead2');arrow()}
+    if(q||c?.position_encoding==='rope'){box('RoPE on Q and K',q?'θ '+human(q.rope_parameters.rope_theta):'θ '+human(c.rope_theta)+' · scale '+c.rope_scale,'#f8ead2');arrow()}
+    box(kv===m.n_heads?'Causal self-attention':'Grouped-query causal attention','SDPA · output projection','#f5eecf');residual(skip1);arrow();
+    const skip2=y;box(normName(l.normalization),null,'#f8ead2');arrow();
+    box(l.activation==='swiglu'?'SwiGLU gated MLP':String(l.activation).toUpperCase()+' MLP',human(m.d_model)+' → '+human(l.ffn_hidden)+' → '+human(m.d_model),'#e5e3fa');residual(skip2);
+    y+=12;frame.setAttribute('height',y-top);arrow();
+  }
+  box(q?'Final RMSNorm':normName(c.normalization),null,'#f8ead2');arrow();
+  const experts=manifest.spec.experts||[];
+  if(experts.length){
+    const widths=experts.map(e=>e.width);
+    box('Residual expert branches',experts.length+' × MLP · width '+(widths.length>4?Math.min(...widths)+'–'+Math.max(...widths):widths.join(', ')),'#e5e3fa');arrow();
+    box(experts.length>1?'Softmax router + residual sum':'Expert residual addition','All accepted experts evaluated','#f5eecf');arrow();
+  }
+  box(q?'Untied LM head':'Tied embedding projection',human(m.d_model)+' → '+human(m.vocab_size),'#e1e9fa');arrow();
+  box('Next-token logits',human(m.vocab_size)+' classes','#d9ebdf');y+=18;
+  bg.setAttribute('height',y);svg.setAttribute('viewBox','0 0 '+W+' '+y);svg.setAttribute('width',W);svg.setAttribute('height',y);
+  host.append(svg);button.disabled=false;
+  note.textContent='Generated from the resolved configuration. Repeated identical layers are grouped; residual paths and tensor dimensions are shown.';
+}
+$('arch-download-svg').onclick=()=>{
+  const svg=$('arch-model-diagram').querySelector('svg');if(!svg)return;
+  const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'}));
+  const link=document.createElement('a');link.href=url;link.download='tensornets-model-architecture.svg';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 function archRenderAnalysis(){
   const result=archStudio.analysis,estimate=result?.estimate||{},plan=result?.plan||{},manifest=result?.manifest||{};
   const pill=$('arch-draft-pill'),compatible=$('arch-compatible');
@@ -4157,7 +4226,7 @@ function archRenderAnalysis(){
   $('arch-estimates').replaceChildren();
   $('arch-resource-note').textContent=estimate.resource_note||'Memory figures are parameter/optimizer estimates, not measured peak usage; activation memory and buffers may add substantially.';
   if(result){
-    const cards=[['Total',archCount(estimate.total)],['Trunk',archCount(estimate.trunk)],['Router',archCount(estimate.router)],['FP32 weights',archBytes(estimate.fp32_bytes)],['AdamW FP32 estimate',archBytes(estimate.adamw_fp32_bytes)]];
+    const cards=[['Total',archCount(estimate.total)],...(result?.spec?.backend==='transformers'?[]:[['Trunk',archCount(estimate.trunk)],['Router',archCount(estimate.router)]]),['FP32 weights',archBytes(estimate.fp32_bytes)],['AdamW FP32 estimate',archBytes(estimate.adamw_fp32_bytes)]];
     if(Array.isArray(estimate.experts))estimate.experts.forEach((n,i)=>cards.push([archStudio.draft?.experts?.[i]?.name||('Expert '+(i+1)),archCount(n)]));
     for(const [key,value] of Object.entries(estimate.vram_estimate_gb||{})){cards.push([key.replaceAll('_',' ')+' (VRAM est.)',typeof value==='number'&&Number.isFinite(value)?value.toLocaleString(undefined,{maximumFractionDigits:2})+' GiB':'Not estimated']);}
     for(const [name,value] of cards){const dl=archNode('dl',null,'arch-estimate');dl.append(archNode('dt',name),archNode('dd',value));$('arch-estimates').append(dl)}
@@ -4168,6 +4237,7 @@ function archRenderAnalysis(){
   }
   $('arch-strategy').textContent=result?(plan.strategy||'No compatible strategy'):'A validated plan will appear here.';
   archRenderTopology(plan);
+  archRenderModelDiagram(result);
   $('arch-plan-json').textContent=result?JSON.stringify({manifest,plan},null,2):'No resolved plan';
   archRenderButtons()
 }
@@ -4240,6 +4310,13 @@ $('page-training').addEventListener('change',e=>{
     if(el.type==='number')value=el.value===''?undefined:Number(el.value);
     else if(path.startsWith('model.components.')&&value==='')value=undefined;
     else if(path.startsWith('model.components.')&&['true','false'].includes(value))value=value==='true';
+    if(path==='backend'&&value==='transformers'){
+      draft.topology='dense';draft.experts=[];draft.model.arch_type='qwen3';delete draft.model.components;
+    }else if(path==='backend'&&value==='tns-native'&&draft.model.arch_type==='qwen3'){
+      draft.model.arch_type='modern';
+    }else if(path==='model.arch_type'&&value==='qwen3'){
+      draft.backend='transformers';draft.topology='dense';draft.experts=[];delete draft.model.components;
+    }
     if(path==='model.arch_type'){
       if(value==='custom'&&old!=='custom'){
         // Ask the resolver for effective legacy defaults before switching. Doing

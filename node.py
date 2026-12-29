@@ -28,7 +28,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 7
+PROTOCOL = 8
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -276,6 +276,8 @@ def run(job):
     pinned=job.get("architecture_manifest")
     if (training["model"]["arch_type"]=="custom" or not training["experts"]) and pinned is None:
         raise ValueError("Custom or dense architecture requires a pinned architecture manifest")
+    if training["model"]["arch_type"]=="qwen3" and str(dev).startswith("vulkan"):
+        raise ValueError("Qwen3 reference has no verified Vulkan path; use CPU or standard Torch accelerator")
     factory=core.ModelFactory(training,manifest=pinned)
     stage_id=f"expert{slot}" if t=="expert" else t
     stage=next((x for x in factory.plan["stages"] if x["id"]==stage_id and x["type"]==t),None)

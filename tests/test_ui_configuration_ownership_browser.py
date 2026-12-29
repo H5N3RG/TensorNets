@@ -40,7 +40,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     cfg["setup_completed"] = True
     for key, value in {
         "ROOT": tmp_path, "RUN": run_dir, "settings": cfg, "active": {}, "jobs": {},
-        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 7}},
+        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 8, "capabilities":{"protocol":8,"transformers_version":"5.27.1"}}},
         "pipeline": None, "merge_running": False, "active_run_id": None, "curves": {},
         "result": {"status": "Ready"}, "worker_errors": {}, "event": lambda *a, **kw: None,
     }.items():
@@ -64,7 +64,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
         return {
             "run_id": server_state.active_run_id, "roles": {"coordinator": True},
             "training": t, "arch_hash": config.arch_hash(t), "result": {"status": "Ready"},
-            "nodes": {"test-worker": {"online": True, "enabled": True, "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu"}},
+            "nodes": {"test-worker": {"online": True, "enabled": True, "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":8,"capabilities":{"protocol":8,"transformers_version":"5.27.1"}}},
             "queued": server_state.jobs, "curves": {}, "files": [], "inference_models": [],
             "runs": [], "corpus_ready": t["corpus"]["source"] != "prepared", "merge_running": False,
         }
@@ -209,6 +209,37 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             dense_job=server_state.jobs["test-worker"]
             assert dense_job["slot"] is None and dense_job["training"]["experts"]==[]
             assert dense_job["architecture_manifest"]["plan"]["strategy"]=="tns-native-dense-v1"
+            # Switch to an actual upstream Qwen profile through the same editor.
+            server_state.jobs.clear()
+            page.locator('[data-arch-profile="qwen3-dense-20m"]').click()
+            page.wait_for_function("archStudio.analysis?.plan?.strategy === 'tns-transformers-dense-v1' && !archStudio.busy")
+            assert page.locator("#arch-backend").input_value()=="transformers"
+            assert page.locator("#arch-topology").input_value()=="dense"
+            assert page.locator("#arch-add-expert").is_hidden()
+            svg=page.locator("#arch-model-diagram svg")
+            assert svg.count()==1 and "Q/K headwise RMSNorm" in svg.text_content()
+            assert "GQA" not in svg.text_content() or "Grouped-query" in svg.text_content()
+            assert "Untied LM head" in svg.text_content()
+            assert "Layer 1–8" in svg.text_content()
+            with page.expect_download() as downloaded:
+                page.locator("#arch-download-svg").click()
+            assert downloaded.value.suggested_filename.endswith(".svg")
+            assert b"Q/K headwise RMSNorm" in downloaded.value.path().read_bytes()
+            # Size and layer edits invalidate the graph until the resolver runs.
+            page.locator('[data-arch-path="model.n_layers"]').fill("3")
+            page.locator('[data-arch-path="model.n_layers"]').press("Tab")
+            assert page.locator("#arch-download-svg").is_disabled()
+            page.locator("#arch-analyze").click()
+            page.wait_for_function("archStudio.analysis?.spec?.model?.n_layers === 3 && !archStudio.busy")
+            assert "Layer 1–3" in svg.text_content()
+            page.locator("#arch-use").click()
+            page.wait_for_function("lastState?.training?.model?.arch_type === 'qwen3' && !archStudio.busy")
+            assert server_state.settings["training"]["experts"]==[]
+            assert page.locator("#run-worker").input_value()=="test-worker"
+            page.locator('[data-training-stage="trunk"]').click()
+            page.wait_for_function("document.getElementById('run-status').textContent.includes('Submitted dense')")
+            assert server_state.jobs["test-worker"]["architecture_manifest"]["implementation"]["class"]=="transformers.Qwen3ForCausalLM"
+
             assert not errors, errors
         finally:
             browser.close()

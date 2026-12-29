@@ -22,7 +22,7 @@ from vulkan_backend import EXTENSION, TORCH_REQUIREMENT
 
 PREFERRED = ("3.13", "3.12")
 TORRENT = "libtorrent>=2.0.11,<3"
-IMPORTS = "import flask, waitress, safetensors, numpy, tokenizers, zstandard, torch"
+IMPORTS = "import flask, waitress, safetensors, numpy, tokenizers, zstandard, torch, transformers"
 
 
 def execute(args, *, check=True, capture=False, env=None, timeout=None):

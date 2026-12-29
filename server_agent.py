@@ -11,11 +11,11 @@ from flask import request
 import agent
 import agent_auth
 import agent_tns
+import architecture
 import config
 import core
 import inference
 import job_events
-import core
 import corpus_tokens
 import dataset
 import server_auth
@@ -523,6 +523,8 @@ def _agent_tool_training_preflight(args):
     enabled_workers, disabled_workers, worker_infos = [], [], []
     slot_owner = {}
     blockers, warnings = [], []
+    if training["model"]["arch_type"]=="qwen3" and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
+        blockers.append(f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}")
     for n, pref in workers_cfg.items():
         v = node_state.get(n, {})
         online = now - v.get("seen", 0) < 15
@@ -543,7 +545,9 @@ def _agent_tool_training_preflight(args):
         if pref.get("enabled"):
             enabled_workers.append(n)
             if n_exp==0:
-                if v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
+                reference_error=core.model_backends.worker_error(training,v)
+                if reference_error: blockers.append(f"Worker {n}: {reference_error}")
+                elif v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
             elif slot is None:
                 blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
             elif not 0 <= slot < n_exp:

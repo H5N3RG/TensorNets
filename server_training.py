@@ -469,6 +469,9 @@ def merge(run_id):
         meta = load_run_meta(run_id)
         training = meta["training"]
         dense = not training["experts"]
+        if training["model"]["arch_type"]=="qwen3" and str(mdev).startswith("vulkan"):
+            report("Qwen3 reference export uses CPU because Vulkan is not verified", "WARN")
+            mdev="cpu";mprec_resolved="fp32";server_state.result["device"]=mdev
         server_state.result["status"] = "Evaluating dense model …" if dense else "Evaluating experts …"
         report("Evaluating and exporting dense weights" if dense else "Evaluating experts against the trunk", code="evaluation_start")
         factory=core.ModelFactory(training,meta.get("architecture_manifest"))
@@ -785,8 +788,11 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     requested = d["type"]
     if not isinstance(requested,str):raise ValueError("Unknown job type")
     typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
-    current_plan=architecture.manifest_for_training(server_state.settings["training"])["plan"]
-    dense=current_plan["strategy"]=="tns-native-dense-v1"
+    selected_training=server_state.settings["training"]
+    if selected_training["model"]["arch_type"]=="qwen3" and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
+        return {"error":f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}; update dependencies"},409
+    current_plan=architecture.manifest_for_training(selected_training)["plan"]
+    dense=not any(st["type"]=="expert" for st in current_plan["stages"])
     if requested in ("dense","export") and not dense:
         raise ValueError("Select the native dense architecture first")
     if not any(st["type"]==typ for st in current_plan["stages"]):
@@ -845,6 +851,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         if dense != (not t["experts"]):
             return {"error":"Architecture changed during job preparation; retry"},409
         ah = config.arch_hash(t)
+        reference_error=core.model_backends.worker_error(t,server_state.nodes[name])
+        if reference_error:return {"error":reference_error},409
         if dense and server_state.nodes[name].get("protocol",1)<7:
             return {"error":"Native dense training requires updated worker protocol 7"},409
         if is_prepared_corpus(t) and server_state.nodes[name].get("protocol",1)<6:
@@ -1037,6 +1045,7 @@ def _available_enabled_workers_locked():
         if wn in server_state.active or wn in server_state.jobs or server_corpus.worker_busy(wn):
             continue
         t=server_state.settings["training"]
+        if core.model_backends.worker_error(t,node_info):continue
         if not t["experts"] and node_info.get("protocol",1)<7:
             continue
         if is_prepared_corpus(t) and node_info.get("protocol",1)<6:
@@ -1392,6 +1401,9 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
         }
 
     mdev, _ = merge_device()
+    if training["model"]["arch_type"]=="qwen3" and str(mdev).startswith("vulkan"):
+        warnings.append("Qwen3 reference evaluation uses CPU because Vulkan is not verified")
+        mdev="cpu"
     hp = training["hyperparameters"]
     ctx_len = training["model"]["ctx_len"]
     eval_rounds = hp["eval_rounds"]

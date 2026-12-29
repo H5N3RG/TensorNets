@@ -12,8 +12,10 @@ import re
 
 VERSION=1
 NATIVE="tns-native"
+TRANSFORMERS="transformers"
+TRANSFORMERS_VERSION="5.27.1"
 TOPOLOGIES=("trunk-expert","dense","layer-moe","hybrid")
-BACKENDS=(NATIVE,"huggingface")
+BACKENDS=(NATIVE,TRANSFORMERS,"huggingface")
 ENUMS={
     "normalization":["layernorm","rmsnorm"],
     "activation":["gelu","swiglu","relu","silu"],
@@ -114,7 +116,7 @@ def layer_components(comp,index):
 def from_training(training):
     import config
     t=config.validate_training(training)
-    return {"schema_version":VERSION,"backend":NATIVE,"topology":"trunk-expert" if t["experts"] else "dense",
+    return {"schema_version":VERSION,"backend":TRANSFORMERS if t["model"]["arch_type"]=="qwen3" else NATIVE,"topology":"trunk-expert" if t["experts"] else "dense",
             "model":copy.deepcopy(t["model"]),"tokenizer":copy.deepcopy(t["tokenizer"]),"experts":copy.deepcopy(t["experts"])}
 
 
@@ -188,6 +190,12 @@ def resolve(raw):
         if tok["vocab_size"]!=model["vocab_size"]:raise ValueError("HF tokenizer vocabulary and embedding size differ")
         return {"schema_version":VERSION,"backend":backend,"topology":topology,"model":model,
                 "tokenizer":tok,"experts":copy.deepcopy(experts),"family":family,"hf_config":copy.deepcopy(hf)}
+    if backend==TRANSFORMERS and ("hf_config" in raw or "family" in raw):
+        raise ValueError("Reference adapter accepts only the registered local configuration")
+    if backend==TRANSFORMERS and (topology!="dense" or model.get("arch_type")!="qwen3" or experts):
+        raise ValueError("The registered Transformers adapter currently supports Dense Qwen3 only")
+    if backend==NATIVE and model.get("arch_type")=="qwen3":
+        raise ValueError("Select the Transformers backend for Qwen3")
     training=config.validate_training({"model":model,"tokenizer":raw.get("tokenizer",{}),
                       "experts":experts})
     spec=from_training(training);spec["topology"]=topology
@@ -195,9 +203,43 @@ def resolve(raw):
     return spec
 
 
+def qwen3_config(model):
+    """Pinned, locally constructed upstream Qwen3 text-only configuration."""
+    d=model["d_model"];h=model["n_heads"]
+    return {
+        "vocab_size":model["vocab_size"],"hidden_size":d,"intermediate_size":d*model["ffn_mult"],
+        "num_hidden_layers":model["n_layers"],"num_attention_heads":h,
+        "num_key_value_heads":model.get("n_kv_heads") or h,"head_dim":d//h,
+        "max_position_embeddings":model["ctx_len"],"hidden_act":"silu",
+        "rms_norm_eps":1e-6,"initializer_range":.02,
+        "rope_parameters":{"rope_type":"default","rope_theta":1000000.0},
+        "attention_bias":False,"attention_dropout":0.0,"tie_word_embeddings":False,
+        "use_cache":False,"bos_token_id":None,"eos_token_id":None,"pad_token_id":None,
+        "attn_implementation":"sdpa",
+    }
+
+
+def _qwen3_estimate(spec):
+    m=qwen3_config(spec["model"]);d=m["hidden_size"];hd=m["head_dim"]
+    q=m["num_attention_heads"]*hd;kv=m["num_key_value_heads"]*hd
+    # Upstream Q/K RMSNorm, GQA projections, gated MLP, two block norms,
+    # separate input embedding and output projection, final RMSNorm.
+    per_layer=2*d*q+2*d*kv+2*hd+3*d*m["intermediate_size"]+2*d
+    total=2*d*m["vocab_size"]+m["num_hidden_layers"]*per_layer+d
+    gb=1024**3
+    return {"trunk":total,"experts":[],"router":0,"total":total,"active_per_token":total,
+            "fp32_bytes":total*4,"adamw_fp32_bytes":total*16,
+            "vram_estimate_gb":{"trunk_fp16_train":round(total*16/gb+.8,2),
+                                "trunk_fp32_train":round(total*16/gb+1.4,2),
+                                "total_fp16_train":round(total*16/gb+1,2),
+                                "total_fp16_infer":round(total*2/gb+.25,2)},
+            "resource_note":"Qwen3 exact parameter count; approximate optimizer/weight memory excludes activations."}
+
+
 def estimate(spec):
     """Analytic exact counts for executable native shapes, no allocation."""
     m=spec["model"];d=m["d_model"];h=m["n_heads"];kv=m.get("n_kv_heads") or h
+    if spec["backend"]==TRANSFORMERS and spec["topology"]=="dense":return _qwen3_estimate(spec)
     if spec["backend"]!=NATIVE or spec["topology"] in ("layer-moe","hybrid"):
         return {"trunk":None,"experts":[],"router":None,"total":None,"fp32_bytes":None,"adamw_fp32_bytes":None,
                 "reason":"No executable factory for this topology/backend; exact count unavailable"}
@@ -223,14 +265,15 @@ def estimate(spec):
 
 
 def plan(spec):
-    compatible=spec["backend"]==NATIVE and spec["topology"] in ("trunk-expert","dense")
+    reference=spec["backend"]==TRANSFORMERS and spec["topology"]=="dense" and spec["model"]["arch_type"]=="qwen3"
+    compatible=reference or spec["backend"]==NATIVE and spec["topology"] in ("trunk-expert","dense")
     if not compatible:
         return {"trainable":False,"strategy":None,"stages":[],"reason":"No verified partition/training strategy for this backend/topology. Preview only."}
     e=estimate(spec)
     if spec["topology"]=="dense":
         # Reuse the exact checkpoint-compatible dense backbone and the existing
         # worker/artifact transport. The plan has no expert/router/baseline jobs.
-        return {"trainable":True,"strategy":"tns-native-dense-v1","reason":"","stages":[
+        return {"trainable":True,"strategy":"tns-transformers-dense-v1" if reference else "tns-native-dense-v1","reason":"","stages":[
             {"id":"trunk","type":"trunk","label":"Dense pretraining","operation":"fit_dense",
              "depends_on":[],"trainable_modules":["trunk"],"frozen_modules":[],"parameters":e["total"],"artifact":"trunk",
              "artifact_contract":{"weights":{"module":"trunk","kind":"model-weights","digest":"sha256-at-publication"},
@@ -272,6 +315,8 @@ def manifest(spec):
     out={"manifest_version":VERSION,"component_registry_version":VERSION,"architecture_hash":ah,"spec":s,"plan":p}
     if s["backend"]==NATIVE:
         out["resolved_components"]=resolve_components(s["model"],s["model"].get("components"))
+    elif s["backend"]==TRANSFORMERS:
+        out["implementation"]={"class":"transformers.Qwen3ForCausalLM","version":TRANSFORMERS_VERSION,"config":qwen3_config(s["model"])}
     return {**out,"manifest_sha256":digest(out)}
 
 
@@ -302,6 +347,14 @@ def profiles():
     dense=copy.deepcopy(modern);dense["topology"]="dense";dense["experts"]=[]
     dense["tokenizer"].update(type="bpe",vocab_size=8192);dense["model"]["vocab_size"]=8192
     out["native-dense"]=("Native Dense Transformer",dense)
+    for ident,label,width,layers,heads,kv in (
+        ("qwen3-dense-20m","Qwen3 Dense · 20M reference",384,8,6,2),
+        ("qwen3-dense-95m","Qwen3 Dense · 95M reference",768,12,12,4),
+    ):
+        q=copy.deepcopy(dense);q["backend"]=TRANSFORMERS
+        q["model"].update(arch_type="qwen3",d_model=width,n_layers=layers,n_heads=heads,
+                          n_kv_heads=kv,ctx_len=512,ffn_mult=3,vocab_size=8192)
+        out[ident]=(label,q)
     for topo in ("layer-moe","hybrid"):
         p=copy.deepcopy(custom);p["topology"]=topo
         out[f"native-{topo}-preview"]=(f"Native {topo} (preview)",p)

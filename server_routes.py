@@ -821,7 +821,10 @@ class H:
                     job = None
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
-                        if proto<7 and candidate.get("training",{}).get("experts")==[]:
+                        reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
+                        if reference_error:
+                            server_state.event(name,reference_error,"WARN")
+                        elif proto<7 and candidate.get("training",{}).get("experts")==[]:
                             server_state.event(name,"Worker must update to protocol 7 for native dense","WARN")
                         elif proto<4 and candidate.get("training",{}).get("model",{}).get("arch_type")=="custom":
                             server_state.event(name,"Worker must update to protocol 4 for custom architecture","WARN")

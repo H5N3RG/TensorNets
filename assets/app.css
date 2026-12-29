@@ -2593,3 +2593,7 @@ button.danger-action:disabled{opacity:.5}
   .infer-workspace-grid { grid-template-columns:minmax(0,1fr); }
   .infer-workspace-grid > .card { padding:12px; }
 }
+
+.arch-model-diagram {max-height:680px;overflow:auto;overscroll-behavior:contain;border-radius:12px;}
+.arch-model-diagram svg {display:block;width:100%;height:auto;}
+.arch-diagram-card #arch-download-svg {padding:5px 10px;}

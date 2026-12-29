@@ -15,6 +15,7 @@ import torch.nn.functional as F
 import torch.utils.checkpoint as _ckpt
 import config
 import architecture
+import model_backends
 
 # Legacy module-level defaults retained for backward compatibility.
 D, LAYERS, HEADS, CTX = 256, 4, 4, 256
@@ -221,6 +222,7 @@ class Trunk(nn.Module):
         super().__init__()
         m = _model_cfg(cfg)
         self.arch_type = m.get("arch_type", "classic")
+        if self.arch_type=="qwen3":raise ValueError("Create Qwen3 via ModelFactory, not native Trunk")
         self.d_model = m["d_model"]
         self.n_layers = m["n_layers"]
         self.n_heads = m["n_heads"]
@@ -321,11 +323,14 @@ class ModelFactory:
         self.training=config.validate_training(training)
         self.manifest=architecture.verify_manifest(self.training,manifest) if manifest is not None else architecture.manifest_for_training(self.training)
         self.plan=self.manifest["plan"]
-        self.components=self.manifest["resolved_components"]
+        self.components=self.manifest.get("resolved_components")
 
     def create(self,role,slot=None,accepted=None):
         t=self.training
-        if role=="trunk":return Trunk(t)
+        if role=="trunk":
+            if t["model"]["arch_type"]=="qwen3":return model_backends.ReferenceCausalLM(t["model"])
+            return Trunk(t)
+        if t["model"]["arch_type"]=="qwen3":raise ValueError("Reference dense model has no expert/router/baseline roles")
         if role=="expert":
             if type(slot) is not int or not 0<=slot<len(t["experts"]):raise ValueError("Invalid expert slot")
             return expert(slot,t)
@@ -361,6 +366,9 @@ def baseline_parts(module, n_experts):
 
 
 def logits(trunk, x, experts=(), router=None):
+    if isinstance(trunk,model_backends.ReferenceCausalLM):
+        if experts or router is not None:raise ValueError("Reference dense models do not use TNS experts")
+        return trunk(x)
     h = trunk(x)
     if experts:
         out = torch.stack([e(h) for e in experts], -2)
@@ -625,7 +633,7 @@ def verify_checkpoint_arch(meta, expected_training, label="checkpoint"):
 
     if manifest_hash is not None and manifest_hash!=architecture.manifest_for_training(expected_training)["manifest_sha256"]:
         raise ValueError(f"{label} architecture manifest mismatch")
-    if expected_training.get("model",{}).get("arch_type")=="custom" and not manifest_hash:
+    if expected_training.get("model",{}).get("arch_type") in ("custom","qwen3") and not manifest_hash:
         raise ValueError(f"{label} custom checkpoint requires an architecture manifest")
 
 
@@ -905,6 +913,7 @@ def collect_capabilities(device_pref="auto", *, resolved_device=None):
         "precision_supported": prec,
         "precision": prec,
         "torch_version": torch.__version__,
+        "transformers_version": model_backends.transformers_version(),
         "available_backends": available_backends(),
     }
     if fallback:

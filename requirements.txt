@@ -4,5 +4,6 @@ waitress>=3,<4
 safetensors>=0.4,<1
 numpy>=1.26,<3
 tokenizers>=0.15,<1
+transformers==5.27.1
 
 zstandard>=0.22,<1

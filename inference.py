@@ -139,6 +139,7 @@ def load_merged_with_meta(path, expected_training=None):
             return module.eval().requires_grad_(False)
 
         pinned=json.loads(meta["architecture_manifest"]) if "architecture_manifest" in meta else None
+        if snap_training["model"]["arch_type"]=="qwen3" and pinned is None:raise ValueError("Qwen3 snapshot requires a pinned architecture manifest")
         factory=core.ModelFactory(snap_training,pinned)
         trunk=restore("trunk",factory.create("trunk"))
         experts=[restore(f"experts.{s}",factory.create("expert",s)) for s in slots]

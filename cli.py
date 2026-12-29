@@ -597,9 +597,9 @@ def cmd_doctor(args):
         add_check("torch", "warn", "PyTorch not installed in this Python environment")
 
     # 4. Core dependencies
-    missing_deps = [m for m in ("flask", "waitress", "safetensors", "numpy") if importlib.util.find_spec(m) is None]
+    missing_deps = [m for m in ("flask", "waitress", "safetensors", "numpy", "transformers") if importlib.util.find_spec(m) is None]
     if not missing_deps:
-        add_check("dependencies", "ok", "flask, waitress, safetensors, numpy available")
+        add_check("dependencies", "ok", "flask, waitress, safetensors, numpy, transformers available")
     else:
         add_check("dependencies", "warn", f"Missing packages: {', '.join(missing_deps)}")
 

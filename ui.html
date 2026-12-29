@@ -372,9 +372,9 @@
     <div class="card arch-editor">
       <div class="arch-title"><h2>Architecture</h2><span id="arch-draft-pill" class="pill warn">Not analyzed</span></div>
       <div class="arch-field-grid">
-        <label>Backend<select id="arch-backend" data-arch-path="backend"><option value="tns-native">TNS Native</option><option value="huggingface">Hugging Face</option></select></label>
+        <label>Backend<select id="arch-backend" data-arch-path="backend"><option value="tns-native">TNS Native</option><option value="transformers">Transformers · Qwen3</option><option value="huggingface">Hugging Face preview</option></select></label>
         <label>Topology<select id="arch-topology" data-arch-path="topology"><option value="trunk-expert">Trunk → experts → router</option><option value="dense">Dense</option><option value="layer-moe">Layer MoE</option><option value="hybrid">Hybrid</option></select></label>
-        <label>Native profile<select id="arch-model-type" data-arch-path="model.arch_type"><option value="classic">Classic</option><option value="modern">Modern</option><option value="custom">Custom components</option></select></label>
+        <label>Model profile<select id="arch-model-type" data-arch-path="model.arch_type"><option value="classic">Classic</option><option value="modern">Modern</option><option value="custom">Custom components</option><option value="qwen3">Qwen3 Dense</option></select></label>
       </div>
       <p id="arch-backend-hint" class="small muted">Architecture execution is enabled only when the server confirms strategy compatibility.</p>
       <details class="advanced" open>
@@ -436,6 +436,11 @@
         <p id="training-dirty" class="pill warn" hidden>Unapplied changes</p>
         <button class="primary" type="button" id="arch-use" disabled>Apply Configuration</button>
         <p class="small muted">Applies architecture and training parameters together. Dataset selection is saved separately below; no jobs are started. Incompatible architectures cannot be applied.</p>
+      </div>
+      <div class="card arch-diagram-card">
+        <div class="arch-title"><h2>Model architecture</h2><button id="arch-download-svg" type="button" class="subtle" disabled>SVG</button></div>
+        <p id="arch-diagram-note" class="small muted">Resolve and validate the model to generate its structural diagram.</p>
+        <div id="arch-model-diagram" class="arch-model-diagram" aria-label="Model architecture diagram"></div>
       </div>
       <div class="card">
         <h2>Training topology</h2>
