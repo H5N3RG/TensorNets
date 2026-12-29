@@ -250,6 +250,11 @@ TOOLS = [
                     "minimum": 0,
                     "default": 42,
                 },
+                "top_p": {"type":"number","minimum":0.000001,"maximum":1,"default":1},
+                "min_p": {"type":"number","minimum":0,"maximum":1,"default":0},
+                "repetition_penalty": {"type":"number","minimum":1,"maximum":2,"default":1},
+                "frequency_penalty": {"type":"number","minimum":-2,"maximum":2,"default":0},
+                "presence_penalty": {"type":"number","minimum":-2,"maximum":2,"default":0},
                 "stop": {
                     "description": "Optional stop sequence string or list of stop strings.",
                 },
@@ -410,6 +415,9 @@ class TensorNetsMCPServer:
                 "top_k": int(args.get("top_k", 40)),
                 "seed": int(args.get("seed", 42)),
             }
+            for name in ("top_p","min_p","repetition_penalty","frequency_penalty","presence_penalty"):
+                if name in args:
+                    payload[name] = args[name]
             if args.get("stop") is not None:
                 payload["stop"] = args["stop"]
             if args.get("messages") is not None:

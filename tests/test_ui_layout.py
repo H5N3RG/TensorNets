@@ -30,8 +30,14 @@ def test_all_tiles_expanded_by_default_in_markup():
     assert 'data-default-expanded="false"' not in html
     assert '<div class="card-header" role="button" tabindex="0" aria-expanded="false">' not in html
     expanded_headers = html.count('<div class="card-header" role="button" tabindex="0" aria-expanded="true">')
-    # Overview intentionally uses two fixed stacked cards, not resizable tiles.
-    assert expanded_headers >= 16
+    # Overview, Training Data and Inference intentionally use stable layouts.
+    # Every remaining collapsible tile must have an expanded header.
+    assert expanded_headers == len(re.findall(r'class="card collapsible-card(?: [^"]*)?"', html))
+    assert expanded_headers >= 13
+    inference = html.split('id="page-inference"', 1)[1].split('id="page-agent"', 1)[0]
+    assert 'data-grid-id="inference"' not in inference
+    cards = re.findall(r'<article class="card (infer-[^"]+)"', inference)
+    assert cards == ["infer-playground-card", "infer-config-card", "infer-manager-card", "infer-api-bar"]
 
 
 def test_workspace_css_fills_edge_to_edge_and_anchors_dock():

@@ -701,6 +701,7 @@ def defaults():
     return {
         'schema_version': SCHEMA_VERSION,
         'setup_completed': False,
+        'inference_api_enabled': True,
         'roles': {
             'coordinator': True,
             'worker': True,
@@ -823,6 +824,8 @@ def load():
     cfg = _deep_merge(defaults(), raw)
     cfg['schema_version'] = SCHEMA_VERSION
     _validate_network_upload_limit(cfg)
+    if type(cfg['inference_api_enabled']) is not bool:
+        raise ValueError('inference_api_enabled must be boolean')
     cfg['training'] = validate_training(cfg.get('training', {}))
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
     cfg['instance'] = validate_instance(raw.get('instance'), base=cfg.get('instance'))
@@ -852,6 +855,8 @@ def save(cfg):
     out = _deep_merge(defaults(), cfg) if cfg.get('schema_version') == SCHEMA_VERSION else migrate_v1(cfg)
     out['schema_version'] = SCHEMA_VERSION
     _validate_network_upload_limit(out)
+    if type(out['inference_api_enabled']) is not bool:
+        raise ValueError('inference_api_enabled must be boolean')
     out['training'] = validate_training(out.get('training', {}))
     out['broker'] = validate_broker(out.get('broker', {}))
     out['instance'] = validate_instance(cfg.get('instance'), base=out.get('instance'))

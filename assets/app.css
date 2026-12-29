@@ -2552,3 +2552,44 @@ body.tile-dragging-resize * {
 /* Explicitly scoped removal actions; normal navigation remains neutral. */
 button.danger-action{color:var(--danger,#b52828)}
 button.danger-action:disabled{opacity:.5}
+
+/* Inference: a stable workspace independent of legacy saved tile geometry. */
+.infer-workspace { container-type:inline-size; width:100%; min-width:0; }
+.infer-workspace-grid { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,3.5fr) minmax(0,3.5fr); gap:12px; align-items:stretch; }
+.infer-workspace-grid > .card { min-width:0; margin:0; padding:16px; }
+.infer-workspace-grid .cardhead { gap:8px; flex-wrap:wrap; }
+.infer-workspace-grid .cardhead h2 { font-size:17px; }
+.infer-playground-card { display:flex; flex-direction:column; min-height:560px; max-height: max(660px, 85vh); }
+.infer-chat-toolbar { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
+.infer-chat-toolbar select { flex:1 1 0; min-width:120px; }
+.infer-playground-card .infer-play-body { flex:1 1 auto; min-height:0; border:1px solid var(--line); border-radius:12px; }
+.infer-config-card #infer-cfg-pill { margin-bottom:10px; white-space:normal; }
+.infer-config-card .grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+.infer-config-card input,.infer-config-card textarea { min-width:0; }
+.infer-config-card .infer-range-row input[type=number] { width:64px; }
+.infer-manager-card #infer-history { margin:12px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:12px 0; }
+.infer-manager-card summary { cursor:pointer; font-weight:600; }
+.infer-details-list { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:7px; margin:10px 0; }
+.infer-details-list dt { color:var(--muted); }
+.infer-details-list dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
+.infer-history-stage { margin-top:10px; padding:10px; background:var(--bg); border-radius:10px; overflow-wrap:anywhere; }
+.infer-api-bar { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.infer-api-bar h2 { font-size:16px; margin:0; }
+.infer-api-bar p { margin:4px 0 0; overflow-wrap:anywhere; }
+.infer-api-control { display:flex; align-items:center; gap:12px; }
+.infer-switch { position:relative; display:inline-flex; width:48px; height:28px; cursor:pointer; }
+.infer-switch input { position:absolute; inset:0; opacity:0; width:100%; height:100%; margin:0; cursor:pointer; }
+.infer-switch span { pointer-events:none; background:var(--line); border-radius:999px; width:100%; height:100%; transition:background .15s; }
+.infer-switch span::after { content:""; position:absolute; width:20px; height:20px; left:4px; top:4px; border-radius:50%; background:var(--surface); transition:transform .15s; box-shadow:0 1px 3px #0003; }
+.infer-switch input:checked + span { background:var(--accent); }
+.infer-switch input:checked + span::after { transform:translateX(20px); }
+.infer-switch input:focus-visible + span { outline:2px solid var(--accent); outline-offset:3px; }
+.infer-switch input:disabled + span { opacity:.5; }
+@container (max-width:900px) {
+  .infer-workspace-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .infer-workspace-grid .infer-playground-card { grid-column:1/-1; min-height:480px; max-height:620px; }
+}
+@container (max-width:570px) {
+  .infer-workspace-grid { grid-template-columns:minmax(0,1fr); }
+  .infer-workspace-grid > .card { padding:12px; }
+}

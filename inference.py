@@ -289,6 +289,43 @@ def _apply_stop(text, stops):
     return text, False
 
 
+SAMPLING_FIELDS = ("top_p", "min_p", "repetition_penalty", "frequency_penalty", "presence_penalty")
+
+
+def sampling_options(data):
+    return {name: data[name] for name in SAMPLING_FIELDS if name in data}
+
+
+def _sample_token(logits, history, out, *, temperature, top_k, top_p, min_p,
+                  repetition_penalty, frequency_penalty, presence_penalty, rng):
+    """Apply penalties before temperature, then top-k, min-p and nucleus sampling."""
+    if repetition_penalty != 1 and history:
+        ids = torch.tensor(sorted(set(history)), dtype=torch.long)
+        values = logits[ids]
+        logits[ids] = torch.where(values < 0, values * repetition_penalty, values / repetition_penalty)
+    if out and (frequency_penalty or presence_penalty):
+        counts = torch.bincount(torch.tensor(out, dtype=torch.long), minlength=logits.numel())
+        logits = logits - frequency_penalty * counts - presence_penalty * (counts > 0)
+    if temperature == 0:
+        return int(logits.argmax())
+    logits = logits / temperature
+    indices = None
+    if top_k:
+        logits, indices = torch.topk(logits, min(top_k, logits.numel()))
+    if min_p:
+        logits = logits.masked_fill(logits < logits.max() + math.log(min_p), -torch.inf)
+    if top_p < 1:
+        sorted_logits, order = logits.sort(descending=True)
+        probs = sorted_logits.softmax(-1)
+        # Keep the first token crossing the threshold as well as all before it.
+        remove = (probs.cumsum(-1) - probs) >= top_p
+        sorted_logits = sorted_logits.masked_fill(remove, -torch.inf)
+        chosen = int(order[torch.multinomial(sorted_logits.softmax(-1), 1, generator=rng)].item())
+    else:
+        chosen = int(torch.multinomial(logits.softmax(-1), 1, generator=rng).item())
+    return int(indices[chosen]) if indices is not None else chosen
+
+
 def generate(
     run,
     model,
@@ -301,6 +338,8 @@ def generate(
     tok=None,
     stop=None,
     max_limit=256,
+    *, top_p=1.0, min_p=0.0, repetition_penalty=1.0,
+    frequency_penalty=0.0, presence_penalty=0.0,
 ):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 32768:
         raise ValueError("Prompt: 1–32768 UTF-8 bytes")
@@ -310,6 +349,14 @@ def generate(
         raise ValueError("Temperature: 0–2")
     if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
         raise ValueError("Seed: 0–2147483647")
+    for name, value, low, high in (
+        ("Top-p", top_p, 0.000001, 1), ("Min-p", min_p, 0, 1),
+        ("Repetition penalty", repetition_penalty, 1, 2),
+        ("Frequency penalty", frequency_penalty, -2, 2),
+        ("Presence penalty", presence_penalty, -2, 2),
+    ):
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"{name}: {low}–{high}")
     stops = normalize_stop(stop)
     if model not in {m["id"] for m in available(run, training=training)}:
         raise ValueError("This model variant has not been trained or saved yet")
@@ -345,16 +392,10 @@ def generate(
             logits = core.logits(trunk, x, experts, router)[0, -1].float()
             if not torch.isfinite(logits).all():
                 raise ValueError("Model produced invalid logits")
-            if temperature == 0:
-                n = int(logits.argmax())
-            else:
-                logits = logits / temperature
-                if top_k:
-                    k = min(top_k, logits.shape[-1])
-                    values, indices = torch.topk(logits, k)
-                    n = int(indices[torch.multinomial(values.softmax(-1), 1, generator=rng)].item())
-                else:
-                    n = int(torch.multinomial(logits.softmax(-1), 1, generator=rng).item())
+            n = _sample_token(logits, history[-ctx_len:], out, temperature=temperature,
+                              top_k=top_k, top_p=top_p, min_p=min_p,
+                              repetition_penalty=repetition_penalty, frequency_penalty=frequency_penalty,
+                              presence_penalty=presence_penalty, rng=rng)
             if eos_id is not None and n == eos_id:
                 finish_reason = "stop"
                 break

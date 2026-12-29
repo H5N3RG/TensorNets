@@ -354,7 +354,7 @@ async function api(path,body,method) {
   const j=await r.json();
   if(!r.ok) {
     if(r.status===403)delete localStorage.tn;
-    throw Error(j.error||'HTTP '+r.status)
+    throw Error(j.error?.message||j.error||'HTTP '+r.status)
   }
   return j
 }
@@ -604,50 +604,112 @@ function inferParams() {
     temperature: Number($('infer-temp').value),
     max_tokens: Number($('infer-length').value),
     top_k: Number($('infer-topk').value),
+    top_p: Number($('infer-topp').value),
+    min_p: Number($('infer-minp').value),
+    repetition_penalty: Number($('infer-repeat').value),
+    frequency_penalty: Number($('infer-frequency').value),
+    presence_penalty: Number($('infer-presence').value),
+    stop: $('infer-stop').value.split(/\r?\n/).filter(Boolean),
     seed: Number($('infer-seed').value),
     system: ($('infer-system').value || '').trim(),
   };
 }
 
 function inferGenerationOptions(params) {
-  const {temperature, max_tokens, top_k, seed} = params;
-  return {temperature, max_tokens, top_k, seed};
+  const {system, ...sampling} = params;
+  return sampling;
 }
 
 function selectedInferModel() {
   return inferCatalog.find(m => m.id === $('infer-model').value);
 }
 
-function shellQuote(value) {
-  return "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
-}
+let inferDetailKey = null;
+let inferDetailsRequest = 0;
+let inferApiSettings = null;
+let inferApiSaving = false;
 
 function updateInferConfigSummary() {
   const p = inferParams();
   const model = selectedInferModel();
-  const shortModel = model?.variant || 'No model';
-  $('infer-cfg-pill').textContent = shortModel + ' · T=' + p.temperature.toFixed(1) + ' · max ' + p.max_tokens;
+  $('infer-cfg-pill').textContent = (model?.variant || 'No model') + ' · T=' + p.temperature.toFixed(1) + ' · max ' + p.max_tokens;
   $('infer-temp-val').textContent = p.temperature.toFixed(1);
   $('infer-length-val').textContent = String(p.max_tokens);
-  const remote = model?.source === 'federated';
-  const endpoint = remote ? model.base_url + '/chat/completions' : window.location.origin + '/v1/chat/completions';
-  $('infer-api-url').textContent = endpoint;
-  $('infer-api-note').textContent = remote
-    ? 'Discovered remote Coordinator. Connect directly using its own token. The local playground and local token are not forwarded.'
-    : 'Connect an OpenAI-compatible client (Open WebUI, curl, Python SDK) to this Coordinator using its server token.';
-  $('infer-api-curl').textContent = [
-    'curl -s ' + shellQuote(endpoint) + ' \\',
-    '  -H "Authorization: Bearer $' + (remote ? 'REMOTE_TENSORNETS_TOKEN' : 'TENSORNETS_TOKEN') + '" \\',
-    '  -H "Content-Type: application/json" \\',
-    '  -d ' + shellQuote(JSON.stringify({
-      model: model?.apiModel || 'tensornets:merged',
-      messages: [
-        ...(p.system ? [{ role: 'system', content: p.system }] : []),
-        { role: 'user', content: 'Once upon a time' }
-      ],
-      ...inferGenerationOptions(p),
-    }))
-  ].join('\n');
+}
+
+function renderInferApiSettings() {
+  const field = $('infer-api-enabled');
+  field.checked = inferApiSettings?.enabled === true;
+  field.disabled = inferApiSaving || !inferApiSettings || !lastState?.roles?.coordinator;
+  $('infer-api-status').textContent = !inferApiSettings ? 'Unavailable' : inferApiSettings.available ? 'On' : inferApiSettings.enabled ? 'Coordinator inactive' : 'Off';
+  $('infer-api-status').className = 'pill ' + (inferApiSettings?.available ? 'good' : '');
+  $('infer-api-url').textContent = window.location.origin + '/v1';
+}
+async function loadInferApiSettings() {
+  if (inferApiSaving) return;
+  try { const settings = await api('/api/inference/settings'); if (!inferApiSaving) inferApiSettings = settings; }
+  catch { if (!inferApiSaving) inferApiSettings = null; }
+  renderInferApiSettings();
+}
+$('infer-api-enabled').onchange = async () => {
+  const enabled = $('infer-api-enabled').checked;
+  inferApiSaving = true;
+  $('infer-api-enabled').disabled = true;
+  try {
+    inferApiSettings = await api('/api/inference/settings', {enabled});
+    $('infer-api-note').textContent = 'External clients only. The local chat remains available.';
+  } catch (e) {
+    $('infer-api-note').textContent = e.message;
+  } finally {
+    inferApiSaving = false;
+    renderInferApiSettings();
+  }
+};
+
+function renderInferDetails(data) {
+  $('infer-topk').max=String(Math.max(256,Number(data.vocab_size)||0));
+  const fields = [
+    ['Architecture',data.architecture],['Width',data.d_model],['Layers',data.layers],
+    ['Attention heads',data.heads],['Context tokens',data.context],['Vocabulary',data.vocab_size],
+    ['Tokenizer',data.tokenizer],['Configured experts',data.configured_experts],
+    ['Model parameters',data.parameters == null ? null : Number(data.parameters).toLocaleString()],
+    ['Included experts',(data.included_expert_slots||[]).length ? data.included_expert_slots.join(', ') : 'None'],
+    ['Planned run parameters',data.planned_parameters == null ? null : Number(data.planned_parameters).toLocaleString()],
+    ['Artifact size',data.artifact_bytes == null ? null : (data.artifact_bytes/1048576).toFixed(2)+' MiB'],
+    ['Architecture hash',data.arch_hash],['Run created',data.created_at]
+  ];
+  $('infer-model-details').innerHTML = '<dl class="infer-details-list">'+fields.filter(([,v])=>v!=null&&v!=='').map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(String(v))+'</dd>').join('')+'</dl>';
+  const entries = Object.entries(data.history || {});
+  const val = Object.entries(data.validation_losses || {}).filter(([,v])=>typeof v==='number');
+  const loss = v => typeof v==='number'?v.toFixed(4):'—';
+  $('infer-history-content').innerHTML = (entries.map(([stage,m])=>'<div class="infer-history-stage"><strong>'+esc(stage)+'</strong><br>Steps '+esc(String(m.first_step))+'–'+esc(String(m.last_step))+' · '+esc(String(m.points))+' samples<br>Loss '+loss(m.first_loss)+' → '+loss(m.last_loss)+' · min '+loss(m.min_loss)+'</div>').join('') || '<p>No recorded training metrics for this run.</p>')+
+    (val.length?'<div class="infer-history-stage"><strong>Validation loss</strong>'+val.map(([k,v])=>'<div>'+esc(k)+': '+loss(v)+'</div>').join('')+'</div>':'');
+}
+async function loadInferDetails(force=false) {
+  if ($('page-inference').hidden) return;
+  const model = selectedInferModel();
+  const key = model?.id || '';
+  if (!force && key===inferDetailKey) return;
+  inferDetailKey=key;
+  const requestId=++inferDetailsRequest;
+  $('infer-model-details').textContent='';
+  $('infer-history-content').textContent='Select a trained model.';
+  if (!model) return;
+  if (model.source==='federated') {
+    $('infer-model-details').textContent='Remote endpoint: '+model.base_url;
+    $('infer-history-content').textContent='Training records are managed by the remote Coordinator.';
+    return;
+  }
+  $('infer-model-details').textContent='Loading model details…';
+  try {
+    const data=await api('/api/inference/details?model='+encodeURIComponent(model.apiModel));
+    if(requestId===inferDetailsRequest) renderInferDetails(data);
+  } catch(e) {
+    if(requestId===inferDetailsRequest) {
+      $('infer-model-details').textContent='Model details unavailable: '+e.message;
+      $('infer-history-content').textContent='No history available.';
+    }
+  }
 }
 
 // Active variants and the historical /v1 catalogue share one selection list.
@@ -731,12 +793,13 @@ function readFederatedCatalog(response) {
 async function loadInferenceCatalog(silent) {
   try {
     const [mRes, fRes] = await Promise.all([
-      api('/v1/models').catch(() => ({ data: [] })),
+      api('/api/inference/models').catch(() => ({ data: [] })),
       api('/api/federation/inference/models').catch(() => ({ networks: [] })),
     ]);
     inferOpenaiModels = Array.isArray(mRes.data) ? mRes.data : [];
     inferFederatedModels = readFederatedCatalog(fRes);
     if (lastState) modelControls(lastState);
+    await Promise.all([loadInferApiSettings(),loadInferDetails(true)]);
   } catch (e) {
     if (!silent) $('infer-status').textContent = e.message;
   }
@@ -753,12 +816,14 @@ function updateInferSelection(s) {
   $('infer-button').disabled = inferRunning || !model || remote || !allowed;
   $('compare-button').hidden=lastState?.training?.experts?.length===0;
   $('compare-button').disabled = inferRunning || !allowed || !has('trunk') || !has('merged');
-  $('download-model').disabled = !allowed || !has('merged');
+  $('download-model').disabled = !allowed || !model || remote || model.variant !== 'merged';
   $('infer-play-pill').textContent = inferRunning ? 'Generating…' : (remote ? 'Remote API only' : (model ? (allowed ? 'Ready' : 'Coordinator busy') : 'No model'));
   $('infer-model-info').textContent = !model ? 'No model in this view. Check saved runs or train a run.' :
-    (remote ? model.label + ' · ' + model.base_url + ' · use the API example below.' :
+    (remote ? model.label + ' · connect directly using the remote instance token.' :
       model.label + ' · run ' + model.run_id + ' · ' + model.arch);
   updateInferConfigSummary();
+  renderInferApiSettings();
+  loadInferDetails().catch(()=>{});
 }
 
 function modelControls(s) {
@@ -864,6 +929,9 @@ async function runInference(models) {
     $('infer-form').reportValidity();
     return;
   }
+  for (const input of document.querySelectorAll('.infer-config-card input, .infer-config-card textarea')) {
+    if (!input.reportValidity()) return;
+  }
   const targets = (models || []).filter(Boolean);
   if (!targets.length) {
     $('infer-status').textContent = 'Select a trained model first.';
@@ -909,7 +977,7 @@ async function runInference(models) {
             msgs.push({ role: h.role, content: h.content });
           }
         }
-        const r = await api('/v1/chat/completions', {
+        const r = await api('/api/inference/chat', {
           model: id,
           messages: msgs,
           ...inferGenerationOptions(p),
@@ -987,7 +1055,7 @@ $('infer-length').oninput = () => {
   $('infer-length-range').value = $('infer-length').value;
   updateInferConfigSummary();
 };
-['infer-topk', 'infer-seed', 'infer-system'].forEach(id => {
+['infer-topk', 'infer-topp', 'infer-minp', 'infer-repeat', 'infer-frequency', 'infer-presence', 'infer-stop', 'infer-seed', 'infer-system'].forEach(id => {
   $(id).oninput = () => updateInferConfigSummary();
 });
 $('infer-seed-rand').onclick = () => {
@@ -1000,22 +1068,21 @@ $('infer-cfg-reset').onclick = () => {
   $('infer-length').value = '128';
   $('infer-length-range').value = '128';
   $('infer-topk').value = '40';
+  $('infer-topp').value = '1';
+  $('infer-minp').value = '0';
+  $('infer-repeat').value = '1';
+  $('infer-frequency').value = '0';
+  $('infer-presence').value = '0';
+  $('infer-stop').value = '';
   $('infer-seed').value = '42';
   $('infer-system').value = '';
   updateInferConfigSummary();
 };
-$('infer-api-copy').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($('infer-api-curl').textContent || '');
-    $('infer-api-copy').textContent = 'Copied';
-    setTimeout(() => { $('infer-api-copy').textContent = 'Copy curl'; }, 1200);
-  } catch {
-    $('infer-api-copy').textContent = 'Failed';
-  }
-};
 $('download-model').onclick = async () => {
   try {
-    const r = await fetch('/api/model', { headers: { 'X-Token': token } });
+    const model = selectedInferModel();
+    if (!model || model.source==='federated' || model.variant!=='merged') return;
+    const r = await fetch('/api/inference/download?model='+encodeURIComponent(model.apiModel), { headers: { 'X-Token': token } });
     if (!r.ok) throw Error((await r.json()).error);
     const url = URL.createObjectURL(await r.blob()), a = document.createElement('a');
     a.href = url;

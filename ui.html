@@ -486,16 +486,14 @@
 </div>
 </section>
 <section class="page" id="page-inference" hidden>
-<div class="card-grid" data-grid-id="inference">
-  <div class="card collapsible-card infer-playground-card" data-collapsible="inference-play" data-default-cols="8" data-default-expanded="true" data-default-height="560" data-min-w="340" data-min-h="240">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true">
-      <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Playground</h2></div>
-      <div class="card-header-meta">
-        <select id="infer-model" class="infer-header-select" aria-label="Active inference model"><option value="">No model trained yet</option></select>
-        <span class="pill" id="infer-play-pill">Idle</span>
+<div class="infer-workspace">
+  <div class="infer-workspace-grid">
+    <article class="card infer-playground-card">
+      <div class="cardhead"><h2>Chat</h2><span class="pill" id="infer-play-pill">Idle</span></div>
+      <div class="infer-chat-toolbar">
+        <select id="infer-model" aria-label="Active inference model"><option value="">No model trained yet</option></select>
         <button id="infer-chat-clear" type="button" class="subtle">Clear chat</button>
       </div>
-    </div>
     <div class="card-body infer-play-body">
       <div id="infer-chat-messages" class="infer-chat-messages" role="log" aria-live="polite"></div>
       <div class="infer-chat-foot">
@@ -511,32 +509,10 @@
         </form>
       </div>
     </div>
-  </div>
-
-  <div class="card collapsible-card infer-config-card" data-collapsible="inference-config" data-default-cols="4" data-default-expanded="true" data-default-height="560" data-min-w="280" data-min-h="240">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true">
-      <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Inference Configuration</h2></div>
-      <div class="card-header-meta"><span class="pill" id="infer-cfg-pill">No model · T=0.8</span></div>
-    </div>
-    <div class="card-body">
-      <div class="infer-cfg-section">
-        <div class="infer-cfg-head">
-          <h3>Model &amp; Run Management</h3>
-          <button id="infer-models-refresh" type="button" class="subtle">Refresh</button>
-        </div>
-        <div class="grid">
-          <label class="field span2">Run filter
-            <select id="infer-run-select"><option value="active">Active run</option></select>
-          </label>
-        </div>
-        <p id="infer-model-info" class="small muted" aria-live="polite">No trained model variants detected yet.</p>
-        <div class="controls" style="margin-top:8px">
-          <button id="download-model" type="button" class="subtle">Download active merged Safetensors</button>
-        </div>
-      </div>
-
-      <hr class="infer-divider">
-
+    </article>
+    <article class="card infer-config-card">
+      <div class="cardhead"><h2>Inference Configuration</h2></div>
+      <span class="pill" id="infer-cfg-pill">No model · T=0.8</span>
       <div class="infer-cfg-section">
         <div class="infer-cfg-head">
           <h3>Generation Parameters</h3>
@@ -553,38 +529,43 @@
           <label class="field span2">
             <span class="infer-param-label"><span>Max tokens / bytes</span><strong id="infer-length-val">128</strong></span>
             <div class="infer-range-row">
-              <input id="infer-length-range" type="range" min="1" max="256" step="1" value="128">
-              <input id="infer-length" type="number" min="1" max="256" value="128" aria-label="Max tokens">
+              <input id="infer-length-range" type="range" min="1" max="2048" step="1" value="128">
+              <input id="infer-length" type="number" min="1" max="2048" value="128" aria-label="Max tokens">
             </div>
           </label>
           <label class="field span2">Top-K (0 = all)<input id="infer-topk" type="number" min="0" max="256" value="40"></label>
+          <label class="field">Top-P<input id="infer-topp" type="number" min="0.01" max="1" step="0.01" value="1" title="Nucleus sampling: 1 disables"></label>
+          <label class="field">Min-P<input id="infer-minp" type="number" min="0" max="1" step="0.01" value="0" title="Relative probability threshold: 0 disables"></label>
+          <label class="field span2">Repetition penalty<input id="infer-repeat" type="number" min="1" max="2" step="0.05" value="1" title="Penalty for tokens in the current context"></label>
+          <label class="field">Frequency penalty<input id="infer-frequency" type="number" min="-2" max="2" step="0.1" value="0"></label>
+          <label class="field">Presence penalty<input id="infer-presence" type="number" min="-2" max="2" step="0.1" value="0"></label>
           <label class="field span2">Seed
             <div class="infer-range-row">
               <input id="infer-seed" type="number" min="0" max="2147483647" value="42">
               <button id="infer-seed-rand" type="button" class="subtle" title="Randomize seed">Random</button>
             </div>
           </label>
+          <label class="field span2">Stop sequences
+            <textarea id="infer-stop" rows="2" placeholder="One sequence per line (max 8)"></textarea>
+          </label>
           <label class="field span2">System Prompt
             <textarea id="infer-system" rows="2" placeholder="Optional system context prepended to chat requests …"></textarea>
           </label>
         </div>
       </div>
-    </div>
-  </div>
-
-  <div class="card collapsible-card" data-collapsible="inference-api" data-default-cols="12" data-default-expanded="true" data-min-w="320" data-min-h="160">
-    <div class="card-header" role="button" tabindex="0" aria-expanded="true">
-      <div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>OpenAI-Compatible API</h2></div>
-      <div class="card-header-meta"><span class="pill" id="infer-api-pill">/v1/chat/completions</span></div>
-    </div>
-    <div class="card-body">
-      <p id="infer-api-note" class="small muted">Connect any OpenAI-compatible client (Open WebUI, curl, Python SDK) to this Coordinator using your server token.</p>
-      <div class="infer-api-row">
-        <code id="infer-api-url">/v1/chat/completions</code>
-        <button id="infer-api-copy" type="button" class="subtle">Copy curl</button>
-      </div>
-      <pre id="infer-api-curl" class="join" style="margin-top:8px"></pre>
-    </div>
+    </article>
+    <article class="card infer-manager-card">
+      <div class="cardhead"><h2>Model Manager</h2><button id="infer-models-refresh" type="button" class="subtle">Refresh</button></div>
+      <label class="field">Run filter<select id="infer-run-select"><option value="active">Active run</option></select></label>
+      <p id="infer-model-info" class="small muted" aria-live="polite">No trained model variants detected yet.</p>
+      <div id="infer-model-details" class="small" aria-live="polite"></div>
+      <details id="infer-history"><summary>Training history</summary><div id="infer-history-content" class="small muted">Select a trained model.</div></details>
+      <div class="controls"><button id="download-model" type="button" class="subtle">Download selected Safetensors</button></div>
+    </article>
+    <article class="card infer-api-bar">
+      <div><h2>OpenAI-Compatible API server</h2><p class="small muted" id="infer-api-url">/v1</p><p id="infer-api-note" class="small muted">External clients only. The local chat remains available.</p></div>
+      <div class="infer-api-control"><span id="infer-api-status" class="pill">Loading…</span><label class="infer-switch"><input id="infer-api-enabled" type="checkbox" role="switch" aria-label="Enable external inference API" disabled><span aria-hidden="true"></span></label></div>
+    </article>
   </div>
 </div>
 </section>

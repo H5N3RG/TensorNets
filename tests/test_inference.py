@@ -23,3 +23,19 @@ class SnapshotTest(unittest.TestCase):
             self.assertEqual(inference.generate(run,'merged','Hallo',4,0,0,0)['generated_bytes'],4)
             with self.assertRaises(ValueError):inference.generate(run,'merged','Hallo',257)
             with self.assertRaises(ValueError):inference.generate(run,'trunk','Hallo',4)
+
+
+def test_sampling_filters_and_penalties_have_real_effect():
+    def choose(values, history=(), out=(), **kw):
+        opts = dict(temperature=0, top_k=0, top_p=1.0, min_p=0.0,
+                    repetition_penalty=1.0, frequency_penalty=0.0, presence_penalty=0.0,
+                    rng=torch.Generator().manual_seed(7))
+        opts.update(kw)
+        return inference._sample_token(torch.tensor(values,dtype=torch.float32), history, out, **opts)
+    assert choose([2,1.9,0], history=[0]) == 0
+    assert choose([2,1.9,0], history=[0], repetition_penalty=1.2) == 1
+    assert choose([2,1.9,0], out=[0,0], frequency_penalty=.2) == 1
+    assert choose([2,1.9,0], out=[0], presence_penalty=.2) == 1
+    assert choose([2,1.9,0], temperature=1, top_p=.01) == 0
+    assert choose([2,1.9,0], temperature=1, min_p=1) == 0
+    assert choose([2,1.9,0], temperature=1, top_k=1) == 0

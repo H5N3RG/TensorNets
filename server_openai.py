@@ -3,9 +3,13 @@ import json
 import secrets
 import time
 
-from flask import request
+from flask import request, has_request_context, send_file
 
 import inference
+import config
+import core
+import architecture
+from safetensors import safe_open
 import server_auth
 import server_state
 import server_training
@@ -66,6 +70,8 @@ def list_openai_models():
 
 def advertised_inference_models():
     """Compact model list advertised by this Coordinator to a Federation Broker."""
+    if not external_api_enabled():
+        return []
     return [
         {
             "id": m["id"],
@@ -110,8 +116,10 @@ def resolve_openai_model(requested):
     raise KeyError(f"Model '{name}' not found")
 
 
-def _run_openai_generate(model_name, prompt, *, max_tokens=128, temperature=0.8, top_k=40, seed=42, stop=None):
+def _run_openai_generate(model_name, prompt, *, max_tokens=128, temperature=0.8, top_k=40, seed=42, stop=None, **sampling):
     with server_state.lock:
+        if has_request_context() and request.path.startswith("/v1/") and not external_api_enabled():
+            return None, disabled_error()
         if not server_state.settings["roles"].get("coordinator"):
             return None, server_auth._openai_error("This instance's coordinator role is disabled", code=409, err_type="server_error")
         if server_state.merge_running or server_state.local_worker_name in server_state.active:
@@ -133,6 +141,7 @@ def _run_openai_generate(model_name, prompt, *, max_tokens=128, temperature=0.8,
             seed=seed,
             stop=stop,
             max_limit=2048,
+            **sampling,
         )
         generated["resolved_model"] = resolved_id
         generated["run_id"] = rid
@@ -165,15 +174,111 @@ def _parse_openai_json():
     return d, None
 
 
-def openai_list_models():
+def external_api_enabled():
+    return bool(server_state.settings.get("inference_api_enabled", True)
+                and server_state.settings["roles"].get("coordinator"))
+
+
+def disabled_error():
+    return server_auth._openai_error("External inference API is disabled", code=503, err_type="server_error")
+
+
+def _authorize_inference():
     err = server_auth._authorize_openai(request)
+    if err:
+        return err
+    if request.path.startswith("/v1/") and not external_api_enabled():
+        return disabled_error()
+    return None
+
+
+def api_switch():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    with server_state.lock:
+        if request.method == "POST":
+            body = request.get_json(silent=True, force=True)
+            if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+                return server_auth.json_response({"error": "enabled must be boolean"}, code=400)
+            updated = {**server_state.settings, "inference_api_enabled": body["enabled"]}
+            try:
+                config.save(updated)
+            except (OSError, ValueError) as ex:
+                return server_auth.json_response({"error": str(ex)}, code=500)
+            server_state.settings["inference_api_enabled"] = body["enabled"]
+        return server_auth.json_response({"enabled": server_state.settings.get("inference_api_enabled", True),
+                                          "available": external_api_enabled()})
+
+
+def model_details():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    try:
+        rid, rdir, variant, model_id = resolve_openai_model(request.args.get("model"))
+        meta = server_training.load_run_meta(rid)
+        training = meta["training"]
+        model = training["model"]
+        metrics = server_training._run_metrics_payload(rid)
+        evaluation = server_training.load_run_eval(rid) or {}
+        artifact = rdir / ("merged.safetensors" if variant == "merged" else
+                           "trunk.pt" if variant == "trunk" else variant + ".pt")
+        counts = core.count_parameters(training)
+        selected_count = counts.get("trunk")
+        selected_slots = []
+        if variant == "baseline":
+            selected_count = counts.get("total")
+            selected_slots = list(range(len(training["experts"])))
+        elif variant.startswith("expert"):
+            selected_slots = [int(variant[6:])]
+            selected_count += counts["experts"][selected_slots[0]]
+        elif variant == "merged":
+            with safe_open(str(artifact), framework="pt", device="cpu") as f:
+                selected_slots = json.loads(f.metadata()["expert_slots"])
+            selected_count += sum(counts["experts"][i] for i in selected_slots)
+            if len(selected_slots) > 1:
+                selected_count += (model["d_model"] + int(architecture.resolve_components(model, model.get("components"))["router_bias"])) * len(selected_slots)
+        return server_auth.json_response({
+            "model": model_id, "run_id": rid, "variant": variant,
+            "created_at": meta.get("created_at"), "arch_hash": meta["arch_hash"],
+            "architecture": model["arch_type"], "d_model": model["d_model"],
+            "layers": model["n_layers"], "heads": model["n_heads"],
+            "context": model["ctx_len"], "vocab_size": model["vocab_size"],
+            "tokenizer": training["tokenizer"]["type"], "configured_experts": len(training["experts"]),
+            "parameters": selected_count, "included_expert_slots": selected_slots,
+            "planned_parameters": counts.get("total"),
+            "artifact_bytes": artifact.stat().st_size if artifact.is_file() else None,
+            "history": metrics["summary"], "validation_losses": evaluation.get("val_losses", {}),
+        })
+    except (ValueError, KeyError, OSError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+
+
+def download_model():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    try:
+        _, rdir, variant, _ = resolve_openai_model(request.args.get("model"))
+        if variant != "merged":
+            raise ValueError("Select an exported Safetensors model")
+        return send_file(rdir / "merged.safetensors", as_attachment=True,
+                         download_name="tensornets-merged.safetensors",
+                         mimetype="application/octet-stream", max_age=0)
+    except (ValueError, KeyError, OSError) as ex:
+        return server_auth.json_response({"error": str(ex)}, code=404)
+
+
+def openai_list_models():
+    err = _authorize_inference()
     if err:
         return err
     return server_auth.json_response({"object": "list", "data": list_openai_models()})
 
 
 def openai_completions():
-    err = server_auth._authorize_openai(request)
+    err = _authorize_inference()
     if err:
         return err
     d, perr = _parse_openai_json()
@@ -199,6 +304,7 @@ def openai_completions():
         top_k=top_k,
         seed=seed,
         stop=stop,
+        **inference.sampling_options(d),
     )
     if gerr:
         return gerr
@@ -226,7 +332,7 @@ def openai_completions():
 
 
 def openai_chat_completions():
-    err = server_auth._authorize_openai(request)
+    err = _authorize_inference()
     if err:
         return err
     d, perr = _parse_openai_json()
@@ -249,6 +355,7 @@ def openai_chat_completions():
         top_k=top_k,
         seed=seed,
         stop=stop,
+        **inference.sampling_options(d),
     )
     if gerr:
         return gerr
@@ -278,6 +385,11 @@ def openai_chat_completions():
 
 
 def register_routes(app):
+    app.add_url_rule("/api/inference/settings", "inference_settings", api_switch, methods=["GET", "POST"])
+    app.add_url_rule("/api/inference/models", "internal_inference_models", openai_list_models, methods=["GET"])
+    app.add_url_rule("/api/inference/chat", "internal_inference_chat", openai_chat_completions, methods=["POST"])
+    app.add_url_rule("/api/inference/download", "inference_download", download_model, methods=["GET"])
+    app.add_url_rule("/api/inference/details", "inference_details", model_details, methods=["GET"])
     app.add_url_rule("/v1/models", "openai_list_models", openai_list_models, methods=["GET"])
     app.add_url_rule("/v1/completions", "openai_completions", openai_completions, methods=["POST"])
     app.add_url_rule("/v1/chat/completions", "openai_chat_completions", openai_chat_completions, methods=["POST"])

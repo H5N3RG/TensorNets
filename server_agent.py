@@ -243,8 +243,9 @@ def _agent_tool_run_inference(args):
     model = str((args or {}).get("model") or "merged").strip()
     max_tokens = int((args or {}).get("max_tokens") or 80)
     temperature = float((args or {}).get("temperature") if (args or {}).get("temperature") is not None else 0.8)
+    options = {k: args[k] for k in ("top_k", "seed", "stop", *inference.SAMPLING_FIELDS) if k in args}
     if ":" in model:
-        generated, gerr = server_openai._run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature)
+        generated, gerr = server_openai._run_openai_generate(model, prompt, max_tokens=max_tokens, temperature=temperature, **options)
         if gerr is not None:
             raise RuntimeError(_extract_error_response_message(gerr, fallback="Inference failed for requested model"))
         return generated
@@ -253,6 +254,7 @@ def _agent_tool_run_inference(args):
         "model": model,
         "max_tokens": max_tokens,
         "temperature": temperature,
+        **options,
     })
 
 

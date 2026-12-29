@@ -174,7 +174,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "read",
         "topic": "inference",
         "aliases": (),
-        "usage": "tns infer <prompt> [--model <name>] [--max-tokens <n>] [--temperature <t>]",
+        "usage": "tns infer <prompt> [--model <name>] [--max-tokens <n>] [--temperature <t>] [--top-k <n>] [--top-p <p>] [--min-p <p>] [--repetition-penalty <p>] [--frequency-penalty <p>] [--presence-penalty <p>] [--seed <n>] [--stop <text>]",
         "summary": "Generate text from a local model (non-local/federated --model targets require approval in Ask mode).",
         "details": "Strictly local targets (merged, trunk, baseline, expertN, tensornets:<variant>) run as READ; non-local or federated --model targets are approval-gated in Ask mode.",
     },
@@ -634,6 +634,11 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--model", default="merged")
         p.add_argument("--max-tokens", dest="max_tokens", type=int, default=80)
         p.add_argument("--temperature", type=float, default=0.8)
+        p.add_argument("--top-k", type=int, default=argparse.SUPPRESS)
+        p.add_argument("--seed", type=int, default=argparse.SUPPRESS)
+        for option in ("top-p", "min-p", "repetition-penalty", "frequency-penalty", "presence-penalty"):
+            p.add_argument("--"+option, type=float, default=argparse.SUPPRESS)
+        p.add_argument("--stop", action="append", default=argparse.SUPPRESS)
     elif cmd_id == "eval":
         p.add_argument("--run", dest="run_id", default="")
         p.add_argument("--model", default="")

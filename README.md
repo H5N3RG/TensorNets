@@ -190,7 +190,7 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.
 - **Network:** Discover peers, connect to coordinators or brokers, manage firewall, federation, private swarm and transport settings.
 - **Instance:** Local identity, Coordinator/Worker/Broker roles, hardware audit and compute/precision preferences.
-- **Inference:** Select one trained model, filter runs, generate or compare locally, export Safetensors or obtain an API example. Federated models expose their advertised remote endpoint; they are not proxied through local inference.
+- **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
 - **Agent:** Configure providers, auth, behavior, tools and MCP. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
 
 The architecture and training recipe share one draft and one **Apply Configuration**
@@ -323,11 +323,31 @@ short trunk run before large training runs.
 
 ## OpenAI-compatible inference API (`/v1`)
 
-Every Coordinator serves trained models over standard OpenAI-compatible endpoints (accepting `Authorization: Bearer <token>` or `X-Token: <token>` using `.tensornets/token`):
+Every Coordinator can serve trained models over standard OpenAI-compatible endpoints (accepting `Authorization: Bearer <token>` or `X-Token: <token>` using `.tensornets/token`):
 
 - `GET /v1/models` — lists available variants (`tensornets:<variant>` and `<run_id>:<variant>`).
 - `POST /v1/completions` — standard text completions (`model`, `prompt`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
 - `POST /v1/chat/completions` — standard chat completions (`model`, `messages`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
+
+The Inference workspace exposes temperature, output length (1–2048),
+top-k, top-p (nucleus), min-p, repetition penalty, frequency/presence penalties,
+seed, stop sequences (up to eight), and optional system context in chat.
+Both public generation endpoints and the internal playground use the same
+sampler. Defaults preserve the previous behavior: top-p=1, min-p=0,
+repetition penalty=1, frequency/presence penalties=0. Repetition penalty
+uses the current context; frequency and presence penalties apply to generated
+tokens. Temperature 0 is greedy after penalties.
+The same optional sampling flags are available via `tns help inference` and MCP generation.
+
+The persisted `inference_api_enabled` switch (on by default for compatibility)
+gates new authenticated requests to all three external `/v1` routes; disabled
+routes return 503. It also suppresses inference advertisements in subsequent
+Broker heartbeats. In-flight generation is allowed to finish; this does not
+disable the Coordinator or authenticated internal panel/Harness inference.
+The external API switch is not a firewall; the panel and admin API retain
+their existing token protection. Technical details and history use the
+selected run's saved metadata and recorded metrics, not the current training
+draft. Remote models show their direct base URL, never receive the local token.
 
 Connect **Open WebUI**, `curl`, or any OpenAI SDK by pointing the base URL to `http://<coordinator-ip>:8700/v1` and using the instance token as the API key:
 

@@ -716,6 +716,8 @@ class H:
                         d.get("top_k", 40),
                         d.get("seed", 42),
                         max_limit=max_limit,
+                        stop=d.get("stop"),
+                        **inference.sampling_options(d),
                     )
                     server_state.event("Inference", f"{generated['model']}: {generated['generated_bytes']} Bytes in {generated['seconds']} s")
                     return s.send(generated)
