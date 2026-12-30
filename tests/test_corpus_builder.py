@@ -43,7 +43,7 @@ def make_origin(monkeypatch):
     url=root+"/data.jsonl.gz"
     listing=(url+" "+hashlib.sha256(raw).hexdigest()+" "+str(len(raw))+"\n").encode()
     origin=Origin({root+"/urls.txt":listing,url:raw})
-    spec=cb.validate_spec({"manifest_url":root+"/urls.txt","target_bytes":2_000_000,"tile_bytes":1024**2})
+    spec=cb.validate_spec({"manifest_url":root+"/urls.txt","target_bytes":len(raw)})
     return origin,spec,raw
 
 
@@ -58,13 +58,13 @@ def test_generic_list_resume_and_verify(tmp_path,monkeypatch):
     with pytest.raises(cb.SourceDeferred):
         cb.build(spec,tmp_path/"job",tmp_path/"cas",items=items,fetcher_factory=factory(origin))
     r=cb.build(spec,tmp_path/"job",tmp_path/"cas",items=items,fetcher_factory=factory(origin))
-    assert r["complete"] and r["clean_bytes"]>=2_000_000 and len(r["tiles"])>=2
+    assert r["complete"] and r["stored_bytes"]==len(raw) and len(r["tiles"])==1
     assert any(rng for _,rng in origin.calls)
     assert r["origins"][0]["publisher_verified"]
     for tile in r["tiles"]:
         path=reg.fetch_tile(tile,tmp_path/"cas")
         assert reg._verify_file(path,tile)
-        assert all(row["source_sha256"]==hashlib.sha256(raw).hexdigest() for row in reg.iter_records(path))
+        assert all(row["source_sha256"]==hashlib.sha256(raw).hexdigest() for row in reg.iter_records(path,tile))
 
 
 def test_unbounded_persisted_file_cursor(tmp_path,monkeypatch):
@@ -109,7 +109,8 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     qwen=dense=="qwen3"
     flex=dense=="flexolmo"
     dense=bool(dense) and not flex
-    proto=9 if flex else 8 if qwen else 7 if dense else 6
+    legacy_proto=9 if flex else 8 if qwen else 7 if dense else 6
+    proto=reg.ORIGINAL_PROTOCOL
     caps={"protocol":proto,"transformers_version":core.model_backends.transformers_version()}
     coord=tmp_path/"coord";coord.mkdir()
     run=coord/"run";run.mkdir()
@@ -140,7 +141,6 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(server_state,"merge_running",False)
     monkeypatch.setattr(server_state,"pipeline",None)
     origin,spec,raw=make_origin(monkeypatch)
-    if flex:spec=cb.validate_spec({**spec,"target_bytes":2_500_000})
     import prepared_peer, corpus_worker
     real_plan=server_corpus.discover_plan
     monkeypatch.setattr(server_corpus,"discover_plan",lambda spec,**kw:real_plan(spec,fetcher_factory=factory(origin),**kw))
@@ -163,21 +163,22 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
         st=client.get("/api/data/builder?id="+jid,headers=headers).json
         if st["phase"]=="waiting_workers":break
         time.sleep(.05)
-    assert st["text_mode"]==cb.VERBATIM_MODE
-    legacy_poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu","corpus_peer":peer.advertise()}))
+    assert st["text_mode"]==cb.ORIGINAL_MODE
+    legacy_poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":legacy_proto,"capabilities":{**caps,"protocol":legacy_proto},"device":"cpu","corpus_peer":peer.advertise()}))
     assert legacy_poll.get("corpus_job") is None
     while time.monotonic()<deadline:
-        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":cb.VERBATIM_PROTOCOL,"capabilities":{**caps,"protocol":cb.VERBATIM_PROTOCOL},"device":"cpu","corpus_peer":peer.advertise()}))
+        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":reg.ORIGINAL_PROTOCOL,"capabilities":{**caps,"protocol":reg.ORIGINAL_PROTOCOL},"device":"cpu","corpus_peer":peer.advertise()}))
         if poll.get("corpus_job"):
             corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
         state_now=client.get("/api/data/builder?id="+jid,headers=headers).json
         if state_now["status"]!="running":break
         time.sleep(.05)
     assert state_now["status"]=="complete",state_now
-    assert server_corpus.result(jid)["text_mode"]==cb.VERBATIM_MODE
+    assert server_corpus.result(jid)["text_mode"]==cb.ORIGINAL_MODE
     server_state.nodes["worker"]["protocol"]=proto
     assert not server_corpus.cache_dir().exists()
-    assert len(list(peer.cache.iterdir()))>=2
+    assert len(list(peer.cache.iterdir()))==1
+    assert (peer.cache/hashlib.sha256(raw).hexdigest()).read_bytes()==raw
     assert not (server_corpus.job_dir(jid).parent/"raw").exists()
     import agent_tns
     import server_agent
@@ -191,6 +192,11 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     training=server_state.settings["training"]
     assert abs(training["hyperparameters"]["train_val_split"]-.9)<1e-8 and training["hyperparameters"]["seed"]==27
     assert training["corpus"]["source"]=="prepared"
+    server_state.nodes["worker"]["protocol"]=legacy_proto
+    assert not server_training.training_preflight()["ready"]
+    blocked=client.post("/api/start",headers=headers,json={"type":"dense" if dense else "trunk","node":"worker","steps":1})
+    assert blocked.status_code==409 and "protocol 11" in blocked.json["error"]
+    server_state.nodes["worker"]["protocol"]=proto
     token=tokenizer.ByteTokenizer()
     manifest=corpus_tokens.build_manifest(training,token.sha256(),0,architecture.data_shard_count(training))
     # Start/dispatch creates the canonical run manifest authorizing internal tile requests.
@@ -375,9 +381,7 @@ def test_approved_cdn_redirect_keeps_resume_headers():
     assert redirected.get_header("Authorization") is None
 
 
-def test_verbatim_code_and_legacy_resume_contract(tmp_path,monkeypatch):
-    # Source text contains indentation, tabs, whitespace inside literals,
-    # blank lines, Unicode decomposition, CRLF and trailing spaces.
+def test_original_code_no_processing_and_legacy_read(tmp_path,monkeypatch):
     code='def example():\r\n\tvalue = "two  spaces"\r\n    # e\u0301\r\n\r\n\r\n    return value  \r\n'
     root="https://catalog.example.org"
     url=root+"/code.jsonl.gz"
@@ -385,26 +389,57 @@ def test_verbatim_code_and_legacy_resume_contract(tmp_path,monkeypatch):
     manifest=root+"/urls.txt"
     listing=(url+" "+hashlib.sha256(raw).hexdigest()+" "+str(len(raw))+"\n").encode()
     origin=Origin({manifest:listing,url:raw})
-    legacy=cb.validate_spec({"manifest_url":manifest,"target_bytes":None})
-    verbatim=cb.validate_spec({**legacy,"text_mode":cb.VERBATIM_MODE})
-    items=cb.decode_list(listing,verbatim)
-    for spec,label in ((verbatim,"new"),(legacy,"old")):
-        report=cb.build(spec,tmp_path/label,tmp_path/"tiles",items=items,fetcher_factory=factory(origin))
-        records=list(reg.iter_records(tmp_path/"tiles"/report["tiles"][0]["sha256"]))
-        assert records[0]["text"]==(code if label=="new" else cb._legacy_clean_text(code))
-        if label=="new":
-            import tokenizer
-            assert report["text_mode"]==cb.VERBATIM_MODE
-            tok=tokenizer.BPETokenizer.train_texts([code]*20,vocab_size=512)
-            assert tok.decode(tok.encode(records[0]["text"]))==code
-        assert records[0]["license"]=="MIT"
-        assert records[0]["source_sha256"]==hashlib.sha256(raw).hexdigest()
-    # A resumed old plan cannot silently switch preprocessing.
-    with pytest.raises(ValueError,match="Worker file plan changed"):
-        cb.build(verbatim,tmp_path/"old",tmp_path/"tiles",items=items,fetcher_factory=factory(origin))
-    plain=tmp_path/"code.txt"
-    plain.write_bytes(code.encode())
-    assert next(cb.records(plain,{"url":root+"/code.txt"},verbatim=True))["text"]==code
+    spec=cb.validate_spec({"manifest_url":manifest,"target_bytes":None})
+    items=cb.decode_list(listing,spec)
+    parser=cb.records
+    def forbidden(*args,**kwargs):raise AssertionError("Acquisition decoded source")
+    monkeypatch.setattr(cb,"records",forbidden)
+    report=cb.build(spec,tmp_path/"job",tmp_path/"cas",items=items,fetcher_factory=factory(origin))
+    assert report["text_mode"]==cb.ORIGINAL_MODE and report["stored_bytes"]==len(raw)
+    assert "documents" not in report and "clean_bytes" not in report
+    tile=report["tiles"][0]
+    path=tmp_path/"cas"/tile["sha256"]
+    assert path.read_bytes()==raw and tile["sha256"]==hashlib.sha256(raw).hexdigest()
+    assert path.stat().st_ino==(tmp_path/"raw"/cb.raw_key(items[0])).stat().st_ino
+    monkeypatch.setattr(cb,"records",parser)
+    records=list(reg.iter_records(path,tile))
+    assert records[0]["text"]==code and records[0]["license"]=="MIT"
+    assert records[0]["source_sha256"]==tile["sha256"]
+    import tokenizer
+    tok=tokenizer.BPETokenizer.train_texts([code]*20,vocab_size=512)
+    assert tok.decode(tok.encode(records[0]["text"]))==code
+    # Old immutable tiles still decode unchanged; only the old writer is removed.
+    old=tmp_path/"old.gz"
+    old.write_bytes(gzip.compress((json.dumps({"text":"old retained text"})+"\n").encode()))
+    old_digest,old_size=reg.hash_file(old)
+    legacy={"url":"tns://prepared/"+old_digest,"sha256":old_digest,"size_bytes":old_size,"format":"jsonl.gz"}
+    assert list(reg.iter_records(old,reg.validate_tile(legacy)))==[{"text":"old retained text"}]
+    with pytest.raises(ValueError,match="Old acquisition plan"):
+        cb.validate_spec({**spec,"text_mode":"verbatim-v1"})
+    plain=tmp_path/"code.txt";plain.write_bytes(code.encode())
+    assert next(cb.records(plain,{"url":root+"/code.txt"}))["text"]==code
+
+
+def test_reuse_verified_raw_from_older_job_without_origin_request(tmp_path,monkeypatch):
+    origin,spec,raw=make_origin(monkeypatch)
+    items=cb.decode_list(origin.objects[spec["manifest_url"]],spec)
+    old=tmp_path/"jobs"/"corpus-0000000000000000"/"raw";old.mkdir(parents=True)
+    file=old/cb.raw_key(items[0]);file.write_bytes(raw)
+    new=tmp_path/"jobs"/"corpus-1111111111111111"/"part-000"
+    report=cb.build(spec,new,tmp_path/"cas",items=items,fetcher_factory=factory(origin))
+    assert report["complete"] and not origin.calls
+    assert (tmp_path/"cas"/report["tiles"][0]["sha256"]).read_bytes()==raw
+
+
+def test_original_descriptor_accepts_large_files_without_tile_ceiling():
+    digest="a"*64
+    tile={"url":"tns://prepared/"+digest,"sha256":digest,"size_bytes":100_000_000_000,
+          "format":reg.ORIGINAL_FORMAT,"origin_url":"https://example.org/corpus.jsonl.zst"}
+    assert reg.validate_tile(tile)==tile
+    import swarm
+    assert not swarm.shareable_tile(tile) # HTTP fallback, not an acquisition cap.
+    with pytest.raises(ValueError):
+        reg.validate_tile({**tile,"format":"jsonl.gz"})
 
 
 @pytest.mark.parametrize("url,filename,min_size",[

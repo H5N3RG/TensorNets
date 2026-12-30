@@ -298,15 +298,20 @@ The raw and Edu code corpora overlap; choose one rather than mixing them.
 Developer context is not pure source code. Review per-record licensing and
 provenance; open-license filters do not guarantee perfect license metadata.
 
-All **new** acquisitions preserve original document contents and whitespace.
-The importer decodes records, skips empty documents, creates bounded tiles,
-verifies hashes and retains provenance rather than normalizing text. The
-historical `clean_bytes` API field now measures retained original text bytes.
-New plans pin `verbatim-v1` and require worker protocol 10; update coordinator
-and acquisition workers once before acquiring these corpora. Older pinned
-builds retain their original legacy normalization on resume, and existing
-dataset tiles/checkpoints remain unchanged. After the update, new index
-revisions are fetched from GitHub without requiring a software update.
+All **new** acquisitions store the publisher files **byte-for-byte**, in
+their original compression format. Workers download, verify SHA-256/size
+and register the verified file directly in the content-addressed cache.
+There is no cleaner, JSONL repacking, recompression or text processing at
+acquisition time. Decoding, record validation and tokenization are deferred
+to training. The acquisition target now measures stored source bytes
+(`stored_bytes`), not unpacked text; whole files may exceed the target but
+never the separate maximum download budget. Document counts are not known
+until decoding. New plans use `original-v1` and worker protocol 11 for both
+acquisition and training. Existing prepared datasets and pinned runs remain
+readable; interrupted older repacking plans cannot be resumed as such.
+Start a new acquisition on the same worker to reuse verified
+publisher-pinned raw downloads from the old job. Index revisions after this
+update do not require a software update.
 
 This is an interchangeable reference list, not a Common Pile-specific core.
 The same importer accepts a
@@ -320,7 +325,7 @@ Private addresses, credential-bearing URLs and unapproved redirects are refused.
 
 ```bash
 tns corpus inspect
-# First live smoke: one 17 MB raw file, at least 8 MB retained original text.
+# First live smoke: one 17 MB original file (whole-file target).
 tns corpus build --target-gb 0.008 --download-gb 0.03
 tns corpus status
 tns corpus activate <build_id> --budget 1000000
@@ -341,8 +346,8 @@ needs roughly 4 bytes/token plus provenance and source/tile storage. Use a
 short trunk run before large training runs.
 
 - The coordinator pins a non-overlapping file plan; workers stream raw
-  downloads to disk, verify available publisher checksums, and emit immutable
-  compressed JSONL tiles. When no publisher checksum exists, the recorded
+  downloads to disk, verify available publisher checksums, and register immutable
+  original files without rewriting or repacking. When no publisher checksum exists, the recorded
   SHA-256 is an observed content identity, not proof of authenticity.
 - Completed file receipts and raw partial downloads persist on each worker;
   resumable HTTP uses Range with a validator or publisher checksum.
@@ -350,9 +355,13 @@ short trunk run before large training runs.
   Resume retains the pinned plan. Known oversized files are skipped before GET,
   and size/remaining-budget diagnostics are emitted. An exhausted byte budget
   is not completion.
-- Training uses pinned tile hashes, train-only BPE sampling and disk-backed
+- Training uses pinned file hashes, train-only BPE sampling and disk-backed
   token shards, not live upstream calls. Keep an owner online; the existing
-  trusted private HTTP/BitTorrent transport distributes verified tiles.
+  trusted private HTTP/BitTorrent transport distributes exact original files.
+  Files beyond the private torrent size limit use streamed HTTP instead.
+  If fewer original files than training shards are selected, records are
+  deterministically assigned to shards during decoding. No acquisition-time
+  splitting is required.
 - Source/record provenance and available licence metadata are retained.
   Common Pile targets openly licensed/public-domain text, but individual
   metadata can be wrong. Review source-specific terms before redistribution
@@ -360,11 +369,18 @@ short trunk run before large training runs.
   not a licence. The reference corpus is predominantly English; custom lists
   can select other languages without a code change.
 - Update the coordinator and all participating workers while idle (protocol
-  6 for prepared corpus work). The previous corpus subsystem was removed,
+  11 for original-file corpora, 6 for legacy prepared tiles). The previous corpus subsystem was removed,
   not emulated. Existing user files and checkpoints are retained; old remote
   runs require their original version to resume. The first load backs up an
   old configuration before replacing its remote source selection. Prepare a
   new corpus explicitly. Local uploads remain available.
+
+Dataset removal now exposes the actual current-selection, running-job and
+saved-checkpoint dependencies directly in the library and its API. Empty
+or metrics-only historical runs (including models already deleted from the
+Model Manager) do not block removal. Shard datasets override dormant source
+paths. Existing model weights, job history and shared caches are never
+implicitly deleted by this action.
 
 ## OpenAI-compatible inference API (`/v1`)
 

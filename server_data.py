@@ -93,7 +93,9 @@ def prepared_entries():
 
 def inventory(listing=None):
     if listing is None:
-        listing = training.list_managed_files()
+        with state.lock:
+            return inventory(training.list_managed_files())
+    # The caller supplying a listing already owns state.lock.
     t = state.settings["training"]
     files = [{**x, "kind":"upload"} for x in listing["uploads"]] + [{**x,"kind":"sample"} for x in listing["samples"]]
     active = listing["active_ref"]
@@ -101,6 +103,10 @@ def inventory(listing=None):
     if not training.is_prepared_corpus(t):
         shard = training.shards_dir_path(t)
         corpus = training.corpus_path(t)
+        if not (shard and (shard/dataset.MANIFEST_NAME).is_file()):
+            for x in files:
+                if x["kind"]=="upload" and training.upload_file_path(x["ref"].split(":",1)[1]).resolve()==corpus.resolve():
+                    active=x["ref"];break
         for x in manual:
             path = local_path(x["ref"], x["kind"])
             if (x["kind"]=="shards" and shard and path.resolve()==shard.resolve()) or (
@@ -113,7 +119,17 @@ def inventory(listing=None):
     prepared = list(prepared_entries())
     if training.is_prepared_corpus(t):
         active = "prepared:"+t["corpus"]["build_id"] if t["corpus"]["build_id"] else None
-    return {"files":files+manual+prepared,"active_ref":active,"directory":"training_data/",
+    rows=files+manual+prepared
+    snapshot=_removal_contexts()
+    for item in rows:
+        kind=item["kind"];ref=item["ref"]
+        if kind not in ("upload","file","shards","prepared"):continue
+        try:
+            path=None if kind=="prepared" else resolve_local(ref)[0]
+            item["delete_blockers"]=removal_blockers(ref,path,kind=kind,snapshot=snapshot)
+        except (OSError,ValueError,TypeError,KeyError):
+            item["delete_blockers"]=["Dataset disappeared or could not be inspected; refresh library."]
+    return {"files":rows,"active_ref":active,"directory":"training_data/",
             "upload_limit_bytes":50_000_000}
 
 
@@ -212,61 +228,102 @@ class DatasetInUse(ValueError):
     """Deletion would break a selected dataset or a persisted run."""
 
 
-def guard_removal(ref, path=None, *, kind):
-    """Caller owns state.lock; check current config and every persisted run.
+def _checkpoint_files(directory):
+    """Metrics, tokenizer and run metadata alone cannot resume training."""
+    import re
+    return sorted(p.name for p in directory.iterdir()
+                  if (p.name=="merged.safetensors" or re.fullmatch(r"(?:trunk|baseline|expert[0-9]+)\.pt",p.name))
+                  and (p.is_file() or p.is_symlink()))
 
-    Read the pinned metadata, not just the list of loadable model runs: a
-    damaged/missing architecture manifest must not bypass deletion protection.
-    """
-    target = Path(path).resolve() if path is not None else None
-    prepared_id = ref.split(":",1)[1] if kind == "prepared" else None
 
-    def conflicts(t, meta=None):
-        c = t.get("corpus", {})
-        if prepared_id:
-            return c.get("source") == "prepared" and c.get("build_id") == prepared_id
-        if kind == "upload" and meta and ref in (meta.get("corpus_ref"),meta.get("corpus_upload_id")):
-            return True
-
-        def matches(value, directory=False):
-            if not isinstance(value,str) or not value:
-                return False
-            candidate = (state.ROOT / value).resolve()
-            return (candidate == target or (kind == "shards" and candidate.is_relative_to(target))
-                    or (directory and target.is_relative_to(candidate)))
-
-        if c.get("source") != "prepared":
-            if matches(c.get("path")) or matches(c.get("shards_dir"), directory=True):
-                return True
-        tok = t.get("tokenizer", {})
-        return tok.get("type") == "bpe" and matches(tok.get("path"))
-
-    if conflicts(state.settings["training"]):
-        raise DatasetInUse("Dataset is selected for training; select another dataset first.")
-    if kind == "upload":
-        active = training.active_managed_corpus()
-        if active and active.get("ref") == ref:
-            raise DatasetInUse("Dataset is selected for training; select another dataset first.")
-    for job in list(state.jobs.values())+list(state.active.values()):
-        if isinstance(job.get("training"),dict) and conflicts(job["training"]):
-            raise DatasetInUse("Dataset is used by a queued or running job.")
+def _removal_contexts():
+    """Snapshot dependencies under the coordinator lock, once per inventory."""
+    contexts=[(state.settings["training"],None,"Dataset is selected in Training Configuration; select another dataset first.")]
+    unverifiable=[]
+    for name,job in [*state.jobs.items(),*state.active.items()]:
+        if isinstance(job.get("training"),dict):
+            contexts.append((job["training"],None,f"Queued or running job on {name} ({job.get('run_id') or job.get('type','training')})."))
     if state.RUN.is_dir():
-        for directory in state.RUN.iterdir():
+        for directory in sorted(state.RUN.iterdir()):
             meta_path=directory/"run.json"
             if not meta_path.is_file():
                 continue
             if directory.is_symlink() or meta_path.is_symlink():
-                raise DatasetInUse("Cannot verify saved run references; resolve linked run metadata first.")
+                unverifiable.append("Cannot verify linked saved run "+directory.name+".");continue
+            # A failed preflight or deletion of the last model leaves metadata
+            # and job history. Neither should hold a dataset hostage forever.
+            try:
+                checkpoints=_checkpoint_files(directory)
+            except OSError:
+                unverifiable.append("Cannot inspect saved run "+directory.name+".");continue
+            preparing=(directory.name==state.active_run_id and
+                       (state.merge_running or (state.pipeline or {}).get("status")=="running"))
+            if not checkpoints and not preparing:
+                continue
             try:
                 meta=json.loads(meta_path.read_text(encoding="utf-8"))
                 t=meta["training"]
                 if not isinstance(t,dict) or not isinstance(t.get("corpus"),dict):
                     raise ValueError("Invalid training metadata")
-                used=conflicts(t,meta)
-            except (OSError,ValueError,TypeError,KeyError,AttributeError) as ex:
-                raise DatasetInUse("Cannot verify dataset references in saved run "+directory.name) from ex
-            if used:
-                raise DatasetInUse("Dataset is referenced by saved run "+directory.name+".")
+                desc="Saved run "+directory.name+" ("+", ".join(checkpoints)+")."
+                if preparing and not checkpoints:desc="Active pipeline run "+directory.name+"."
+                contexts.append((t,meta,desc))
+            except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                unverifiable.append("Cannot verify dataset references in saved run "+directory.name+".")
+    managed=training.active_managed_corpus()
+    return contexts,unverifiable,managed.get("ref") if managed else None
+
+
+def removal_blockers(ref, path=None, *, kind, snapshot=None):
+    """List the exact same blockers enforced by DELETE; no mutation."""
+    target=Path(path).resolve() if path is not None else None
+    prepared_id=ref.split(":",1)[1] if kind=="prepared" else None
+    contexts,unverifiable,managed_ref=snapshot if snapshot is not None else _removal_contexts()
+
+    def matches(value, directory=False):
+        if target is None or not isinstance(value,str) or not value:
+            return False
+        candidate=(state.ROOT/value).resolve()
+        return (candidate==target or (kind=="shards" and candidate.is_relative_to(target))
+                or (directory and target.is_relative_to(candidate)))
+
+    def conflicts(t,meta):
+        c=t.get("corpus",{})
+        if prepared_id:
+            return c.get("source")=="prepared" and c.get("build_id")==prepared_id
+        if c.get("source")!="prepared":
+            # A valid binary shard manifest overrides the dormant text path.
+            candidate=c.get("shards_dir")
+            selected_shards=bool(candidate and (state.ROOT/candidate/dataset.MANIFEST_NAME).is_file())
+            if selected_shards:
+                if matches(candidate,directory=True):return True
+            elif matches(c.get("path")):
+                return True
+            elif kind=="upload" and not c.get("path") and meta and ref in (meta.get("corpus_ref"),meta.get("corpus_upload_id")):
+                return True
+        tok=t.get("tokenizer",{})
+        return tok.get("type")=="bpe" and matches(tok.get("path"))
+
+    reasons=list(unverifiable)
+    if kind=="upload" and ref==managed_ref:
+        reasons.append(contexts[0][2])
+    for t,meta,desc in contexts:
+        try:
+            if conflicts(t,meta):reasons.append(desc)
+        except (OSError,ValueError,TypeError,AttributeError):
+            reasons.append("Cannot verify "+desc)
+    if prepared_id:
+        import server_corpus
+        with server_corpus._lock:
+            if prepared_id in server_corpus._active:
+                reasons.append("Acquisition is running; cancel it first.")
+    return list(dict.fromkeys(reasons))
+
+
+def guard_removal(ref,path=None,*,kind):
+    reasons=removal_blockers(ref,path,kind=kind)
+    if reasons:
+        raise DatasetInUse("Dataset cannot be deleted: "+" ".join(reasons))
 
 
 def _remove_shards(path):

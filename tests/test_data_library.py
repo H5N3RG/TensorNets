@@ -151,10 +151,52 @@ def test_remove_prepared_manifest_protects_active_and_saved_runs_and_keeps_cache
     frozen.mkdir()
     (frozen/"run.json").write_text(json.dumps({"training":server_state.settings["training"]}))
     c.clear();c.update(original)
+    (frozen/"trunk.pt").write_bytes(b"checkpoint")
+    rows=client.get("/api/data/library",headers=h).get_json()["files"]
+    item=next(x for x in rows if x["ref"]==ref)
+    assert any("saved" in x and "trunk.pt" in x for x in item["delete_blockers"])
     assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
-    (frozen/"run.json").unlink()
+    (frozen/"trunk.pt").unlink()
+    # Metrics and metadata left after Model Manager deletion must not be ghost blockers.
+    (frozen/server_state.METRICS_FILE).write_text("{}")
+    rows=client.get("/api/data/library",headers=h).get_json()["files"]
+    assert not next(x for x in rows if x["ref"]==ref)["delete_blockers"]
     r=client.delete("/api/data/library",headers=h,query_string={"ref":ref})
     assert r.get_json()=={"removed":ref,"cache_retained":True},r.get_json()
     assert not folder.exists() and (cache/digest).read_bytes()==b"tile"
+    assert (frozen/"run.json").exists() and (frozen/server_state.METRICS_FILE).exists()
     assert client.get("/api/jobs/"+eid,headers=h).status_code==200
     assert not any(x["ref"]==ref for x in client.get("/api/data/library",headers=h).get_json()["files"])
+
+
+def test_dormant_text_path_does_not_block_deletion_when_shards_selected(isolated):
+    client,h=_client()
+    import dataset
+    folder=isolated/"training_data";folder.mkdir(exist_ok=True)
+    file=folder/"old.txt";file.write_bytes(CORPUS_A)
+    shards=folder/"shards";shards.mkdir()
+    (shards/"shard_00000.bin").write_bytes(b"\x00"*16)
+    (shards/"manifest.json").write_text(json.dumps({"format":dataset.MANIFEST_FORMAT,"total_tokens":8,
+        "shards":[{"file":"shard_00000.bin","tokens":8}]}))
+    c=server_state.settings["training"]["corpus"]
+    c.update(source="path",path="training_data/old.txt",shards_dir="training_data/shards")
+    rows=client.get("/api/data/library",headers=h).get_json()["files"]
+    assert not next(x for x in rows if x["ref"]=="file:old.txt")["delete_blockers"]
+    assert next(x for x in rows if x["ref"]=="shards:shards")["delete_blockers"]
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":"file:old.txt"}).status_code==200
+
+
+def test_identical_upload_content_not_same_selected_file(isolated):
+    client,h=_client()
+    def upload():
+        return client.post("/api/corpus-upload?store_only=yes",headers=h,data=CORPUS_A).get_json()["upload_id"]
+    a,b=upload(),upload()
+    assert a!=b
+    assert client.post("/api/data/library",headers=h,json={"ref":a}).status_code==200
+    # Deliberately leave stale managed-upload receipt while changing the actual path.
+    server_state.settings["training"]["corpus"]["path"]="training_data/uploads/"+b.split(":")[1]+".txt"
+    assert server_training.active_managed_corpus() is None
+    rows=client.get("/api/data/library",headers=h).get_json()["files"]
+    assert not next(x for x in rows if x["ref"]==a)["delete_blockers"]
+    assert next(x for x in rows if x["ref"]==b)["delete_blockers"]
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":a}).status_code==200

@@ -1353,7 +1353,7 @@ function jobProgress(j){
   if(j.kind==='training'&&jobNumber(p.step)&&jobNumber(p.total))return jobFmt(p.step,0)+' / '+jobFmt(p.total,0)+' steps'+(j.status==='running'&&j.phase&&j.phase!=='train_start'?' · '+workerPhase({busy:j}):'');
   if(j.kind==='training'&&j.steps!=null)return jobFmt(j.steps,0)+' requested steps';
   if(j.kind==='pipeline'&&jobNumber(j.completed_stages)&&jobNumber(j.total_stages))return j.completed_stages+' / '+j.total_stages+' stages';
-  if(j.kind==='corpus'&&jobNumber(j.clean_bytes))return jobBytes(j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):' text');
+  if(j.kind==='corpus'&&jobNumber(j.stored_bytes??j.clean_bytes))return jobBytes(j.stored_bytes??j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):j.text_mode==='original-v1'?' original files':' text');
   return j.phase?String(j.phase).replaceAll('_',' '):'';
 }
 function jobRow(j){
@@ -1407,7 +1407,7 @@ function jobStageModel(j,d){
     else if(phase==='done')index=labels.length-1;
     index=Math.max(0,index);
   }else if(j.kind==='corpus'){
-    labels=['Plan sources','Await workers','Acquire & prepare','Ready'];
+    labels=['Plan sources','Await workers',j.text_mode==='original-v1'?'Download & verify':'Acquire & prepare','Ready'];
     index=phase==='waiting_workers'?1:phase==='acquiring'||phase==='retry_wait'?2:phase==='ready'?3:0;
   }else labels=['Queued','Running','Finished'],index=queued?0:1;
   if(done)index=labels.length-1;
@@ -1452,11 +1452,11 @@ function renderJobDetail(d){
   $('job-detail-title').textContent=jobTitle(j);
   $('job-detail-meta').textContent=[j.node?workerLabel(j.node):null,j.run_id||j.corpus_id,j.job_id||j.event_id].filter(Boolean).join(' · ');
   $('job-detail-status').textContent='';
-  const bars=jobBar('Training steps',p.step,p.total)+jobBar('Stages completed',j.completed_stages,j.total_stages)+jobBar('Text data',j.clean_bytes,j.target_bytes,'bytes')+jobBar('Files processed',j.files_done,j.files_total);
+  const bars=jobBar('Training steps',p.step,p.total)+jobBar('Stages completed',j.completed_stages,j.total_stages)+jobBar(j.text_mode==='original-v1'?'Original files':'Text data',j.stored_bytes??j.clean_bytes,j.target_bytes,'bytes')+jobBar(j.text_mode==='original-v1'?'File entries checked':'Files processed',j.files_done,j.files_total);
   const phaseDetail=j.phase_details||{}, tr=d.transfer&&String(d.transfer.phase).startsWith('wire_receive')?d.transfer:jobNumber(phaseDetail.bytes_done)&&jobNumber(phaseDetail.bytes_total)?{...phaseDetail,phase:j.phase}:d.transfer;
   const transfer=tr?jobBar('Transfer · '+String(tr.phase||'').replaceAll('_',' '),tr.bytes_done,tr.bytes_total,'bytes'):'';
   const tasks=(j.tasks||[]).filter(t=>t.worker&&t.status!=='complete').map(t=>'<div class="job-task"><strong>'+esc(workerLabel(t.worker))+'</strong> <span class="small muted">'+esc(t.phase||t.status)+'</span>'+jobBar('Download',t.downloaded_bytes,t.download_total,'bytes')+'</div>').join('');
-  const stats=[['Training loss',p.loss],['Tokens / s',p.tokens_s],['ETA (training)',jobNumber(p.eta_s)?jobDuration(p.eta_s):null],['Elapsed',jobNumber(j.created_at)?jobDuration((j.finished_at||Date.now()/1000)-j.created_at):null],['Documents',j.documents],['Tiles',j.tiles],['Raw data',jobNumber(j.raw_bytes)?jobBytes(j.raw_bytes):null],['Text data',jobNumber(j.clean_bytes)?jobBytes(j.clean_bytes):null]].filter(([,v])=>v!=null);
+  const stats=[['Training loss',p.loss],['Tokens / s',p.tokens_s],['ETA (training)',jobNumber(p.eta_s)?jobDuration(p.eta_s):null],['Elapsed',jobNumber(j.created_at)?jobDuration((j.finished_at||Date.now()/1000)-j.created_at):null],['Documents',j.documents],[j.text_mode==='original-v1'?'Original files':'Tiles',j.tiles],['Raw data',jobNumber(j.raw_bytes)?jobBytes(j.raw_bytes):null],['Stored originals',jobNumber(j.stored_bytes)?jobBytes(j.stored_bytes):null],['Text data',jobNumber(j.clean_bytes)?jobBytes(j.clean_bytes):null]].filter(([,v])=>v!=null);
   const charts=jobChart(j.kind==='merge'?'Router training loss':'Training loss',d.loss,'')+jobChart('Throughput',d.speed,'tokens/s');
   const finalNote=j.kind==='training'&&j.status==='completed'?(j.message||'Execution completed')+'. Training loss is not validation loss.':j.message||'';
   const recentOpen=$('job-detail-content').querySelector('.job-recent')?.open;
@@ -2956,7 +2956,7 @@ function cbSpec(){
   const unlimited=$('cb-unlimited').checked;
   const target=unlimited?null:Math.round(Number($('cb-target').value)*1e9);
   const max=unlimited?null:($('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.max(512*1024**2,target*8));
-  if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid text/raw budget');
+  if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid original-file target or download budget');
   return {...($('cb-manifest').value.trim()?{manifest_url:$('cb-manifest').value.trim()}:{}),contains:$('cb-contains').value.trim(),download_hosts:$('cb-hosts').value.split(',').map(h=>h.trim()).filter(Boolean),target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
 }
 $('cb-unlimited').onchange=()=>{$('cb-target').disabled=$('cb-unlimited').checked;$('cb-download').disabled=$('cb-unlimited').checked};
@@ -2975,7 +2975,7 @@ function renderCorpusBuilds(rows){
   const s=rows.find(r=>r.id===job.value)||null, running=rows.some(r=>r.status==='running');
   $('cb-start').disabled=running;
   $('cb-cancel').disabled=!s||s.status!=='running';
-  $('cb-resume').disabled=!s||running||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');
+  $('cb-resume').disabled=!s||running||s.text_mode!=='original-v1'||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');
   const signature=JSON.stringify(rows.filter(r=>['complete','underfilled'].includes(r.status)).map(r=>[r.id,r.status]));
   if(signature!==cbLibrarySignature){cbLibrarySignature=signature;loadDatasetLibrary().catch(()=>{})}
 }
@@ -3020,7 +3020,7 @@ setInterval(()=>{if(!document.hidden&&!$('page-data')?.hidden)loadCorpusBuilds()
 
 // ---- Dataset library (acquisition/storage only) ----
 let datasetLibrary={files:[],active_ref:null},librarySelected=null,libraryPending=null,libraryDeleting=false;
-const datasetKind=x=>({upload:'Device upload',sample:'Bundled sample',file:'Local text',shards:'Token shards',prepared:'Prepared · distributed tiles',current:'Configured local file'}[x.kind]||x.kind);
+const datasetKind=x=>x.kind==='prepared'&&x.text_mode==='original-v1'?'Original · distributed files':({upload:'Device upload',sample:'Bundled sample',file:'Local text',shards:'Token shards',prepared:'Prepared · distributed tiles',current:'Configured local file'}[x.kind]||x.kind);
 function datasetLabel(x){
   if(x.kind!=='prepared')return x.filename;
   let source='Prepared dataset';
@@ -3030,7 +3030,7 @@ function datasetLabel(x){
 }
 function datasetMeta(x){
   const size=x.bytes==null?'':(x.bytes/1e6).toFixed(2)+' MB';
-  return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+' tiles':'',x.kind==='prepared'&&!x.complete?'Underfilled':'',x.kind==='prepared'?(x.text_mode==='verbatim-v1'?'Original text':'Legacy normalization'):''].filter(Boolean).join(' · ')
+  return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+(x.text_mode==='original-v1'?' files':' tiles'):'',x.kind==='prepared'&&!x.complete?'Underfilled':'',x.delete_blockers?.length?'In use · '+x.delete_blockers.length+' blocker(s)':'',x.kind==='prepared'?(x.text_mode==='original-v1'?'Publisher bytes unchanged':x.text_mode==='verbatim-v1'?'Legacy repacked text':'Legacy normalization'):''].filter(Boolean).join(' · ')
 }
 function renderDatasetLibrary(){
   const q=$('data-library-filter').value.trim().toLowerCase();
@@ -3041,9 +3041,10 @@ function renderDatasetDelete(){
   const item=datasetLibrary.files.find(x=>x.ref===librarySelected);
   const btn=$('data-library-delete'),note=$('data-library-delete-note');
   const supported=item&&['upload','file','shards','prepared'].includes(item.kind);
-  btn.hidden=!supported;btn.disabled=libraryDeleting||librarySelected===datasetLibrary.active_ref;
+  const blockers=item?.delete_blockers||[];
+  btn.hidden=!supported;btn.disabled=libraryDeleting||librarySelected===datasetLibrary.active_ref||blockers.length>0;
   btn.textContent=item?.kind==='prepared'?'Remove prepared dataset':'Delete dataset';
-  note.textContent=!item?'':!supported?'This source is read-only.':librarySelected===datasetLibrary.active_ref?
+  note.textContent=!item?'':!supported?'This source is read-only.':blockers.length?('Deletion blocked: '+blockers.join(' ')):librarySelected===datasetLibrary.active_ref?
     'Selected for training. Select another dataset before deleting.':item.kind==='prepared'?
     'Removes the acquisition manifest and plan. Shared worker caches are retained.':'Deletes the stored dataset files. Saved-run references are protected.';
 }
@@ -3063,8 +3064,8 @@ $('data-library-delete').onclick=async()=>{
       if(dataPanelState.dirty)$('data-save-status').textContent='The removed dataset was in the draft; review the restored selection.';
     }
     await loadCorpusBuilds();
-    $('data-library-message').textContent=result.cleanup_warning||(result.cache_retained?'Prepared dataset removed. Shared cached tiles retained.':'Dataset deleted.');
-  }catch(e){$('data-library-message').textContent=e.message}
+    $('data-library-message').textContent=result.cleanup_warning||(result.cache_retained?'Prepared dataset removed. Shared cached files retained.':'Dataset deleted.');
+  }catch(e){$('data-library-message').textContent=e.message;await loadDatasetLibrary().catch(()=>{})}
   finally{libraryDeleting=false;renderDatasetDelete()}
 };
 function loadDatasetLibrary(){

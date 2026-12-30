@@ -204,16 +204,16 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "summary": "List the dataset library, including uploads, samples, local files, shard directories and prepared manifests, without absolute host paths.",
     },
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
-     "summary":"Inspect retained text size and background acquisition progress."},
+     "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
     {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
      "usage":"tns corpus build [--manifest-url <HTTPS>] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name>]",
-     "summary":"Acquire a static file list, prepare verified immutable original-text tiles on workers. --unlimited removes both acquisition budgets. Does not start training."},
+     "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
-     "summary":"Activate a verified prepared corpus; token budget is separate from retained text byte target."},
+     "summary":"Activate a verified prepared corpus; token budget is separate from original-file byte target."},
     {"id":"corpus resume","mode":"write","external":True,"topic":"corpus","aliases":(),"usage":"tns corpus resume <build_id>",
-     "summary":"Resume a stopped corpus acquisition using the pinned plan and worker-local raw caches."},
+     "summary":"Resume an original-file acquisition using the pinned plan and worker-local raw caches; old repacking plans require a fresh build."},
     {"id":"corpus cancel","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus cancel <build_id>",
      "summary":"Cancel corpus acquisition without deleting downloaded data."},
     # Architecture Studio: all operations use the coordinator's /api/arch resolver.
@@ -658,7 +658,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "corpus inspect":
         pass
     elif cmd_id == "corpus build":
-        p.add_argument("--target-gb",type=float,default=0.064)
+        p.add_argument("--target-gb",type=float,default=0.064,help="Target stored original-file GB (whole files)")
         p.add_argument("--download-gb",type=float,default=None)
         p.add_argument("--manifest-url",default="")
         p.add_argument("--contains",default="")

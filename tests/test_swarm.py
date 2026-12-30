@@ -42,8 +42,8 @@ def test_private_metadata_and_integrity(tmp_path):
     assert config.defaults()["network"]["private_swarm"] is False
 
 
-@pytest.fixture
-def rendezvous(tmp_path, monkeypatch):
+@pytest.fixture(params=["jsonl.gz","original-v1"])
+def rendezvous(tmp_path, monkeypatch, request):
     cfg = config.defaults()
     cfg["network"]["private_swarm"] = True
     cfg["roles"]["coordinator"] = True
@@ -59,7 +59,8 @@ def rendezvous(tmp_path, monkeypatch):
     run_dir.mkdir()
     raw = bytes(range(256)) * 9000
     digest = hashlib.sha256(raw).hexdigest()
-    tile = {"sha256": digest, "size_bytes": len(raw), "url": "tns://prepared/"+digest, "format": "jsonl.gz"}
+    tile = {"sha256": digest, "size_bytes": len(raw), "url": "tns://prepared/"+digest, "format": request.param}
+    if request.param=="original-v1":tile["origin_url"]="https://example.org/source.jsonl.gz"
     (run_dir / "dataset-manifest.json").write_text(json.dumps({"schema":1,"tiles": [tile]}))
     (run_dir / "trunk.pt").write_bytes(raw[::-1])
     api = server.app.test_client()

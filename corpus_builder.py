@@ -1,4 +1,4 @@
-"""Static HTTPS file lists -> verified, bounded JSONL tiles."""
+"""Static HTTPS file lists -> verified original files; decoding is training-only."""
 from __future__ import annotations
 import bz2
 import gzip
@@ -14,14 +14,13 @@ import shutil
 import socket
 import tempfile
 import time
-import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from corpus_store import hash_file, MAX_TILE_BYTES, MAX_DOC_CHARS
+from corpus_store import hash_file, MAX_DOC_CHARS, ORIGINAL_FORMAT, ORIGINAL_PROTOCOL, SOURCE_SUFFIXES, _verify_file
 
 # Reference configuration only; custom lists retain their own explicit host policy.
 REFERENCE_ROOT="https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/"
@@ -32,15 +31,13 @@ DEV_LIST=REFERENCE_ROOT+"common-pile-dev.urls.txt"
 REFERENCE_LISTS=frozenset((DEFAULT_LIST,CODE_LIST,FULL_CODE_LIST,DEV_LIST))
 DEFAULT_DOWNLOAD_HOSTS=("modelscope.cn","cdn-lfs-cn-1.modelscope.cn")
 
-# New jobs pin a distinct, lossless preprocessing contract. Legacy receipts
-# without a mode can still resume byte-for-byte with compatible old workers.
-VERBATIM_MODE="verbatim-v1"
-VERBATIM_PROTOCOL=10
+# The published original bytes are the sole new acquisition artifact.
+ORIGINAL_MODE=ORIGINAL_FORMAT
 
 def reference_source():
     return {"manifest_url":DEFAULT_LIST,"download_hosts":list(DEFAULT_DOWNLOAD_HOSTS),
             "code_manifest_url":CODE_LIST,"full_code_manifest_url":FULL_CODE_LIST,
-            "dev_manifest_url":DEV_LIST,"text_mode":VERBATIM_MODE,"worker_protocol":VERBATIM_PROTOCOL}
+            "dev_manifest_url":DEV_LIST,"text_mode":ORIGINAL_MODE,"worker_protocol":ORIGINAL_PROTOCOL}
 MAX_RECORD=64*1024**2
 CHUNK=1024**2
 TRANSIENT=(408,429,500,502,503,504)
@@ -85,7 +82,7 @@ def url_host(url):
 
 def validate_spec(raw):
     if not isinstance(raw,dict):raise ValueError("Corpus request must be an object")
-    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","tile_bytes","download_hosts","text_mode"}:
+    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","download_hosts","text_mode"}:
         raise ValueError("Use the static URL-list corpus contract; old corpus descriptors are not supported")
     url=raw.get("manifest_url",DEFAULT_LIST)
     url_host(url)
@@ -94,19 +91,16 @@ def validate_spec(raw):
         raise ValueError("Download hosts must be explicit public hostnames")
     hosts=sorted({h.lower() for h in hosts} | (set(DEFAULT_DOWNLOAD_HOSTS) if url in REFERENCE_LISTS else set()))
     target=raw.get("target_bytes",64_000_000)
-    if target is not None and (type(target) is not int or target<1024):raise ValueError("Invalid clean-byte budget")
+    if target is not None and (type(target) is not int or target<1024):raise ValueError("Invalid original-file byte target")
     budget=raw.get("max_download_bytes",None if target is None else max(512*CHUNK,target*8))
     if budget is not None and (type(budget) is not int or budget<CHUNK):raise ValueError("Invalid raw-byte budget")
-    tile=raw.get("tile_bytes",64*CHUNK if target is None else max(CHUNK,min(64*CHUNK,(target+15)//16)))
-    if type(tile) is not int or not CHUNK<=tile<=64*CHUNK:raise ValueError("Invalid tile chunk size")
     contains=raw.get("contains","")
     if not isinstance(contains,str) or len(contains)>200:raise ValueError("Invalid file path filter")
     worker=raw.get("worker")
     if worker is not None and (not isinstance(worker,str) or len(worker)>80):raise ValueError("Invalid worker")
-    out={"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"tile_bytes":tile,"contains":contains,"worker":worker,"download_hosts":hosts}
-    if "text_mode" in raw:
-        if raw["text_mode"]!=VERBATIM_MODE:raise ValueError("Unsupported text preservation mode")
-        out["text_mode"]=VERBATIM_MODE
+    out={"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"contains":contains,"worker":worker,"download_hosts":hosts}
+    if raw.get("text_mode",ORIGINAL_MODE)!=ORIGINAL_MODE:raise ValueError("Old acquisition plan: start a new original-file acquisition; completed datasets remain readable")
+    out["text_mode"]=ORIGINAL_MODE
     return out
 
 def decode_list(raw,spec):
@@ -121,7 +115,7 @@ def decode_list(raw,spec):
         if url in seen or spec["contains"] not in urllib.parse.unquote(urllib.parse.urlsplit(url).path):continue
         seen.add(url)
         path=urllib.parse.urlsplit(url).path.lower()
-        if not path.endswith((".txt",".jsonl",".json.gz",".jsonl.gz",".jsonl.zst",".txt.gz",".jsonl.bz2")):
+        if not path.endswith(SOURCE_SUFFIXES):
             raise ValueError(f"Unsupported file format in selected URL list: {path[-100:]}")
         sha,size=("",None) if len(parts)==1 else (parts[1].lower(),int(parts[2]))
         if sha and (not re.fullmatch(r"[a-f0-9]{64}",sha) or size<=0):raise ValueError("Invalid publisher checksum/size")
@@ -196,12 +190,15 @@ class DownloadBudgetExceeded(ValueError):
         self.consumed=consumed
 
 
+def raw_key(item):
+    return hashlib.sha256(json.dumps([item["url"],item.get("sha256"),item.get("size_bytes")]).encode()).hexdigest()
+
+
 def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda:False, *, max_bytes=None):
-    """Resumable raw cache. Only complete verified files become parser inputs."""
+    """Resumable raw cache. Only complete verified files become artifacts."""
     raw_dir=Path(raw_dir)
     raw_dir.mkdir(parents=True,exist_ok=True)
-    identity=[item["url"],item.get("sha256"),item.get("size_bytes")]
-    key=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    key=raw_key(item)
     dest=raw_dir/key
     meta=raw_dir/(key+".json")
     part=raw_dir/(key+".part")
@@ -276,6 +273,7 @@ def download(item, raw_dir, fetcher, progress=lambda **kw:None, cancelled=lambda
                             progress(phase="download",url=item["url"],downloaded_bytes=count,download_total=total,download_rate=round((count-offset)/max(.001,time.monotonic()-started)))
                             last=time.monotonic()
                 if total is not None and count!=total: raise ConnectionError("Incomplete origin download")
+            progress(phase="verify",url=item["url"],downloaded_bytes=count,download_total=total)
             digest,n=hash_file(part)
             if expected and digest!=expected:
                 part.unlink(missing_ok=True);pmeta.unlink(missing_ok=True)
@@ -308,15 +306,8 @@ def provenance_url(value,fallback):
         return fallback.split("?",1)[0]
 
 
-def _legacy_clean_text(text):
-    """Existing persisted pre-verbatim jobs only. Never used for new acquisitions."""
-    text=unicodedata.normalize("NFC",str(text)).replace("\ufeff","").replace("\x00","")
-    text="\n".join(" ".join(line.split()) for line in text.splitlines())
-    return re.sub(r"\n{3,}","\n\n",text).strip()
-
-
-
-def records(path,item,*,verbatim=False):
+def records(path,item):
+    """Read original records lazily during training, without normalizing text."""
     urlpath=urllib.parse.urlsplit(item["url"]).path.lower()
     def read(f):
         if not urlpath.endswith((".jsonl",".jsonl.gz",".json.gz",".jsonl.zst",".jsonl.bz2")):
@@ -354,49 +345,86 @@ def records(path,item,*,verbatim=False):
                        "source_url":provenance_url(meta.get("url") or item["url"],item["url"])}
     if urlpath.endswith(".zst"):
         import zstandard
-        with open(path,"rb") as raw,zstandard.ZstdDecompressor().stream_reader(raw) as stream,io.TextIOWrapper(stream,encoding="utf-8",newline="" if verbatim else None) as f:yield from read(f)
+        with open(path,"rb") as raw,zstandard.ZstdDecompressor().stream_reader(raw) as stream,io.TextIOWrapper(stream,encoding="utf-8",newline="") as f:yield from read(f)
     else:
         opener=gzip.open if urlpath.endswith(".gz") else bz2.open if urlpath.endswith(".bz2") else open
-        with opener(path,"rt",encoding="utf-8",newline="" if verbatim else None) as f:yield from read(f)
+        with opener(path,"rt",encoding="utf-8",newline="") as f:yield from read(f)
 
-def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelled=lambda:False,before_download=lambda item:None,fetcher_factory=Fetcher):
+def _install_original(path, target):
+    """Reuse the downloaded inode; no re-encoding or second full-size copy on one filesystem."""
+    if path == target:
+        return
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".original-")
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        tmp.unlink()
+        try:
+            os.link(path, tmp)
+        except OSError:
+            shutil.copyfile(path, tmp)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _cached_origin(item, raw_dir, cache, max_bytes):
+    """Reuse an exact publisher-pinned file, including completed pre-upgrade raw downloads."""
+    digest = item.get("sha256")
+    size = item.get("size_bytes")
+    if not digest or size is None or (max_bytes is not None and size > max_bytes):
+        return None
+    target = cache / digest
+    if _verify_file(target, {"sha256":digest,"size_bytes":size}):
+        return target, digest
+    # Worker paths: jobs/<build>/raw/<url identity>. Old completed raw data
+    # can be adopted unchanged without restarting a multi-GB download.
+    key = raw_key(item)
+    for candidate in raw_dir.parent.parent.glob("corpus-*/raw/"+key):
+        if candidate == raw_dir/key:
+            continue
+        if not candidate.is_symlink() and _verify_file(candidate, {"sha256":digest,"size_bytes":size}):
+            return candidate, digest
+    return None
+
+
+def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelled=lambda:False,
+          before_download=lambda item:None,fetcher_factory=Fetcher):
     spec=validate_spec(spec)
     job=Path(job_dir);cache=Path(cache_dir);job.mkdir(parents=True,exist_ok=True);cache.mkdir(parents=True,exist_ok=True)
     raw_dir=job.parent/"raw"
     fetcher=fetcher_factory(allowed_hosts(spec))
-    total=docs=used=0;tiles=[];origins=[];cursor=0;skipped=0
+    total=used=cursor=skipped=0
+    tiles=[];origins=[]
     receipt=job/"progress.json"
     plan_hash=hashlib.sha256(json.dumps({"items":items,"spec":spec},sort_keys=True).encode()).hexdigest()
     if receipt.exists():
         saved=json.loads(receipt.read_text())
         if saved.get("plan_hash")!=plan_hash:raise ValueError("Worker file plan changed")
-        total,docs,used,cursor=(saved[k] for k in ("clean_bytes","documents","downloaded_bytes","cursor"))
+        total,used,cursor=(saved[k] for k in ("stored_bytes","downloaded_bytes","cursor"))
         tiles=saved["tiles"];origins=saved["origins"];skipped=saved.get("skipped",0)
-        from corpus_store import validate_tiles,_verify_file
-        if not all(_verify_file(cache/t["sha256"],t) for t in validate_tiles(tiles)):raise ValueError("Saved prepared tile cache is damaged")
-    progress(phase="resume" if cursor else "start",clean_bytes=total,documents=docs,tiles=len(tiles),raw_bytes=used,files_done=cursor,files_total=len(items))
+        from corpus_store import validate_tiles
+        if not all(_verify_file(cache/t["sha256"],t) for t in validate_tiles(tiles)):raise ValueError("Saved original file cache is damaged")
+    seen={t["sha256"] for t in tiles}
+    def report_progress(phase):
+        progress(phase=phase,stored_bytes=total,tiles=len(tiles),raw_bytes=used,files_done=cursor,files_total=len(items))
+    report_progress("resume" if cursor else "start")
     def record_progress():
-        atomic_json(receipt,{"plan_hash":plan_hash,"cursor":cursor,"skipped":skipped,"clean_bytes":total,"documents":docs,"downloaded_bytes":used,"tiles":tiles,"origins":origins})
-        progress(phase="file_saved",clean_bytes=total,documents=docs,tiles=len(tiles),raw_bytes=used,files_done=cursor,files_total=len(items))
-    f=out=tmp=None;file_bytes=0
-    def flush():
-        nonlocal f,out,tmp,file_bytes
-        if f is None:return
-        f.close();out.close();f=out=None
-        digest,n=hash_file(tmp)
-        if n>MAX_TILE_BYTES:raise ValueError("Prepared tile exceeds size limit")
-        os.replace(tmp,cache/digest);tmp=None
-        tiles.append({"url":"tns://prepared/"+digest,"sha256":digest,"size_bytes":n,"format":"jsonl.gz"})
-        file_bytes=0
-        progress(phase="tile_ready",clean_bytes=total,documents=docs,tiles=len(tiles))
-    try:
-        for index,item in enumerate(items[cursor:],start=cursor):
-            if cancelled():raise InterruptedError("Corpus acquisition cancelled")
-            if spec["target_bytes"] is not None and total>=spec["target_bytes"]:break
-            remaining=None if spec["max_download_bytes"] is None else spec["max_download_bytes"]-used
-            if remaining is not None and remaining<=0:break
-            if remaining is not None and item.get("size_bytes") and item["size_bytes"]>remaining:
-                progress(phase="budget_skip",url=item["url"],message=f"Origin size {item['size_bytes']} bytes exceeds remaining download budget {remaining} bytes");skipped+=1;cursor=index+1;record_progress();continue
+        atomic_json(receipt,{"plan_hash":plan_hash,"cursor":cursor,"skipped":skipped,"stored_bytes":total,"downloaded_bytes":used,"tiles":tiles,"origins":origins})
+        report_progress("file_saved")
+    for index,item in enumerate(items[cursor:],start=cursor):
+        if cancelled():raise InterruptedError("Corpus acquisition cancelled")
+        if spec["target_bytes"] is not None and total>=spec["target_bytes"]:break
+        remaining=None if spec["max_download_bytes"] is None else spec["max_download_bytes"]-used
+        if remaining is not None and remaining<=0:break
+        if remaining is not None and item.get("size_bytes") and item["size_bytes"]>remaining:
+            progress(phase="budget_skip",url=item["url"],message=f"Origin size {item['size_bytes']} bytes exceeds remaining download budget {remaining} bytes")
+            skipped+=1;cursor=index+1;record_progress();continue
+        cached=_cached_origin(item,raw_dir,cache,remaining)
+        if cached is not None:
+            path,sha=cached
+            progress(phase="raw_cache",url=item["url"],downloaded_bytes=path.stat().st_size)
+        else:
             before_download(item)
             try:path,sha=download(item,raw_dir,fetcher,progress,cancelled,max_bytes=remaining)
             except DownloadBudgetExceeded as ex:
@@ -405,28 +433,14 @@ def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelle
                 skipped+=1;cursor=index+1;record_progress()
                 if ex.consumed:break
                 continue
-            used+=path.stat().st_size
-            origins.append({"url":item["url"],"sha256":sha,"size_bytes":path.stat().st_size,"publisher_verified":bool(item.get("sha256"))})
-            verbatim=spec.get("text_mode")==VERBATIM_MODE
-            for row in records(path,item,verbatim=verbatim):
-                if cancelled():raise InterruptedError("Corpus acquisition cancelled")
-                body=row["text"] if verbatim else _legacy_clean_text(row["text"])
-                # Only discard empty/whitespace-only records. Preserve every
-                # character of retained text including tabs and line endings.
-                if not body.strip():continue
-                n=len(body.encode("utf-8"))
-                if f is not None and file_bytes+n>spec["tile_bytes"]:flush()
-                if f is None:
-                    fd,name=tempfile.mkstemp(dir=job,prefix=".tile-");os.close(fd);tmp=Path(name);out=tmp.open("wb");f=gzip.GzipFile(filename="",fileobj=out,mode="wb",mtime=0)
-                doc={**row,"text":body,"origin_url":item["url"],"source_sha256":sha}
-                f.write((json.dumps(doc,ensure_ascii=False,separators=(",",":"))+"\n").encode())
-                total+=n;file_bytes+=n;docs+=1
-                if spec["target_bytes"] is not None and total>=spec["target_bytes"]:break
-            flush();cursor=index+1;record_progress()
-        flush()
-        complete=bool(tiles) and (cursor==len(items) and not skipped if spec["target_bytes"] is None else total>=spec["target_bytes"])
-        return {"clean_bytes":total,"documents":docs,"tiles":tiles,"origins":origins,"downloaded_bytes":used,"files_done":cursor,"files_total":len(items),"complete":complete,**({"text_mode":VERBATIM_MODE} if spec.get("text_mode")==VERBATIM_MODE else {})}
-    finally:
-        if f:f.close()
-        if out:out.close()
-        if tmp:tmp.unlink(missing_ok=True)
+        size=path.stat().st_size
+        if size<1:raise ValueError("Origin returned an empty file")
+        used+=size
+        origins.append({"url":item["url"],"sha256":sha,"size_bytes":size,"publisher_verified":bool(item.get("sha256"))})
+        if sha not in seen:
+            _install_original(path,cache/sha)
+            tiles.append({"url":"tns://prepared/"+sha,"sha256":sha,"size_bytes":size,"format":ORIGINAL_FORMAT,"origin_url":item["url"]})
+            seen.add(sha);total+=size
+        cursor=index+1;record_progress()
+    complete=bool(tiles) and (cursor==len(items) and not skipped if spec["target_bytes"] is None else total>=spec["target_bytes"])
+    return {"stored_bytes":total,"tiles":tiles,"origins":origins,"downloaded_bytes":used,"files_done":cursor,"files_total":len(items),"complete":complete,"text_mode":ORIGINAL_MODE}

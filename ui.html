@@ -308,11 +308,12 @@
         <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" placeholder="Loading reference file list…"></label>
         <label class="field">Additional public download hosts (optional)<input id="cb-hosts" placeholder="cdn.example.org, data.example.org"></label>
         <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
-        <label class="field">Text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
+        <label class="field">Original file target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
         <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
         <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
         <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
       </div>
+      <p class="small muted">Targets count stored source bytes, not decompressed text. Whole source files are verified and retained unchanged; tokenization happens when training starts.</p>
       <button type="button" class="primary" id="cb-start">Acquire dataset</button>
     </details>
     <details class="advanced"><summary>Manage acquisition jobs</summary>

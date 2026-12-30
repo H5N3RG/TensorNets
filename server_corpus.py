@@ -1,4 +1,4 @@
-"""Single file-list acquisition lifecycle and existing private tile rendezvous."""
+"""Original file-list acquisition and private content-addressed rendezvous."""
 import copy
 import hashlib
 import json
@@ -40,12 +40,18 @@ def _save(jid,job):
 def _status(jid,job):
     out=dict(job["state"])
     reports=[t.get("report",{}) if t["state"]=="complete" else t.get("progress",{}) for t in job["tasks"]]
-    out["clean_bytes"]=sum(r.get("clean_bytes",0) for r in reports)
+    original=job["spec"].get("text_mode")==builder.ORIGINAL_MODE
+    completed=bool(job["tasks"]) and all(t["state"]=="complete" for t in job["tasks"])
+    distinct={tile["sha256"]:tile for r in reports for tile in r.get("tiles",[])} if completed else {}
+    if original:
+        out["stored_bytes"]=sum(t["size_bytes"] for t in distinct.values()) if completed else sum(r.get("stored_bytes",0) for r in reports)
+    else:
+        out["clean_bytes"]=sum(r.get("clean_bytes",0) for r in reports)
     out["files_done"]=sum(r.get("files_done",len(r.get("origins",[]))) for r in reports)
     out["files_total"]=sum(len(t["items"]) for t in job["tasks"])
     out["raw_bytes"]=sum(r.get("raw_bytes",r.get("downloaded_bytes",0)) for r in reports)
-    out["documents"]=sum(r.get("documents",0) for r in reports)
-    out["tiles"]=sum(len(r.get("tiles",[])) if isinstance(r.get("tiles"),list) else r.get("tiles",0) for r in reports)
+    if not original:out["documents"]=sum(r.get("documents",0) for r in reports)
+    out["tiles"]=len(distinct) if completed else sum(len(r.get("tiles",[])) if isinstance(r.get("tiles"),list) else r.get("tiles",0) for r in reports)
     out["tasks"]=[{"id":t["id"],"worker":t.get("worker"),"status":"retry_wait" if t.get("retry_at",0)>time.time() else t["state"],
                    "target_bytes":t["spec"]["target_bytes"],"retry_at":t.get("retry_at"),"message":t.get("message",""),**t.get("progress",{})} for t in job["tasks"]]
     out["text_mode"]=job["spec"].get("text_mode","legacy-normalized");out["execution"]="distributed";return out
@@ -55,7 +61,7 @@ def _terminal(jid,job):
     s=_status(jid,job)
     job_events.finish(s.get("event_id"),"completed" if s["status"]=="complete" else s["status"],
                       message=s.get("message"),corpus_id=jid,
-                      **{k:s.get(k) for k in ("clean_bytes","target_bytes","raw_bytes","documents","tiles","files_done","files_total")})
+                      **{k:s.get(k) for k in ("stored_bytes","clean_bytes","target_bytes","raw_bytes","documents","tiles","files_done","files_total","text_mode")})
 
 def _finish(jid,job):
     tasks=job["tasks"]
@@ -65,14 +71,14 @@ def _finish(jid,job):
     else:
         reports=[t["report"] for t in tasks]
         tiles=list({x["sha256"]:x for r in reports for x in r["tiles"]}.values())
-        total=sum(r["clean_bytes"] for r in reports)
+        total=sum(t["size_bytes"] for t in tiles)
         target=job["spec"]["target_bytes"]
         report={"schema":1,"id":jid,"text_mode":job["spec"].get("text_mode","legacy-normalized"),"manifest_url":job["spec"]["manifest_url"],"manifest_sha256":job["state"]["manifest_sha256"],
                 "tiles":store.validate_tiles(tiles),"origins":[x for r in reports for x in r["origins"]],
-                "clean_bytes":total,"documents":sum(r["documents"] for r in reports),"target_bytes":job["spec"]["target_bytes"],
+                "stored_bytes":total,"target_bytes":job["spec"]["target_bytes"],
                 "downloaded_bytes":sum(r["downloaded_bytes"] for r in reports),"complete":bool(tiles) and (all(r["complete"] for r in reports) if target is None else total>=target)}
         builder.atomic_json(job_dir(jid)/"result.json",report)
-        job["state"].update(status="complete" if report["complete"] else "underfilled",phase="ready",message="Ready to activate" if report["complete"] else "Target underfilled; lower token budget or acquire more explicitly")
+        job["state"].update(status="complete" if report["complete"] else "underfilled",phase="ready",message="Ready to activate" if report["complete"] else "Original-file target underfilled; adjust the acquisition budget or explicitly use available files")
     _terminal(jid,job)
 
 def _expire(jid,job):
@@ -118,9 +124,9 @@ def library():
                 except (OSError,ValueError,TypeError):
                     contains=""
                 entries.append({"ref":"prepared:"+folder.name,"filename":folder.name,
-                                "kind":"prepared","bytes":r["clean_bytes"],"filter":contains,
+                                "kind":"prepared","bytes":r.get("stored_bytes",r.get("clean_bytes")),"filter":contains,
                                 "complete":bool(r["complete"]),"tiles":len(r["tiles"]),
-                                "documents":r["documents"],"source":r["manifest_url"],"text_mode":r.get("text_mode","legacy-normalized")})
+                                "documents":r.get("documents"),"source":r["manifest_url"],"text_mode":r.get("text_mode","legacy-normalized")})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
     return entries
@@ -158,7 +164,7 @@ def discover_plan(spec,*,fetcher_factory=builder.Fetcher):
     items=builder.decode_list(raw,spec)
     # Large file groups go to different workers. All source URLs are pinned
     # once; no worker repeats live metadata discovery.
-    n=min(len(items),16,max(1,spec["max_download_bytes"]//(2*1024**3)) if spec["max_download_bytes"] is not None else 16,max(1,spec["target_bytes"]//spec["tile_bytes"]) if spec["target_bytes"] is not None else 16)
+    n=min(len(items),16,max(1,spec["max_download_bytes"]//(2*1024**3)) if spec["max_download_bytes"] is not None else 16,max(1,spec["target_bytes"]//(512*1024**2)) if spec["target_bytes"] is not None else 16)
     if spec["worker"]:n=1
     tasks=[]
     for i in range(n):
@@ -215,15 +221,14 @@ def _launch(jid,spec,old=None):
 
 def start(raw):
     if not isinstance(raw,dict):raise ValueError("Corpus request must be an object")
-    # Force exact text for every newly planned acquisition, irrespective of
-    # provider. Existing persisted specs intentionally retain legacy semantics.
-    spec=builder.validate_spec({**raw,"text_mode":builder.VERBATIM_MODE})
+    # New acquisition always pins untouched publisher bytes.
+    spec=builder.validate_spec({**raw,"text_mode":builder.ORIGINAL_MODE})
     if not server_state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
     if spec["worker"] and not server_state.settings["workers"].get(spec["worker"],{}).get("enabled"):raise ValueError("Select an enabled worker")
     if spec["worker"]:
         node=server_state.nodes.get(spec["worker"],{})
-        if node and time.time()-node.get("seen",0)<15 and node.get("protocol",0)<builder.VERBATIM_PROTOCOL:
-            raise ValueError("Update selected worker: verbatim acquisition requires protocol 10")
+        if node and time.time()-node.get("seen",0)<15 and node.get("protocol",0)<store.ORIGINAL_PROTOCOL:
+            raise ValueError("Update selected worker: original-file acquisition requires protocol 11")
     with _lock:
         if _active:raise ValueError("A corpus build is already running")
         return _launch("corpus-"+secrets.token_hex(8),spec)
@@ -233,7 +238,10 @@ def resume(jid):
         if _active:raise ValueError("A corpus build is already running")
         old=status(jid)
         if old["status"] not in ("failed","interrupted","cancelled","underfilled"):raise ValueError("Only stopped builds can resume")
-        return _launch(jid,_read(job_dir(jid)/"spec.json"),old)
+        spec=_read(job_dir(jid)/"spec.json")
+        if spec.get("text_mode")!=builder.ORIGINAL_MODE:
+            raise ValueError("This old plan used repacking. Start a new acquisition; verified publisher-pinned raw downloads will be reused on the same worker.")
+        return _launch(jid,spec,old)
 
 def cancel(jid):
     with _lock:
@@ -284,7 +292,7 @@ def poll(name,peer_id=""):
         for jid,job in list(_active.items()):
             _expire(jid,job)
             if jid not in _active or job["spec"]["worker"] not in (None,name) or job["state"].get("retry_at",0)>time.time():continue
-            if job["spec"].get("text_mode")==builder.VERBATIM_MODE and server_state.nodes.get(name,{}).get("protocol",0)<builder.VERBATIM_PROTOCOL:
+            if job["spec"].get("text_mode")==builder.ORIGINAL_MODE and server_state.nodes.get(name,{}).get("protocol",0)<store.ORIGINAL_PROTOCOL:
                 continue
             if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
             def available(t):
@@ -348,7 +356,7 @@ def worker_action(body,peer_id="",ip=""):
         if action=="heartbeat":return {"accepted":True,"retry_at":job["state"].get("retry_at",0)}
         if action=="progress":
             fields=body.get("progress") or {}
-            t["progress"]={**t.get("progress",{}),**{k:v for k,v in fields.items() if k in ("clean_bytes","documents","tiles","downloaded_bytes","download_total","download_rate","raw_bytes","files_done","files_total") and type(v) is int and 0<=v},**{k:eventlog.clean_text(v,500) for k,v in fields.items() if k in ("phase","url","message")}}
+            t["progress"]={**t.get("progress",{}),**{k:v for k,v in fields.items() if k in ("stored_bytes","tiles","downloaded_bytes","download_total","download_rate","raw_bytes","files_done","files_total") and type(v) is int and 0<=v},**{k:eventlog.clean_text(v,500) for k,v in fields.items() if k in ("phase","url","message")}}
             builder.atomic_json(job_dir(jid)/"status.json",_status(jid,job));return {"accepted":True}
         page_root=job_dir(jid)/"reports"/tid/t["lease"]
         if action=="report_page":
@@ -370,7 +378,7 @@ def worker_action(body,peer_id="",ip=""):
         else:
             report=dict(body["report"])
             if t["spec"].get("text_mode")!=report.get("text_mode"):
-                raise ValueError("Worker report does not match pinned text processing mode")
+                raise ValueError("Worker report does not match pinned original-file contract")
             pages=body.get("pages")
             if not isinstance(pages,dict) or set(pages)!={"tiles","origins"}:raise ValueError("Missing acquisition report pages")
             for kind,n in pages.items():
@@ -379,7 +387,7 @@ def worker_action(body,peer_id="",ip=""):
                 if len(paths)!=n:raise ValueError("Incomplete report pages")
                 report[kind]=[entry for index in range(n) for entry in _read(page_root/f"{kind}-{index}.json")]
             tiles=store.validate_tiles(report["tiles"])
-            if any(type(report.get(k)) is not int or report[k]<0 for k in ("clean_bytes","documents","downloaded_bytes")) or (t["spec"]["max_download_bytes"] is not None and report["downloaded_bytes"]>t["spec"]["max_download_bytes"]):raise ValueError("Invalid acquisition counters")
+            if any(type(report.get(k)) is not int or report[k]<0 for k in ("stored_bytes","downloaded_bytes")) or (t["spec"]["max_download_bytes"] is not None and report["downloaded_bytes"]>t["spec"]["max_download_bytes"]):raise ValueError("Invalid acquisition counters")
             planned={i["url"]:i for i in t["items"]}
             if tiles and not report.get("origins"):raise ValueError("Missing origin receipts")
             seen=set()
@@ -387,8 +395,19 @@ def worker_action(body,peer_id="",ip=""):
                 item=planned.get(o.get("url"))
                 if o.get("url") in seen:raise ValueError("Duplicate origin receipt")
                 seen.add(o.get("url"))
-                if not item or not store.SHA.fullmatch(o.get("sha256","")) or (item["sha256"] and item["sha256"]!=o["sha256"]) or (item["size_bytes"] is not None and item["size_bytes"]!=o["size_bytes"]):raise ValueError("Origin differs from pinned plan")
+                if not item or type(o.get("size_bytes")) is not int or o["size_bytes"]<1 or not store.SHA.fullmatch(o.get("sha256","")) or (item["sha256"] and item["sha256"]!=o["sha256"]) or (item["size_bytes"] is not None and item["size_bytes"]!=o["size_bytes"]):raise ValueError("Origin differs from pinned plan")
                 o["publisher_verified"]=bool(item["sha256"])
+            # A worker may only register original bytes matching an origin
+            # receipt, never arbitrary content or a fabricated processed tile.
+            origin_by_url={o["url"]:o for o in report.get("origins",[])}
+            for tile in tiles:
+                o=origin_by_url.get(tile.get("origin_url"))
+                if tile["format"]!=store.ORIGINAL_FORMAT or not o or (tile["sha256"],tile["size_bytes"])!=(o["sha256"],o["size_bytes"]):
+                    raise ValueError("Corpus artifact differs from original receipt")
+            if {tile["sha256"] for tile in tiles}!={o["sha256"] for o in origin_by_url.values()}:
+                raise ValueError("Original receipts and artifacts do not match")
+            if report["stored_bytes"]!=sum(tile["size_bytes"] for tile in tiles) or report["downloaded_bytes"]<sum(o["size_bytes"] for o in origin_by_url.values()):
+                raise ValueError("Invalid stored original byte count")
             if report.get("complete") and t["spec"]["target_bytes"] is None and seen!=set(planned):
                 raise ValueError("Full acquisition requires a receipt for every selected file")
             for tile in tiles:_remember(tile,t["worker"],peer_id)
@@ -430,7 +449,7 @@ def activate(jid,budget=None,allow_partial=False,*,val_ratio=None,seed=None,toke
         if seed is not None:t["hyperparameters"]["seed"]=seed
         if tokenizer_path is not None:t["tokenizer"]["path"]=tokenizer_path
         server_training_config.commit_locked({**server_state.settings,"training":t},reset_run=True)
-    return {"id":jid,"clean_bytes":report["clean_bytes"],"tiles":len(report["tiles"]),"token_budget":c["token_budget"]}
+    return {"id":jid,**({"stored_bytes":report["stored_bytes"]} if "stored_bytes" in report else {"clean_bytes":report["clean_bytes"]}),"tiles":len(report["tiles"]),"token_budget":c["token_budget"]}
 
 def manifest_tile(rid,digest):
     server_training.valid_run_id(rid)

@@ -48,8 +48,8 @@ def run(task, peer, call, *, stop_file=None, fetcher_factory=None):
     def progress(**fields):
         if cancelled():raise InterruptedError("Corpus task cancelled")
         request("progress",progress=fields)
-        if fields.get("phase") in ("discover","download_verified","tile_ready"):
-            eventlog.emit("dataset","corpus_worker_progress","Corpus preparation",**{k:v for k,v in fields.items() if k!="url"})
+        if fields.get("phase") in ("discover","download_verified","file_saved","raw_cache"):
+            eventlog.emit("dataset","corpus_worker_progress","Original corpus acquisition",**{k:v for k,v in fields.items() if k!="url"})
     # Reuse worker-local raw downloads and persisted file receipts across retries.
     d=peer.root/"corpus"/"jobs"/jid/tid
     thread=threading.Thread(target=heart,daemon=True);thread.start()

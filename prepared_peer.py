@@ -117,7 +117,7 @@ def fetch(tile, out, location, *, use_swarm=False, directory=None):
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),_NoRedirect())
     def req(kind):
         return urllib.request.Request(f"http://{ip}:{port}/{kind}/{digest}",headers={"X-Prepared-Token":key})
-    if use_swarm and location.get("swarm") and directory is not None:
+    if use_swarm and location.get("swarm") and directory is not None and swarm.shareable_tile(tile):
         session=None
         try:
             with opener.open(req("seed"),timeout=10) as r:

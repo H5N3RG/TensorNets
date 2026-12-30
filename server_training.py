@@ -188,12 +188,18 @@ def corpus_sha256(training=None):
     return hash_file(p)[0]
 
 
+def corpus_worker_protocol(training):
+    from corpus_store import required_protocol
+    return required_protocol(training.get("corpus",{}).get("tiles",[])) if is_prepared_corpus(training) else 1
+
+
 def corpus_ready(training=None):
     t = training or server_state.settings["training"]
     if is_prepared_corpus(t):
         import server_corpus
         tiles=t["corpus"]["tiles"]
-        return bool(tiles) and len(tiles)>=len(t["experts"]) and all(server_corpus.tile_ready(tile) for tile in tiles)
+        from corpus_store import ORIGINAL_FORMAT
+        return bool(tiles) and (len(tiles)>=len(t["experts"]) or all(tile["format"]==ORIGINAL_FORMAT for tile in tiles)) and all(server_corpus.tile_ready(tile) for tile in tiles)
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         return True
@@ -279,6 +285,16 @@ def detect_initial_run():
     want_hash = config.arch_hash(server_state.settings["training"])
     for r in list_runs():
         if r["arch_hash"] == want_hash:
+            if not r.get("legacy"):
+                from server_training_config import _data_identity
+                try:
+                    pinned=load_run_meta(r["run_id"])
+                    if _data_identity(pinned["training"])!=_data_identity(server_state.settings["training"]):
+                        continue
+                    if not run_has_artifacts(run_dir_for(r["run_id"])):
+                        continue
+                except (ValueError,KeyError,OSError):
+                    continue
             server_state.active_run_id = r["run_id"]
             return server_state.active_run_id
     server_state.active_run_id = None
@@ -875,8 +891,8 @@ def training_preflight():
                 blockers.append(f"Enabled worker '{n}' is offline")
             if n == server_state.local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
                 blockers.append(f"Local worker '{n}' is disabled in instance roles")
-            if is_prepared_corpus(training) and v.get("protocol",1)<6:
-                blockers.append(f"Worker '{n}' needs updated protocol 6 for prepared data")
+            if v.get("protocol",1)<corpus_worker_protocol(training):
+                blockers.append(f"Worker '{n}' needs updated protocol {corpus_worker_protocol(training)} for the selected corpus")
             if caps.get("device_error"):
                 warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
         else:
@@ -1096,8 +1112,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         if reference_error:return {"error":reference_error},409
         if dense and server_state.nodes[name].get("protocol",1)<7:
             return {"error":"Native dense training requires updated worker protocol 7"},409
-        if is_prepared_corpus(t) and server_state.nodes[name].get("protocol",1)<6:
-            return {"error":"Prepared dataset training requires updated worker protocol 6"},409
+        if server_state.nodes[name].get("protocol",1)<corpus_worker_protocol(t):
+            return {"error":f"Selected corpus requires updated worker protocol {corpus_worker_protocol(t)}"},409
         if t["model"]["arch_type"]=="custom" and server_state.nodes[name].get("protocol",1)<4:
             return {"error":"Custom architecture requires updated worker protocol 4"},409
         if server_state.nodes[name].get("protocol", 1) < 3 and ah != server_state.DEFAULT_ARCH_HASH:
@@ -1177,6 +1193,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
     # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
+    if server_state.nodes.get(name,{}).get("protocol",1)<corpus_worker_protocol(run_training_copy):
+        return {"error":f"Pinned corpus requires worker protocol {corpus_worker_protocol(run_training_copy)}"},409
     if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
         prepare_run_tokenizer(run_training_copy, rdir_active)
     run_ah = config.arch_hash(run_training_copy)
@@ -1305,7 +1323,7 @@ def _available_enabled_workers_locked():
         if core.model_backends.worker_error(t,node_info):continue
         if not t["experts"] and node_info.get("protocol",1)<7:
             continue
-        if is_prepared_corpus(t) and node_info.get("protocol",1)<6:
+        if node_info.get("protocol",1)<corpus_worker_protocol(t):
             continue
         if t["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
             continue
@@ -1944,9 +1962,20 @@ def active_managed_corpus(training=None):
         uid = ref.split(":", 1)[1]
         if not valid_upload_id(uid) or get_upload(uid) is None:
             return None
-    elif not ref.startswith("sample:"):
+        selected=upload_file_path(uid)
+    elif ref.startswith("sample:"):
+        try:selected=config.sample_path(ref.split(":",1)[1])
+        except (ValueError,KeyError):return None
+    else:
         return None
     try:
+        actual=corpus_path(t).resolve()
+        if selected.resolve()!=actual:
+            # The legacy upload endpoint deliberately copies into a standalone
+            # corpus path. Keep its explicit receipt, but never confuse two
+            # different managed paths merely because the contents match.
+            import server_data
+            if server_data.is_library_path(actual):return None
         current = corpus_sha256(t)
     except Exception:
         return None

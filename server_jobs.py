@@ -17,7 +17,7 @@ def _pick(data, names):
 
 
 _PROGRESS = ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s")
-_CORPUS = ("clean_bytes", "target_bytes", "raw_bytes", "documents", "tiles", "files_done", "files_total")
+_CORPUS = ("stored_bytes", "text_mode", "clean_bytes", "target_bytes", "raw_bytes", "documents", "tiles", "files_done", "files_total")
 _RESULTS = ("trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "evaluated_experts")
 _FIELDS = ("event_id", "job_id", "type", "kind", "status", "created_at", "finished_at", "run_id",
            "node", "slot", "steps", "dense", "resume", "pipeline_id", "corpus_id", "message",
@@ -59,7 +59,7 @@ def _corpus(receipt):
         return {}
     return {**_pick(s, _CORPUS + ("phase", "message", "retry_at")),
             "tasks": [_pick(t, ("id", "worker", "status", "phase", "downloaded_bytes",
-                                "download_total", "download_rate", "clean_bytes", "target_bytes"))
+                                "download_total", "download_rate", "stored_bytes", "clean_bytes", "target_bytes"))
                       for t in s.get("tasks", [])]}
 
 

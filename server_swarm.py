@@ -103,6 +103,8 @@ def exchange(run_id, body, remote_ip, peer_id=""):
             digest = body.get("sha256", "")
             tile = _tile(run_id, digest)
             size = tile["size_bytes"]
+            if not swarm.valid_size(size):
+                return {"error":"Original file exceeds private torrent transport limit; use HTTP"},409
             item = _records.get((run_id, digest))
             if item is None and str(tile.get("url","")).startswith("tns://prepared/") and action=="lookup":
                 # Builder-produced tiles already exist in the coordinator CAS.

@@ -5,7 +5,7 @@ import tempfile
 import os
 from pathlib import Path
 import numpy as np
-from corpus_store import validate_tiles, fetch_tile, iter_records, hash_file
+from corpus_store import validate_tiles, fetch_tile, iter_records, hash_file, ORIGINAL_FORMAT
 import eventlog
 
 def estimate_token_budget(params,tokens_per_param=20):
@@ -16,7 +16,7 @@ def build_manifest(training,tokenizer_hash,shard_index=0,shard_count=1):
     c=training["corpus"]
     tiles=validate_tiles(c.get("tiles",[]))
     if not tiles:raise ValueError("Prepare and activate a corpus first")
-    if len(tiles)<shard_count:raise ValueError("Prepared corpus has fewer tiles than expert slots; acquire more tiles")
+    if len(tiles)<shard_count and not all(t["format"]==ORIGINAL_FORMAT for t in tiles):raise ValueError("Prepared corpus has fewer tiles than expert slots; acquire more tiles")
     if not 0<=shard_index<shard_count:raise ValueError("Invalid corpus shard")
     hp=training["hyperparameters"]
     payload={"schema":1,"tiles":tiles,"token_budget":c["token_budget"],"seed":hp["seed"],
@@ -37,7 +37,7 @@ def samples(manifest,cache,*,acquire=None,max_bytes=8*1024**2):
     out=[];n=0
     for tile in manifest["tiles"]:
         path=_fetch(tile,cache,acquire,None)
-        for row in iter_records(path):
+        for row in iter_records(path,tile):
             text=row["text"]
             if _split(text,manifest["seed"],manifest["val_ratio"])[1]!="train":continue
             chunk=text.encode("utf-8")[:max_bytes-n].decode("utf-8",errors="ignore")
@@ -54,6 +54,7 @@ class CorpusTokens:
         validate_tiles(manifest["tiles"])
         self.index=int(manifest["shard_index"]);self.count=int(manifest["shard_count"])
         if not 0<=self.index<self.count:raise ValueError("Invalid shard")
+        self.record_sharding=len(manifest["tiles"])<self.count and all(t["format"]==ORIGINAL_FORMAT for t in manifest["tiles"])
         self.backend="prepared"
 
     def materialize_tokens(self,*,ctx_len):
@@ -82,10 +83,11 @@ class CorpusTokens:
             root=Path(work);counts={"train":0,"val":0}
             with (root/"train.u32").open("wb") as tr,(root/"val.u32").open("wb") as val,(root/"provenance.jsonl").open("w",encoding="utf-8") as ledger:
                 for i,tile in enumerate(m["tiles"]):
-                    if i%n!=idx:continue
+                    if not self.record_sharding and i%n!=idx:continue
                     path=_fetch(tile,self.tiles,self.acquire,self.prepared_fetch)
-                    for row in iter_records(path):
+                    for row in iter_records(path,tile):
                         text=row["text"];digest,split=_split(text,m["seed"],m["val_ratio"])
+                        if self.record_sharding and int(digest[:16],16)%n!=idx:continue
                         if counts[split]>=quotas[split]:continue
                         ids=self.tok.encode(text)
                         if self.tok.eos_id is not None:ids.append(int(self.tok.eos_id))
