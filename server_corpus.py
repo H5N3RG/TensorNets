@@ -48,7 +48,7 @@ def _status(jid,job):
     out["tiles"]=sum(len(r.get("tiles",[])) if isinstance(r.get("tiles"),list) else r.get("tiles",0) for r in reports)
     out["tasks"]=[{"id":t["id"],"worker":t.get("worker"),"status":"retry_wait" if t.get("retry_at",0)>time.time() else t["state"],
                    "target_bytes":t["spec"]["target_bytes"],"retry_at":t.get("retry_at"),"message":t.get("message",""),**t.get("progress",{})} for t in job["tasks"]]
-    out["execution"]="distributed";return out
+    out["text_mode"]=job["spec"].get("text_mode","legacy-normalized");out["execution"]="distributed";return out
 
 def _terminal(jid,job):
     _save(jid,job);_active.pop(jid,None)
@@ -67,7 +67,7 @@ def _finish(jid,job):
         tiles=list({x["sha256"]:x for r in reports for x in r["tiles"]}.values())
         total=sum(r["clean_bytes"] for r in reports)
         target=job["spec"]["target_bytes"]
-        report={"schema":1,"id":jid,"manifest_url":job["spec"]["manifest_url"],"manifest_sha256":job["state"]["manifest_sha256"],
+        report={"schema":1,"id":jid,"text_mode":job["spec"].get("text_mode","legacy-normalized"),"manifest_url":job["spec"]["manifest_url"],"manifest_sha256":job["state"]["manifest_sha256"],
                 "tiles":store.validate_tiles(tiles),"origins":[x for r in reports for x in r["origins"]],
                 "clean_bytes":total,"documents":sum(r["documents"] for r in reports),"target_bytes":job["spec"]["target_bytes"],
                 "downloaded_bytes":sum(r["downloaded_bytes"] for r in reports),"complete":bool(tiles) and (all(r["complete"] for r in reports) if target is None else total>=target)}
@@ -120,7 +120,7 @@ def library():
                 entries.append({"ref":"prepared:"+folder.name,"filename":folder.name,
                                 "kind":"prepared","bytes":r["clean_bytes"],"filter":contains,
                                 "complete":bool(r["complete"]),"tiles":len(r["tiles"]),
-                                "documents":r["documents"],"source":r["manifest_url"]})
+                                "documents":r["documents"],"source":r["manifest_url"],"text_mode":r.get("text_mode","legacy-normalized")})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
     return entries
@@ -214,9 +214,16 @@ def _launch(jid,spec,old=None):
     return _status(jid,job)
 
 def start(raw):
-    spec=builder.validate_spec(raw)
+    if not isinstance(raw,dict):raise ValueError("Corpus request must be an object")
+    # Force exact text for every newly planned acquisition, irrespective of
+    # provider. Existing persisted specs intentionally retain legacy semantics.
+    spec=builder.validate_spec({**raw,"text_mode":builder.VERBATIM_MODE})
     if not server_state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
     if spec["worker"] and not server_state.settings["workers"].get(spec["worker"],{}).get("enabled"):raise ValueError("Select an enabled worker")
+    if spec["worker"]:
+        node=server_state.nodes.get(spec["worker"],{})
+        if node and time.time()-node.get("seen",0)<15 and node.get("protocol",0)<builder.VERBATIM_PROTOCOL:
+            raise ValueError("Update selected worker: verbatim acquisition requires protocol 10")
     with _lock:
         if _active:raise ValueError("A corpus build is already running")
         return _launch("corpus-"+secrets.token_hex(8),spec)
@@ -277,6 +284,8 @@ def poll(name,peer_id=""):
         for jid,job in list(_active.items()):
             _expire(jid,job)
             if jid not in _active or job["spec"]["worker"] not in (None,name) or job["state"].get("retry_at",0)>time.time():continue
+            if job["spec"].get("text_mode")==builder.VERBATIM_MODE and server_state.nodes.get(name,{}).get("protocol",0)<builder.VERBATIM_PROTOCOL:
+                continue
             if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
             def available(t):
                 if t["state"]!="pending" or t.get("retry_at",0)>time.time():return False
@@ -360,6 +369,8 @@ def worker_action(body,peer_id="",ip=""):
             else:t.update(state="failed",message=msg,progress={})
         else:
             report=dict(body["report"])
+            if t["spec"].get("text_mode")!=report.get("text_mode"):
+                raise ValueError("Worker report does not match pinned text processing mode")
             pages=body.get("pages")
             if not isinstance(pages,dict) or set(pages)!={"tiles","origins"}:raise ValueError("Missing acquisition report pages")
             for kind,n in pages.items():

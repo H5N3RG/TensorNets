@@ -157,14 +157,25 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
             response=c.post(p,json=body,headers=headers)
             assert response.status_code==200,response.data
             return response.data
+    # The new plan is pinned to verbatim mode and an old acquisition worker
+    # cannot get a lease, even though its training protocol remains supported.
     while time.monotonic()<deadline:
-        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu","corpus_peer":peer.advertise()}))
+        st=client.get("/api/data/builder?id="+jid,headers=headers).json
+        if st["phase"]=="waiting_workers":break
+        time.sleep(.05)
+    assert st["text_mode"]==cb.VERBATIM_MODE
+    legacy_poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu","corpus_peer":peer.advertise()}))
+    assert legacy_poll.get("corpus_job") is None
+    while time.monotonic()<deadline:
+        poll=json.loads(call_worker("/api/poll",{"name":"worker","protocol":cb.VERBATIM_PROTOCOL,"capabilities":{**caps,"protocol":cb.VERBATIM_PROTOCOL},"device":"cpu","corpus_peer":peer.advertise()}))
         if poll.get("corpus_job"):
             corpus_worker.run(poll["corpus_job"],peer,call_worker,fetcher_factory=factory(origin))
         state_now=client.get("/api/data/builder?id="+jid,headers=headers).json
         if state_now["status"]!="running":break
         time.sleep(.05)
     assert state_now["status"]=="complete",state_now
+    assert server_corpus.result(jid)["text_mode"]==cb.VERBATIM_MODE
+    server_state.nodes["worker"]["protocol"]=proto
     assert not server_corpus.cache_dir().exists()
     assert len(list(peer.cache.iterdir()))>=2
     assert not (server_corpus.job_dir(jid).parent/"raw").exists()
@@ -362,3 +373,52 @@ def test_approved_cdn_redirect_keeps_resume_headers():
     assert redirected.get_header("Range")=="bytes=100-"
     assert redirected.get_header("If-range")=='"etag"'
     assert redirected.get_header("Authorization") is None
+
+
+def test_verbatim_code_and_legacy_resume_contract(tmp_path,monkeypatch):
+    # Source text contains indentation, tabs, whitespace inside literals,
+    # blank lines, Unicode decomposition, CRLF and trailing spaces.
+    code='def example():\r\n\tvalue = "two  spaces"\r\n    # e\u0301\r\n\r\n\r\n    return value  \r\n'
+    root="https://catalog.example.org"
+    url=root+"/code.jsonl.gz"
+    raw=gzip.compress((json.dumps({"text":code,"metadata":{"license":"MIT"}})+"\n").encode())
+    manifest=root+"/urls.txt"
+    listing=(url+" "+hashlib.sha256(raw).hexdigest()+" "+str(len(raw))+"\n").encode()
+    origin=Origin({manifest:listing,url:raw})
+    legacy=cb.validate_spec({"manifest_url":manifest,"target_bytes":None})
+    verbatim=cb.validate_spec({**legacy,"text_mode":cb.VERBATIM_MODE})
+    items=cb.decode_list(listing,verbatim)
+    for spec,label in ((verbatim,"new"),(legacy,"old")):
+        report=cb.build(spec,tmp_path/label,tmp_path/"tiles",items=items,fetcher_factory=factory(origin))
+        records=list(reg.iter_records(tmp_path/"tiles"/report["tiles"][0]["sha256"]))
+        assert records[0]["text"]==(code if label=="new" else cb._legacy_clean_text(code))
+        if label=="new":
+            import tokenizer
+            assert report["text_mode"]==cb.VERBATIM_MODE
+            tok=tokenizer.BPETokenizer.train_texts([code]*20,vocab_size=512)
+            assert tok.decode(tok.encode(records[0]["text"]))==code
+        assert records[0]["license"]=="MIT"
+        assert records[0]["source_sha256"]==hashlib.sha256(raw).hexdigest()
+    # A resumed old plan cannot silently switch preprocessing.
+    with pytest.raises(ValueError,match="Worker file plan changed"):
+        cb.build(verbatim,tmp_path/"old",tmp_path/"tiles",items=items,fetcher_factory=factory(origin))
+    plain=tmp_path/"code.txt"
+    plain.write_bytes(code.encode())
+    assert next(cb.records(plain,{"url":root+"/code.txt"},verbatim=True))["text"]==code
+
+
+@pytest.mark.parametrize("url,filename,min_size",[
+    (cb.CODE_LIST,"common-pile-code.urls.txt",80_000_000_000),
+    (cb.FULL_CODE_LIST,"common-pile-code-full.urls.txt",1_000_000_000_000),
+    (cb.DEV_LIST,"common-pile-dev.urls.txt",50_000_000_000),
+])
+def test_new_references_are_pinned_and_scoped(url,filename,min_size):
+    listing=Path(__file__).resolve().parents[1]/"samples"/filename
+    spec=cb.validate_spec({"manifest_url":url})
+    items=cb.decode_list(listing.read_bytes(),spec)
+    assert sum(i["size_bytes"] for i in items)>min_size
+    assert all(i["sha256"] and i["size_bytes"] for i in items)
+    assert [i["size_bytes"] for i in items]==sorted(i["size_bytes"] for i in items)
+    assert set(spec["download_hosts"])==set(cb.DEFAULT_DOWNLOAD_HOSTS)
+    assert all(__import__("re").search(r"/resolve/[a-f0-9]{40}/",i["url"]) for i in items)
+    assert all(url.startswith("https://modelscope.cn/") for url in [i["url"] for i in items])

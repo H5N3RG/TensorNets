@@ -1353,7 +1353,7 @@ function jobProgress(j){
   if(j.kind==='training'&&jobNumber(p.step)&&jobNumber(p.total))return jobFmt(p.step,0)+' / '+jobFmt(p.total,0)+' steps'+(j.status==='running'&&j.phase&&j.phase!=='train_start'?' · '+workerPhase({busy:j}):'');
   if(j.kind==='training'&&j.steps!=null)return jobFmt(j.steps,0)+' requested steps';
   if(j.kind==='pipeline'&&jobNumber(j.completed_stages)&&jobNumber(j.total_stages))return j.completed_stages+' / '+j.total_stages+' stages';
-  if(j.kind==='corpus'&&jobNumber(j.clean_bytes))return jobBytes(j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):' clean text');
+  if(j.kind==='corpus'&&jobNumber(j.clean_bytes))return jobBytes(j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):' text');
   return j.phase?String(j.phase).replaceAll('_',' '):'';
 }
 function jobRow(j){
@@ -1452,11 +1452,11 @@ function renderJobDetail(d){
   $('job-detail-title').textContent=jobTitle(j);
   $('job-detail-meta').textContent=[j.node?workerLabel(j.node):null,j.run_id||j.corpus_id,j.job_id||j.event_id].filter(Boolean).join(' · ');
   $('job-detail-status').textContent='';
-  const bars=jobBar('Training steps',p.step,p.total)+jobBar('Stages completed',j.completed_stages,j.total_stages)+jobBar('Clean data',j.clean_bytes,j.target_bytes,'bytes')+jobBar('Files processed',j.files_done,j.files_total);
+  const bars=jobBar('Training steps',p.step,p.total)+jobBar('Stages completed',j.completed_stages,j.total_stages)+jobBar('Text data',j.clean_bytes,j.target_bytes,'bytes')+jobBar('Files processed',j.files_done,j.files_total);
   const phaseDetail=j.phase_details||{}, tr=d.transfer&&String(d.transfer.phase).startsWith('wire_receive')?d.transfer:jobNumber(phaseDetail.bytes_done)&&jobNumber(phaseDetail.bytes_total)?{...phaseDetail,phase:j.phase}:d.transfer;
   const transfer=tr?jobBar('Transfer · '+String(tr.phase||'').replaceAll('_',' '),tr.bytes_done,tr.bytes_total,'bytes'):'';
   const tasks=(j.tasks||[]).filter(t=>t.worker&&t.status!=='complete').map(t=>'<div class="job-task"><strong>'+esc(workerLabel(t.worker))+'</strong> <span class="small muted">'+esc(t.phase||t.status)+'</span>'+jobBar('Download',t.downloaded_bytes,t.download_total,'bytes')+'</div>').join('');
-  const stats=[['Training loss',p.loss],['Tokens / s',p.tokens_s],['ETA (training)',jobNumber(p.eta_s)?jobDuration(p.eta_s):null],['Elapsed',jobNumber(j.created_at)?jobDuration((j.finished_at||Date.now()/1000)-j.created_at):null],['Documents',j.documents],['Tiles',j.tiles],['Raw data',jobNumber(j.raw_bytes)?jobBytes(j.raw_bytes):null],['Clean text',jobNumber(j.clean_bytes)?jobBytes(j.clean_bytes):null]].filter(([,v])=>v!=null);
+  const stats=[['Training loss',p.loss],['Tokens / s',p.tokens_s],['ETA (training)',jobNumber(p.eta_s)?jobDuration(p.eta_s):null],['Elapsed',jobNumber(j.created_at)?jobDuration((j.finished_at||Date.now()/1000)-j.created_at):null],['Documents',j.documents],['Tiles',j.tiles],['Raw data',jobNumber(j.raw_bytes)?jobBytes(j.raw_bytes):null],['Text data',jobNumber(j.clean_bytes)?jobBytes(j.clean_bytes):null]].filter(([,v])=>v!=null);
   const charts=jobChart(j.kind==='merge'?'Router training loss':'Training loss',d.loss,'')+jobChart('Throughput',d.speed,'tokens/s');
   const finalNote=j.kind==='training'&&j.status==='completed'?(j.message||'Execution completed')+'. Training loss is not validation loss.':j.message||'';
   const recentOpen=$('job-detail-content').querySelector('.job-recent')?.open;
@@ -2956,7 +2956,7 @@ function cbSpec(){
   const unlimited=$('cb-unlimited').checked;
   const target=unlimited?null:Math.round(Number($('cb-target').value)*1e9);
   const max=unlimited?null:($('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.max(512*1024**2,target*8));
-  if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid clean/raw budget');
+  if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid text/raw budget');
   return {...($('cb-manifest').value.trim()?{manifest_url:$('cb-manifest').value.trim()}:{}),contains:$('cb-contains').value.trim(),download_hosts:$('cb-hosts').value.split(',').map(h=>h.trim()).filter(Boolean),target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
 }
 $('cb-unlimited').onchange=()=>{$('cb-target').disabled=$('cb-unlimited').checked;$('cb-download').disabled=$('cb-unlimited').checked};
@@ -3004,11 +3004,14 @@ $('cb-cancel').onclick=()=>corpusAction('cancel',{id:$('cb-jobs').value});
 document.querySelector('.data-source-list').onclick=async e=>{
   const button=e.target.closest('[data-source]');if(!button)return;
   document.querySelectorAll('[data-source]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-  if(button.dataset.source==='reference'){
+  const sources={reference:'manifest_url',code:'code_manifest_url','full-code':'full_code_manifest_url',dev:'dev_manifest_url'};
+  if(sources[button.dataset.source]){
     await loadCorpusReference();
-    $('cb-manifest').value=cbReference.manifest_url;
+    const url=cbReference[sources[button.dataset.source]];
+    if(!url){$('sample-status').textContent='Update the Coordinator to use this reference source.';return;}
+    $('cb-manifest').value=url;
     $('cb-hosts').value='';$('cb-contains').value=button.dataset.filter||'';
-  }else if($('cb-manifest').value===cbReference?.manifest_url){
+  }else if(cbReference&&Object.values(sources).some(key=>$('cb-manifest').value===cbReference[key])){
     $('cb-manifest').value='';$('cb-hosts').value='';$('cb-contains').value='';
   }
   $('cb-source-settings').open=true;$('cb-manifest').focus()
@@ -3021,13 +3024,13 @@ const datasetKind=x=>({upload:'Device upload',sample:'Bundled sample',file:'Loca
 function datasetLabel(x){
   if(x.kind!=='prepared')return x.filename;
   let source='Prepared dataset';
-  try{source=x.source.endsWith('/common-pile.urls.txt')?'Common Pile':new URL(x.source).hostname}catch{}
+  try{const file=new URL(x.source).pathname.split('/').pop();source=({'common-pile.urls.txt':'Common Pile','common-pile-code.urls.txt':'Stack v2 Edu','common-pile-code-full.urls.txt':'Stack v2 full','common-pile-dev.urls.txt':'Developer context'})[file]||new URL(x.source).hostname}catch{}
   if(x.filter)source+=' / '+x.filter.replace(/^\/+|\/+$/g,'').replace(/_filtered$/,'').replaceAll('_',' ');
   return source+' · '+x.filename.slice(-8)
 }
 function datasetMeta(x){
   const size=x.bytes==null?'':(x.bytes/1e6).toFixed(2)+' MB';
-  return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+' tiles':'',x.kind==='prepared'&&!x.complete?'Underfilled':''].filter(Boolean).join(' · ')
+  return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+' tiles':'',x.kind==='prepared'&&!x.complete?'Underfilled':'',x.kind==='prepared'?(x.text_mode==='verbatim-v1'?'Original text':'Legacy normalization'):''].filter(Boolean).join(' · ')
 }
 function renderDatasetLibrary(){
   const q=$('data-library-filter').value.trim().toLowerCase();

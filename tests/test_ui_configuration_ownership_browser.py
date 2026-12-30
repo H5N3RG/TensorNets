@@ -144,6 +144,12 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.wait_for_function("document.getElementById('cb-details').textContent.includes('Acquisition scheduled')")
             spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
             assert spec["contains"]=="/arxiv_abstracts_filtered/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
+            for source,filename in (("code","common-pile-code.urls.txt"),("full-code","common-pile-code-full.urls.txt"),("dev","common-pile-dev.urls.txt")):
+                page.locator(f'[data-source="{source}"]').click()
+                assert page.locator("#cb-manifest").input_value().endswith(filename)
+                assert page.locator("#cb-contains").input_value()==""
+            page.locator('[data-source="custom"]').click()
+            assert page.locator("#cb-manifest").input_value()==""
 
             page.locator("nav [data-page=training]").click()
             page.wait_for_function("dataPanelState.loaded && !archStudio.busy")

@@ -298,6 +298,9 @@
       <button type="button" data-source="reference" data-filter="/pressbooks_filtered/" aria-pressed="false"><strong>Pressbooks</strong><span>Open books</span></button>
       <button type="button" data-source="reference" data-filter="/usgpo_filtered/" aria-pressed="false"><strong>US Government Publishing Office</strong><span>Government publications</span></button>
       <button type="button" data-source="reference" data-filter="/library_of_congress_filtered/" aria-pressed="false"><strong>Library of Congress</strong><span>Digitized collections</span></button>
+      <button type="button" data-source="code" aria-pressed="false"><strong>Stack v2 Edu · source code</strong><span>Filtered, openly licensed source files</span></button>
+      <button type="button" data-source="full-code" aria-pressed="false"><strong>Stack v2 · full source code</strong><span>Alternative full code collection</span></button>
+      <button type="button" data-source="dev" aria-pressed="false"><strong>Developer context</strong><span>GitHub discussions, PEPs, HTML-derived text and mixed Q&amp;A</span></button>
       <button type="button" data-source="custom" aria-pressed="false"><strong>Custom file-list source</strong><span>Any compatible public HTTPS URL list</span></button>
     </div>
     <details class="advanced" id="cb-source-settings"><summary>Acquisition settings</summary>
@@ -305,7 +308,7 @@
         <label class="field">HTTPS file-list URL<input id="cb-manifest" type="url" placeholder="Loading reference file list…"></label>
         <label class="field">Additional public download hosts (optional)<input id="cb-hosts" placeholder="cdn.example.org, data.example.org"></label>
         <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
-        <label class="field">Clean text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
+        <label class="field">Text target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
         <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
         <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
         <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>

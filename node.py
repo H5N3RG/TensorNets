@@ -28,7 +28,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 9
+PROTOCOL = 10
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None

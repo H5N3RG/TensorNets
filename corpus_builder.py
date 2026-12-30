@@ -24,11 +24,23 @@ from pathlib import Path
 from corpus_store import hash_file, MAX_TILE_BYTES, MAX_DOC_CHARS
 
 # Reference configuration only; custom lists retain their own explicit host policy.
-DEFAULT_LIST="https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/common-pile.urls.txt"
+REFERENCE_ROOT="https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/"
+DEFAULT_LIST=REFERENCE_ROOT+"common-pile.urls.txt"
+CODE_LIST=REFERENCE_ROOT+"common-pile-code.urls.txt"
+FULL_CODE_LIST=REFERENCE_ROOT+"common-pile-code-full.urls.txt"
+DEV_LIST=REFERENCE_ROOT+"common-pile-dev.urls.txt"
+REFERENCE_LISTS=frozenset((DEFAULT_LIST,CODE_LIST,FULL_CODE_LIST,DEV_LIST))
 DEFAULT_DOWNLOAD_HOSTS=("modelscope.cn","cdn-lfs-cn-1.modelscope.cn")
 
+# New jobs pin a distinct, lossless preprocessing contract. Legacy receipts
+# without a mode can still resume byte-for-byte with compatible old workers.
+VERBATIM_MODE="verbatim-v1"
+VERBATIM_PROTOCOL=10
+
 def reference_source():
-    return {"manifest_url":DEFAULT_LIST,"download_hosts":list(DEFAULT_DOWNLOAD_HOSTS)}
+    return {"manifest_url":DEFAULT_LIST,"download_hosts":list(DEFAULT_DOWNLOAD_HOSTS),
+            "code_manifest_url":CODE_LIST,"full_code_manifest_url":FULL_CODE_LIST,
+            "dev_manifest_url":DEV_LIST,"text_mode":VERBATIM_MODE,"worker_protocol":VERBATIM_PROTOCOL}
 MAX_RECORD=64*1024**2
 CHUNK=1024**2
 TRANSIENT=(408,429,500,502,503,504)
@@ -73,14 +85,14 @@ def url_host(url):
 
 def validate_spec(raw):
     if not isinstance(raw,dict):raise ValueError("Corpus request must be an object")
-    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","tile_bytes","download_hosts"}:
+    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","tile_bytes","download_hosts","text_mode"}:
         raise ValueError("Use the static URL-list corpus contract; old corpus descriptors are not supported")
     url=raw.get("manifest_url",DEFAULT_LIST)
     url_host(url)
     hosts=raw.get("download_hosts",[])
     if not isinstance(hosts,list) or any(not isinstance(h,str) or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}",h) for h in hosts):
         raise ValueError("Download hosts must be explicit public hostnames")
-    hosts=sorted({h.lower() for h in hosts} | (set(DEFAULT_DOWNLOAD_HOSTS) if url==DEFAULT_LIST else set()))
+    hosts=sorted({h.lower() for h in hosts} | (set(DEFAULT_DOWNLOAD_HOSTS) if url in REFERENCE_LISTS else set()))
     target=raw.get("target_bytes",64_000_000)
     if target is not None and (type(target) is not int or target<1024):raise ValueError("Invalid clean-byte budget")
     budget=raw.get("max_download_bytes",None if target is None else max(512*CHUNK,target*8))
@@ -91,7 +103,11 @@ def validate_spec(raw):
     if not isinstance(contains,str) or len(contains)>200:raise ValueError("Invalid file path filter")
     worker=raw.get("worker")
     if worker is not None and (not isinstance(worker,str) or len(worker)>80):raise ValueError("Invalid worker")
-    return {"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"tile_bytes":tile,"contains":contains,"worker":worker,"download_hosts":hosts}
+    out={"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"tile_bytes":tile,"contains":contains,"worker":worker,"download_hosts":hosts}
+    if "text_mode" in raw:
+        if raw["text_mode"]!=VERBATIM_MODE:raise ValueError("Unsupported text preservation mode")
+        out["text_mode"]=VERBATIM_MODE
+    return out
 
 def decode_list(raw,spec):
     """One URL per line, optionally followed by publisher SHA-256 and exact bytes."""
@@ -292,14 +308,15 @@ def provenance_url(value,fallback):
         return fallback.split("?",1)[0]
 
 
-def clean_text(text):
+def _legacy_clean_text(text):
+    """Existing persisted pre-verbatim jobs only. Never used for new acquisitions."""
     text=unicodedata.normalize("NFC",str(text)).replace("\ufeff","").replace("\x00","")
     text="\n".join(" ".join(line.split()) for line in text.splitlines())
     return re.sub(r"\n{3,}","\n\n",text).strip()
 
 
 
-def records(path,item):
+def records(path,item,*,verbatim=False):
     urlpath=urllib.parse.urlsplit(item["url"]).path.lower()
     def read(f):
         if not urlpath.endswith((".jsonl",".jsonl.gz",".json.gz",".jsonl.zst",".jsonl.bz2")):
@@ -337,10 +354,10 @@ def records(path,item):
                        "source_url":provenance_url(meta.get("url") or item["url"],item["url"])}
     if urlpath.endswith(".zst"):
         import zstandard
-        with open(path,"rb") as raw,zstandard.ZstdDecompressor().stream_reader(raw) as stream,io.TextIOWrapper(stream,encoding="utf-8") as f:yield from read(f)
+        with open(path,"rb") as raw,zstandard.ZstdDecompressor().stream_reader(raw) as stream,io.TextIOWrapper(stream,encoding="utf-8",newline="" if verbatim else None) as f:yield from read(f)
     else:
         opener=gzip.open if urlpath.endswith(".gz") else bz2.open if urlpath.endswith(".bz2") else open
-        with opener(path,"rt",encoding="utf-8") as f:yield from read(f)
+        with opener(path,"rt",encoding="utf-8",newline="" if verbatim else None) as f:yield from read(f)
 
 def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelled=lambda:False,before_download=lambda item:None,fetcher_factory=Fetcher):
     spec=validate_spec(spec)
@@ -390,10 +407,13 @@ def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelle
                 continue
             used+=path.stat().st_size
             origins.append({"url":item["url"],"sha256":sha,"size_bytes":path.stat().st_size,"publisher_verified":bool(item.get("sha256"))})
-            for row in records(path,item):
+            verbatim=spec.get("text_mode")==VERBATIM_MODE
+            for row in records(path,item,verbatim=verbatim):
                 if cancelled():raise InterruptedError("Corpus acquisition cancelled")
-                body=clean_text(row["text"])
-                if not body:continue
+                body=row["text"] if verbatim else _legacy_clean_text(row["text"])
+                # Only discard empty/whitespace-only records. Preserve every
+                # character of retained text including tabs and line endings.
+                if not body.strip():continue
                 n=len(body.encode("utf-8"))
                 if f is not None and file_bytes+n>spec["tile_bytes"]:flush()
                 if f is None:
@@ -405,7 +425,7 @@ def build(spec, job_dir, cache_dir, *, items, progress=lambda **kw:None,cancelle
             flush();cursor=index+1;record_progress()
         flush()
         complete=bool(tiles) and (cursor==len(items) and not skipped if spec["target_bytes"] is None else total>=spec["target_bytes"])
-        return {"clean_bytes":total,"documents":docs,"tiles":tiles,"origins":origins,"downloaded_bytes":used,"files_done":cursor,"files_total":len(items),"complete":complete}
+        return {"clean_bytes":total,"documents":docs,"tiles":tiles,"origins":origins,"downloaded_bytes":used,"files_done":cursor,"files_total":len(items),"complete":complete,**({"text_mode":VERBATIM_MODE} if spec.get("text_mode")==VERBATIM_MODE else {})}
     finally:
         if f:f.close()
         if out:out.close()

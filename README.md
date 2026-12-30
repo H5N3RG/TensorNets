@@ -240,7 +240,7 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 **Training data → Get training data** is the acquisition workspace. Choose a
 Common Pile subset or paste any compatible public HTTPS file-list URL, optionally
-filter paths, choose clean-text and raw-download byte budgets or enable
+filter paths, choose text and raw-download byte budgets or enable
 **Entire file list**, and select a worker or automatic placement. Monitor
 acquisition progress in **Overview**. Completed/underfilled prepared manifests
 appear in the library; their verified tiles remain on the owning workers.
@@ -283,6 +283,31 @@ arXiv abstracts, Project Gutenberg, Library of Congress and Wikimedia
 (53.2 GB of compressed source files in total). The list is ordered from small
 to large, so a smoke run can acquire the first 17 MB OER Commons file.
 The reference list automatically permits its two public download hosts.
+Additional independently selectable reference lists (compressed source/archive bytes at the pinned revisions):
+
+| Index | Content | Files / size |
+|---|---|---:|
+| [Stack v2 Edu](samples/common-pile-code.urls.txt) | Quality-filtered openly licensed source code | 95 / 83.04 GB |
+| [Stack v2 full](samples/common-pile-code-full.urls.txt) | Raw, openly licensed source code; alternative to Edu | 764 / 1.27 TB |
+| [Developer context](samples/common-pile-dev.urls.txt) | GitHub discussions, Python PEPs, HTML-derived text and mixed-domain StackExchange Q&A | 69 / 52.12 GB |
+
+All three contain direct public ModelScope URLs, pinned revision IDs, provider
+SHA-256 and exact archived byte sizes. The reference hosts are automatically
+permitted; each file still undergoes digest and length validation on download.
+The raw and Edu code corpora overlap; choose one rather than mixing them.
+Developer context is not pure source code. Review per-record licensing and
+provenance; open-license filters do not guarantee perfect license metadata.
+
+All **new** acquisitions preserve original document contents and whitespace.
+The importer decodes records, skips empty documents, creates bounded tiles,
+verifies hashes and retains provenance rather than normalizing text. The
+historical `clean_bytes` API field now measures retained original text bytes.
+New plans pin `verbatim-v1` and require worker protocol 10; update coordinator
+and acquisition workers once before acquiring these corpora. Older pinned
+builds retain their original legacy normalization on resume, and existing
+dataset tiles/checkpoints remain unchanged. After the update, new index
+revisions are fetched from GitHub without requiring a software update.
+
 This is an interchangeable reference list, not a Common Pile-specific core.
 The same importer accepts a
 UTF-8 list with one absolute HTTPS URL per line, optionally followed by
@@ -295,12 +320,14 @@ Private addresses, credential-bearing URLs and unapproved redirects are refused.
 
 ```bash
 tns corpus inspect
-# First live smoke: one 17 MB raw file, at least 8 MB cleaned text.
+# First live smoke: one 17 MB raw file, at least 8 MB retained original text.
 tns corpus build --target-gb 0.008 --download-gb 0.03
 tns corpus status
 tns corpus activate <build_id> --budget 1000000
 # Acquire every file, with no aggregate byte limit:
 tns corpus build --unlimited
+# Quality-filtered code: a bounded first acquisition, larger download budget
+tns corpus build --manifest-url https://raw.githubusercontent.com/H5N3RG/TensorNets/main/samples/common-pile-code.urls.txt --target-gb 0.25 --download-gb 1
 # Or choose another public list:
 tns corpus build --manifest-url https://example.org/urls.txt --contains /text/ --unlimited
 ```
