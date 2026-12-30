@@ -339,7 +339,7 @@ def test_ui_assets_include_index_view(isolated_server, monkeypatch):
     assert 'data-net-tab=' not in html
     assert 'id="bidx-card"' in html and 'id="bidx-search"' in html
     bidx_start = html.index('id="bidx-section"')
-    bidx_end = html.index('id="fed-settings-details"', bidx_start)
+    bidx_end = html.index('</details>', bidx_start)
     assert "join" not in html[bidx_start:bidx_end].lower()
     js = http.get("/assets/app.js")
     css = http.get("/assets/app.css")

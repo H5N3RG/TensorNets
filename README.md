@@ -8,7 +8,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture, sche
 
 ## Three-role architecture
 
-Every machine runs the same installation. Roles are independent toggles under **Instance roles** (or in `.tensornets/config.json`):
+Every machine runs the same installation. Roles are independent toggles under **Network → This instance** (or in `.tensornets/config.json`):
 
 - **Worker:** Executes compute jobs (trunk, expert, baseline) on CUDA/ROCm, Intel XPU, Apple MPS, experimental Vulkan, or CPU, and reports hardware capabilities (backend, device name, VRAM/RAM, precision) to its Coordinator.
 - **Coordinator:** Owns a local/private network of Workers, manages training runs (`run/<run_id>/`), corpus, checkpoints, merging, inference, and the control panel. **Fully autonomous** — solo and LAN users never need a Broker.
@@ -168,11 +168,11 @@ custom `--prefix`; use `--dev` for a development checkout), then start again.
 Backups consume disk space; only remove a backup after checking the new runtime.
 
 
-On first visit to the Web UI (when `setup_completed` is false), the **First-Run Setup Wizard** opens automatically to walk through Hardware Audit, Instance Name & Role, Training Preset, Network & Firewall, and optional Agent setup. It can be skipped or re-opened anytime from the sidebar or **Instance identity & roles**.
+On first visit to the Web UI (when `setup_completed` is false), the **First-Run Setup Wizard** opens automatically to walk through Hardware Audit, Instance Name & Role, Training Preset, Network & Firewall, and optional Agent setup. It can be skipped or re-opened anytime from the sidebar or **Network → Hardware audit & recommendations**.
 
 ### Checkpoint upload limit
 
-Checkpoint uploads, including optimizer state, are limited to **8 GB** by default. Change the limit in **Network → Address & ports → Checkpoint uploads**, or run:
+Checkpoint uploads, including optimizer state, are limited to **8 GB** by default. Change the limit in **Network → Advanced network settings → Address, ports & transport → Checkpoint uploads**, or run:
 
 ```sh
 tns config set network.checkpoint_upload_limit_bytes 12000000000
@@ -187,9 +187,7 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs. Remove individual finished entries or clear the finished history across all pages; running/queued entries are protected. Overview removal is persistent but does not delete the underlying completion receipts, run artifacts, data, or log files, so agent job-wake subscriptions remain intact.
 - **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
 - **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text datasets, or acquire a known Common Pile subset/custom HTTPS file list. Job progress is shown in Overview, not duplicated here.
-- **Workers:** Enable registered workers and assign expert slots; see their device capabilities and job status.
-- **Network:** Discover peers, connect to coordinators or brokers, manage firewall, federation, private swarm and transport settings.
-- **Instance:** Local identity, Coordinator/Worker/Broker roles, hardware audit and compute/precision preferences.
+- **Network:** One two-column workspace replaces the former Instance, Workers and Network tabs. **This instance** holds independent role switches, role-specific compute/precision settings, federation configuration, hardware audit, and advanced network controls. **Network nodes** holds a single IP:port connection form, registered workers (including the local worker when enabled), expert slots, device capabilities, peer approvals, LAN radar, and Broker networks/index. Coordinator-only controls appear only for an active Coordinator; worker-only and broker-only instances open Network automatically.
 - **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download and protected local model deletion). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
 - **Agent:** Configure providers, auth, behavior, tools and MCP. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
 
@@ -410,7 +408,7 @@ python cli.py agent chat "Check worker status and recommend a preset" --provider
 
 Connect TensorNets instances to a **Broker** — or directly to a **Coordinator** — using only an `IP:port`, without copying cluster or broker tokens by hand:
 
-- **Unified `Network` Tab (Web UI):** Consolidates **Radar & Firewall** (default view), **Federation / Broker**, and **Bind & Ports** in one sidebar entry with a live pending-approval badge.
+- **Unified `Network` Tab (Web UI):** Consolidates local role assignment, Worker administration, Radar, Federation/Broker, and advanced firewall/address/transport settings into one sidebar entry with a live pending-approval badge. The connection form supports automatic detection or explicit Coordinator/Broker selection. Firewall, address/ports, tokens, private swarm and hardware audit remain accessible from This instance; peer-level access controls remain distinct from Worker compute enablement.
 - **Zero-Token Pairing (Knock & Approve):** Enter a target `IP:port` (or click a peer discovered by the optional LAN UDP beacon on port `8709`) to send a knock. Once approved, both instances automatically negotiate a unique per-peer secret (`X-Peer-Id` + `X-Peer-Secret`), stored with `0600` permissions in `.tensornets/peers.json` and never written to `config.json`.
 - **Instance Firewall Policy:**
   - **Modes:** `manual` (default, 1-click Approve/Reject/Ban), `auto_lan` (auto-approve LAN/RFC1918/Tailscale `100.64.0.0/10`, manual for public IPs), `auto_all` (auto-approve up to quotas), or `closed` (reject all new peers).
@@ -433,7 +431,7 @@ python cli.py radar revoke <instance_id>
 
 ### Experimental private training swarm
 
-In **Network → Private training swarm**, enable sharing on the coordinator and
+In **Network → Advanced network settings → Address, ports & transport → Private training swarm**, enable sharing on the coordinator and
 each participating worker before starting a run. It is disabled by default.
 Setup/update probes compatible binary wheels before installing the optional
 `libtorrent` bindings. Missing wheels (e.g. on Python 3.14) do not fail setup;

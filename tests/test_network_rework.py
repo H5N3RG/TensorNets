@@ -330,30 +330,27 @@ def test_network_ui_single_page_two_column_structure(isolated_net_server, monkey
     assert 'data-net-tab=' not in net_html
     assert 'class="net-split"' in net_html and '.net-split' in css
 
-    # Left column: Outgoing connections (Broker (Masterserver) + Coordinator + Discovered LAN peers)
-    assert '<h2>Outgoing connections</h2>' in net_html
-    assert '<h2>Broker (Masterserver)</h2>' in net_html
-    assert 'id="broker-connect-form"' in net_html
-    assert 'id="broker-connections-list"' in net_html
-    assert 'id="bidx-section"' in net_html
-    assert '<h2>Coordinator</h2>' in net_html
-    assert 'id="coord-connect-form"' in net_html
-    assert 'id="coord-connections-list"' in net_html
-    assert '<h2>Discovered LAN peers</h2>' in net_html
+    # Two stable cards; all three role switches share one form.
+    assert 'class="card network-local"' in net_html
+    assert 'class="card network-nodes"' in net_html
+    for role in ("worker", "coordinator", "broker"):
+        assert f'id="role-{role}" type="checkbox" role="switch"' in net_html
+        assert f'id="network-{role}-fields"' in net_html
+    for id_ in ("roles-form", "nodes", "hardware-audit-card", "node-connect-form",
+                "node-connect-role", "broker-connections-list", "coord-connections-list",
+                "bidx-section", "fed-broker-card", "radar-discovered-list",
+                "radar-pending-list", "radar-approved-list", "open-firewall-btn",
+                "open-address-btn", "dialog-firewall", "dialog-address"):
+        assert net_html.count(f'id="{id_}"') == 1
 
-    # Right column: Incoming connections + compact Firewall and Address & ports controls
-    assert '<h2>Incoming connections</h2>' in net_html
-    assert 'id="open-firewall-btn"' in net_html
-    assert 'id="open-address-btn"' in net_html
-    assert '<dialog id="dialog-firewall"' in net_html
-    assert '<dialog id="dialog-address"' in net_html
-
-    # Removed duplicate / stale controls
-    assert 'id="fed-enabled"' not in html
-    assert 'id="masters"' not in html
-    assert 'id="master-index"' not in html
-    assert 'id="remote-coordinator-card"' not in html
-    assert 'id="remote-coordinator-link-card"' in html
+    # Removed duplicate / stale controls.
+    for id_ in ("page-workers", "page-instance", "fed-enabled", "masters", "master-index",
+                "remote-coordinator-card", "remote-coordinator-link-card",
+                "coord-connect-form", "broker-connect-form"):
+        assert f'id="{id_}"' not in html
+    assert 'data-page="instance"' not in html
+    assert 'data-page="workers"' not in html
+    assert 'Edit roles' not in html
 
     # Tokens live inside a collapsed <details> under Address & ports
     assert '<details id="security-advanced-tokens"' in net_html

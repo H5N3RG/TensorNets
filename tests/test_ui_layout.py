@@ -33,7 +33,7 @@ def test_all_tiles_expanded_by_default_in_markup():
     # Overview, Training Data and Inference intentionally use stable layouts.
     # Every remaining collapsible tile must have an expanded header.
     assert expanded_headers == len(re.findall(r'class="card collapsible-card(?: [^"]*)?"', html))
-    assert expanded_headers >= 13
+    assert expanded_headers >= 4  # Network, Overview, Data and Inference use stable layouts.
     inference = html.split('id="page-inference"', 1)[1].split('id="page-agent"', 1)[0]
     assert 'data-grid-id="inference"' not in inference
     cards = re.findall(r'<article class="card (infer-[^"]+)"', inference)

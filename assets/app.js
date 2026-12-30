@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={instance:'Instance roles',overview:'Overview',training:'Training Configuration',workers:'Workers',network:'Network',federation:'Federation',data:'Training data',inference:'Inference',agent:'Agent'};
+const titles={overview:'Overview',training:'Training Configuration',network:'Network',data:'Training data',inference:'Inference',agent:'Agent'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
@@ -317,23 +317,21 @@ function setNetTab(target){
 }
 function page(p) {
   if(p==='architecture')p='training'; // Legacy navigation alias, not a second editor.
-  if(p==='federation') {
-    page('network');
-    return
-  }
+  if(['federation','instance','workers'].includes(p))p='network'; // Legacy navigation aliases.
   if(!titles[p])return;
   document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);
   document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
   $('page-title').textContent=titles[p];
   if(p==='overview'&&lastState)refreshOverview();
   if(p==='network') {
+    loadRoles().catch(e=>$('role-message').textContent=e.message);
     loadRadar(true).catch(()=>{});
     loadConfig(false).catch(e=>{if($('network-info'))$('network-info').textContent=e.message});
     loadFederation(false).catch(e=>{if($('fed-config-msg'))$('fed-config-msg').textContent=e.message});
-    loadBrokerIndex().catch(()=>{});
+    if(brokerIndexVisible())loadBrokerIndex().catch(()=>{});
   }
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
-if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});}if(p==='instance')loadRoles().catch(e=>$('role-message').textContent=e.message);if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
+if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});}if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
 }
@@ -360,12 +358,27 @@ async function api(path,body,method) {
 }
 $('login').onclick=()=>{const t=prompt('Token printed during setup',token);if(t!==null){token=t;localStorage.tn=t;configLoaded=false;dirtyForms.clear();tick()}};
 function updateRoleFields() {
-  const active=$('role-worker').checked;
-  $('role-target').disabled=!active;
-  $('role-device').disabled=!active;
-  if(!$('role-coordinator').checked&&active&&$('role-target').value==='local')$('role-target').value='remote'
+  const worker=$('role-worker').checked,coordinator=$('role-coordinator').checked,broker=$('role-broker').checked;
+  $('network-worker-fields').hidden=!worker;
+  $('network-coordinator-fields').hidden=!coordinator;
+  $('network-broker-fields').hidden=!broker;
+  $('role-target').disabled=!worker;
+  $('role-device').disabled=!worker;
+  $('role-precision').disabled=!worker;
+  $('role-merge-device').disabled=!coordinator;
+  $('role-target').querySelector('option[value="local"]').disabled=!coordinator;
+  if(!coordinator&&worker&&$('role-target').value==='local')$('role-target').value='remote';
+  $('remote-status').hidden=!worker||$('role-target').value!=='remote';
 }
-$('role-coordinator').onchange=updateRoleFields;$('role-worker').onchange=updateRoleFields;
+['role-worker','role-coordinator','role-broker','role-target'].forEach(id=>$(id).onchange=updateRoleFields);
+function renderNetworkRoles(r){
+  // Live controls reflect applied roles, not an unsaved role draft.
+  $('network-worker-roster').hidden=!r.coordinator;
+  $('fed-settings-details').hidden=!r.coordinator;
+  $('fed-leases-details').hidden=!r.coordinator;
+  $('bidx-card').hidden=!r.coordinator&&!r.broker;
+  $('fed-broker-card').hidden=!r.broker;
+}
 function ensureOption(sel,value){if(value&&![...sel.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;sel.appendChild(o)}}
 function computeSelection(c) {
   if(!c)return 'Not reported';
@@ -401,15 +414,16 @@ async function loadRoles(force=false) {
     updateRoleFields();
   }
   $('coordinator-hardware').textContent=hardwareLine(c.capabilities);
+  $('coordinator-hardware').hidden=!r.coordinator&&!r.worker;
   $('role-summary').textContent=[r.coordinator?'Coordinator':null,r.worker?'Worker':null,r.broker?'Broker':null].filter(Boolean).join(' + ')||'Panel only';
   $('runtime-state').textContent='Worker process: '+({running:'running',draining:'finishing current job before switching',waiting_pair:'waiting for connection',disabled:'disabled',starting:'starting',error:'Startup error'}[w.phase]||w.phase)+(w.target?' · '+w.target:'');
-  if($('remote-coordinator-link-card'))$('remote-coordinator-link-card').hidden=!r.worker||r.target!=='remote';
+  renderNetworkRoles(r);
   if(force||!isEditingForm('remote-form')) {
     if($('remote-address'))$('remote-address').value=c.remote_address||'';
   }
   currentRemoteServer=c.remote_server;
   if($('remote-status'))$('remote-status').textContent=c.remote_server?'Saved connection: '+c.remote_server:c.remote_address?'Configured target: '+c.remote_address:'No coordinator selected';
-  if($('own-address'))$('own-address').textContent='This instance: '+location.host;
+  if(!$('own-address').textContent)$('own-address').textContent='Panel: '+location.host;
 }
 $('roles-form').onsubmit=async e=> {
   e.preventDefault();
@@ -461,6 +475,7 @@ async function loadConfig(force=false) {
   if($('private-swarm')&&(force||!isEditingForm('private-swarm-form'))) $('private-swarm').checked=!!n.private_swarm;
   if($('private-swarm-package')) $('private-swarm-package').textContent=c.swarm_package_available?'BitTorrent package installed':'BitTorrent package not installed; HTTP/source fallback only.';
   $('network-info').textContent=`LAN: ${c.local_ip} · Tailscale: ${c.tailnet_ip||'not detected'} · Active bind: ${c.active.bind_host}:${c.active.port}${c.restart_required?' · Restart required':''}`;
+  $('own-address').textContent='Advertised: '+n.advertise_host+':'+n.port+' · LAN: '+c.local_ip+(c.restart_required?' · Restart required':'');
   $('server-pill').textContent=c.active.bind_host+':'+c.active.port;
   $('join').textContent=`TN_TOKEN=<Token> python node.py http://${n.advertise_host}:${n.port}`;
 }
@@ -1496,7 +1511,7 @@ $('job-newer').onclick=()=>{if(jobBoard.page>0){jobBoard.page--;refreshJobList(t
 function refreshOverview(){if(!$('page-overview').hidden){refreshJobList();refreshJobDetail()}}
 function render(s) {
   modelControls(s);
-  const list=Object.entries(s.nodes);
+  const list=Object.entries(s.nodes).sort(([a,x],[b,y])=>Number(!!y.local_worker)-Number(!!x.local_worker)||a.localeCompare(b));
   $('status').textContent=s.result.status;
   $('connection-dot').classList.add('online');
   const activeRoleNames=[s.roles?.coordinator?'Coordinator':null,s.roles?.worker?'Worker':null,s.roles?.broker?'Broker':null].filter(Boolean);
@@ -1511,7 +1526,7 @@ function render(s) {
       $('role-mode-title').textContent=modeLabel;
       const netBtn=$('role-mode-net-btn');
       if(s.roles?.worker&&!s.roles?.broker) {
-        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Connect to a remote coordinator under Network → Outgoing connections.';
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Connect to a remote coordinator under Network → Connect node.';
         if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       } else if(s.roles?.broker&&!s.roles?.worker) {
         $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage federation networks and broker settings under Network.';
@@ -1520,13 +1535,12 @@ function render(s) {
         $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Manage outgoing connections and broker federation under Network.';
         if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       } else {
-        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Enable a role under Instance roles.';
+        $('role-mode-desc').textContent='Coordinator training controls are disabled on this instance. Enable a role under Network.';
         if(netBtn){netBtn.dataset.page='network';netBtn.textContent='Open Network';}
       }
       if(!initialRoleRouted&&!userNavigated) {
         initialRoleRouted=true;
-        if(s.roles?.broker&&!s.roles?.worker){page('network');}
-        else{page('instance');}
+        page('network');
       }
     } else if(!wasHidden) {
       requestAnimationFrame(refreshVisibleTileGrids);
@@ -1534,10 +1548,11 @@ function render(s) {
     if(wasHidden!==roleBanner.hidden) requestAnimationFrame(refreshVisibleTileGrids);
   }
   $('job-overview-meta').textContent=list.filter(([,v])=>v.online).length+'/'+list.length+' workers online · '+(s.corpus_ready?'Data ready':'Data missing');
+  if(s.roles)renderNetworkRoles(s.roles);
   $('worker-count').textContent=list.length+' workers';
   renderRunControls(s);
   trainingFromState(s);
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy||s.training?.experts?.length===0)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>${s.training?.experts?.length===0?'Dense · no slot required':'No slot'}</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button></div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy||s.training?.experts?.length===0)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>${s.training?.experts?.length===0?'Dense · no slot required':'No slot'}</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button>${v.radar_approved&&v.peer_id?`<button type="button" class="subtle" data-radar-act="revoke" data-peer-id="${esc(v.peer_id)}">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="${esc(v.peer_id)}">Ban</button>`:''}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
   refreshOverview();
 }
 function workerPhase(v){
@@ -1680,7 +1695,7 @@ async function loadTraining(force=false,discard=false){
 
 
 let bidxData=null,bidxLoading=false;
-function brokerIndexVisible(){const pg=$('page-network'),card=$('bidx-card');return !!pg&&!pg.hidden&&(!card||card.classList.contains('is-expanded'))&&!document.hidden}
+function brokerIndexVisible(){const pg=$('page-network'),card=$('bidx-card');return !!pg&&!pg.hidden&&(!card||(!card.hidden&&card.open))&&!document.hidden}
 function bidxTime(ts){const n=Number(ts);if(!n)return '–';const d=new Date(n*1000),age=Math.max(0,Math.round(Date.now()/1000-n));const rel=age<60?age+' s ago':(age<3600?Math.round(age/60)+' min ago':Math.round(age/3600)+' h ago');return d.toLocaleString()+' ('+rel+')'}
 function bidxHardware(n){const h=n.hardware||{},parts=[];const b=(h.backends||[]).map(x=>String(x).toUpperCase());if(b.length)parts.push(b.join('/'));if(h.total_vram_gb)parts.push(h.total_vram_gb+' GB VRAM');if(h.total_ram_gb)parts.push(h.total_ram_gb+' GB RAM');if((h.precisions||[]).length)parts.push((h.precisions||[]).join(', '));return parts.join(' · ')||'–'}
 function bidxRunsText(n){return (n.runs||[]).map(r=>[r.label,r.run_id,r.status,r.model_size,r.slots_occupied+'/'+r.slots_total].join(' ')).join(' ')}
@@ -1705,8 +1720,7 @@ function renderBrokerIndex(){
     const title=titleMap[reason]||(st==='no_broker'?'No Broker connected':'Broker unreachable');
     const btns=[];
     if(reason==='coordinator_off'){
-      btns.push('<button type="button" class="primary" data-bidx-fix="enable-coordinator">Enable Coordinator role</button>');
-      btns.push('<button type="button" class="subtle" data-page="instance">Open Instance roles</button>');
+      btns.push('<button type="button" class="subtle" data-bidx-fix="edit-coordinator">Manage Coordinator role</button>');
     } else if(reason==='disconnected'&&d.can_activate_broker){
       btns.push('<button type="button" class="primary" data-bidx-fix="activate-broker">Activate Broker</button>');
     } else if(reason==='approval_pending'){
@@ -1741,6 +1755,7 @@ async function loadBrokerIndex(){
   renderBrokerIndex();
   $('bidx-updated').textContent='Updated '+new Date().toLocaleTimeString()
 }
+$('bidx-card').addEventListener('toggle',()=>{if(brokerIndexVisible())loadBrokerIndex().catch(()=>{})});
 $('bidx-refresh').onclick=()=>loadBrokerIndex();
 $('bidx-search').oninput=()=>renderBrokerIndex();
 $('bidx-table').addEventListener('click',async e=>{
@@ -1749,14 +1764,9 @@ $('bidx-table').addEventListener('click',async e=>{
   const act=fixBtn.dataset.bidxFix;
   try{
     if(act==='retry'){await loadBrokerIndex();return;}
-    if(act==='focus-broker-connect'){if($('broker-connect-target'))$('broker-connect-target').focus();return;}
-    if(act==='enable-coordinator'){
-      const cur=lastRolesData||(await api('/api/roles'));
-      const r=cur.roles||{},hw=cur.hardware||{};
-      await api('/api/roles',{instance_name:(cur.instance&&cur.instance.name)||'',coordinator:true,worker:!!r.worker,broker:!!r.broker,target:r.target||'local',device:r.device||'auto',precision:hw.precision||'auto',merge_device:hw.merge_device||'auto'});
-      await loadRoles(true);
-      await loadBrokerIndex();
-      await loadFederation(true).catch(()=>{});
+    if(act==='focus-broker-connect'){focusBrokerConnect();return;}
+    if(act==='edit-coordinator'){
+      $('role-coordinator').focus();
       return;
     }
     if(act==='activate-broker'){
@@ -1768,8 +1778,8 @@ $('bidx-table').addEventListener('click',async e=>{
         if(res.state)renderRadar(res.state);
         await loadFederation(true).catch(()=>{});
         await loadBrokerIndex();
-      } else if($('broker-connect-target')) {
-        $('broker-connect-target').focus();
+      } else {
+        focusBrokerConnect();
       }
       return;
     }
@@ -2558,10 +2568,9 @@ function _connRolePill(role){
 function renderRadar(d,forceForm=false){
   if(!d)return;
   lastRadarData=d;
-  const inst=d.instance||{},fw=d.firewall||{},cnt=d.counts||{};
+  const fw=d.firewall||{},cnt=d.counts||{};
   const pCount=cnt.pending||0;
   const pb=$('radar-pending-badge');if(pb){pb.textContent=String(pCount);pb.hidden=(pCount===0);}
-  if($('radar-identity-pill'))$('radar-identity-pill').textContent=(inst.name||'instance')+' · '+(inst.id||'');
   if($('radar-fw-mode-pill'))$('radar-fw-mode-pill').textContent=fw.mode||'manual';
   if($('radar-pending-count'))$('radar-pending-count').textContent=pCount+' pending';
   if($('radar-approved-count'))$('radar-approved-count').textContent=(cnt.approved||0)+' approved';
@@ -2585,11 +2594,12 @@ function renderRadar(d,forceForm=false){
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('pending')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' ('+esc(_fmtRoles(p.roles))+')'+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="primary" data-radar-act="approve" data-peer-id="'+esc(p.instance_id)+'">Approve</button><button type="button" class="subtle" data-radar-act="reject" data-peer-id="'+esc(p.instance_id)+'">Reject</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
   }).join(''):'No pending knocks.');
 
-  const appr=d.approved||[];
+  const workerPeerIds=new Set(lastState?.roles?.coordinator?[...$('nodes').querySelectorAll('[data-radar-act="revoke"]')].map(btn=>btn.dataset.peerId):[]);
+  const appr=(d.approved||[]).filter(p=>!workerPeerIds.has(p.instance_id));
   setHtmlIfChanged($('radar-approved-list'),appr.length?appr.map(p=>{
     const caps=_fmtCaps(p.capabilities);
     return '<div class="radar-item"><div class="radar-meta"><div><b>'+esc(p.name)+'</b> <span class="small muted">('+esc(p.instance_id)+')</span> '+_statusPill('approved')+'</div><div class="small muted">IP '+esc(p.remote_ip||'?')+' · Role: '+esc(p.requested_role)+' · Last seen '+esc(_fmtAgo(p.last_seen))+(caps?' · '+esc(caps):'')+'</div></div><div class="radar-actions"><button type="button" class="subtle" data-radar-act="revoke" data-peer-id="'+esc(p.instance_id)+'">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="'+esc(p.instance_id)+'">Ban</button></div></div>';
-  }).join(''):'No approved peers yet.');
+  }).join(''):(workerPeerIds.size?'Registered workers are listed above.':'No approved peers yet.'));
 
   const ban=d.rejected_or_banned||[];
   setHtmlIfChanged($('radar-banned-list'),ban.length?ban.map(p=>{
@@ -2657,14 +2667,14 @@ async function connectPeerWithRole(address,role,msgEl){
     if(brokerIndexVisible())await loadBrokerIndex().catch(()=>{});
   }catch(err){if(msgEl)msgEl.textContent=err.message;}
 }
-$('broker-connect-form').onsubmit=async e=>{
+$('node-connect-form').onsubmit=async e=>{
   e.preventDefault();
-  await connectPeerWithRole($('broker-connect-target').value,'broker',$('broker-connect-msg'));
+  await connectPeerWithRole($('node-connect-target').value,$('node-connect-role').value,$('node-connect-msg'));
 };
-$('coord-connect-form').onsubmit=async e=>{
-  e.preventDefault();
-  await connectPeerWithRole($('coord-connect-target').value,'coordinator',$('coord-connect-msg'));
-};
+function focusBrokerConnect(){
+  $('node-connect-role').value='broker';
+  $('node-connect-target').focus();
+}
 
 $('radar-fw-form').onsubmit=async e=>{
   e.preventDefault();
