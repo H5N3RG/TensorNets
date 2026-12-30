@@ -632,7 +632,7 @@ if __name__ == "__main__":
 
 
 def test_canonical_worker_aliases_and_compact_discovery():
-    assert len(agent_tns.list_commands()) == 35
+    assert len(agent_tns.list_commands()) == 36
     assert len(agent_tns.build_tns_index()) < 1000
     assert agent_tns.parse_tns_command("tns worker set local --enabled --slots 0")["args"] == agent_tns.parse_tns_command("tns worker enable local --slots 0")["args"]
     assert agent_tns.parse_tns_command("tns worker slots local 0")["command_id"] == "worker set"

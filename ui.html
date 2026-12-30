@@ -37,6 +37,11 @@
   <div class="overview-stack">
     <article class="card job-board" aria-labelledby="job-board-title">
       <div class="cardhead"><div><h2 id="job-board-title">Jobs</h2><p class="small muted" id="job-overview-meta">Connecting to coordinator…</p></div><div class="controls"><button id="job-clear-history" type="button" class="subtle danger-action" disabled>Clear finished history</button><button id="job-refresh" type="button" class="subtle">Refresh</button></div></div>
+      <details class="advanced" id="saved-runs"><summary>Saved runs</summary>
+        <div class="controls"><select id="saved-run-select" aria-label="Saved training run"><option value="">Select a saved run</option></select>
+          <button type="button" class="subtle danger-action" id="saved-run-delete" disabled>Delete run</button></div>
+        <p id="saved-run-meta" class="small muted" role="status">Runs include checkpoints and local training history.</p>
+      </details>
       <div id="job-list-status" class="small muted" role="status">Loading jobs…</div>
       <div id="job-list" aria-label="Job executions"></div>
       <div class="job-pagination"><span id="job-page-label" class="small muted"></span><button type="button" id="job-newer" class="subtle" disabled>Newer</button><button type="button" id="job-older" class="subtle" disabled>Older</button></div>

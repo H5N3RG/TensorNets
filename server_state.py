@@ -56,7 +56,8 @@ def _append_jsonl(path, record, *, force_fsync=False):
     line = json.dumps(record, ensure_ascii=False) + chr(10)
     path_key = str(path)
     with _persist_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.parent.is_dir():
+            return
         with open(path, "a", encoding="utf-8") as f:
             f.write(line)
             f.flush()
@@ -302,6 +303,8 @@ lock = threading.Lock()
 nodes, jobs, curves, result = {}, {}, {}, {"status": "Not merged yet."}
 active_run_id = None
 pipeline = None
+preparing_jobs = {}  # pinned requests preparing tokenizer/manifest before queueing
+evaluating_runs = {}  # pinned validation requests, including corpus preparation and save
 
 # Phase 3: worker capability reports
 _CAP_BACKENDS = {"cuda", "rocm", "xpu", "mps", "vulkan", "cpu"}

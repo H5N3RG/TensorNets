@@ -1234,18 +1234,22 @@ def api_connections_disconnect():
 
 
 def api_runs_list():
-    err = server_auth._require_api_token()
-    if err:
-        return err
-    runs = []
-    for r in server_training.list_runs():
-        rdir = server_state._persist_dir_for(r["run_id"])
-        runs.append({
-            **r,
-            "has_metrics": bool(rdir and (rdir / server_state.METRICS_FILE).is_file()),
-            "has_logs": bool(rdir and (rdir / server_state.LOGS_FILE).is_file()),
-        })
-    return H().send({"runs": runs, "active_run_id": server_state.active_run_id})
+    err=server_auth._require_api_token()
+    if err:return err
+    import server_runs
+    return H().send(server_runs.inventory())
+
+
+def api_run_delete(run_id):
+    err=server_auth._require_api_token()
+    if err:return err
+    import server_runs
+    try:
+        return H().send(server_runs.delete(run_id,request.args.get("revision")))
+    except server_runs.RunInUse as ex:
+        return H().send({"error":str(ex)},code=409)
+    except (ValueError,OSError) as ex:
+        return H().send({"error":str(ex)},code=400)
 
 
 def api_run_metrics(run_id):
@@ -1555,7 +1559,9 @@ def api_uploads_delete(upload_id):
     from server_data import DatasetInUse
     try:
         with server_state.lock:
-            server_training.delete_upload(uid)
+            force=request.args.get("force","false")
+            if force not in ("true","false"):raise ValueError("force must be true or false")
+            server_training.delete_upload(uid,force=force=="true")
     except DatasetInUse as ex:
         return H().send({"error": str(ex)}, code=409)
     except ValueError as ex:
@@ -1586,6 +1592,7 @@ def register_routes(app):
     app.add_url_rule('/api/jobs', methods=['GET','DELETE'], view_func=api_jobs_list)
     app.add_url_rule('/api/jobs/<event_id>', methods=['GET','DELETE'], view_func=api_job_detail)
     app.add_url_rule('/api/runs', methods=['GET'], view_func=api_runs_list)
+    app.add_url_rule('/api/runs/<run_id>', methods=['DELETE'], view_func=api_run_delete)
     app.add_url_rule('/api/config/patch', methods=['POST'], view_func=api_operator_patch)
     app.add_url_rule('/api/training/preflight', methods=['GET'], view_func=api_training_preflight)
     app.add_url_rule('/api/training/stop', methods=['POST'], view_func=api_stop_training)

@@ -266,15 +266,17 @@ def _agent_tool_training_preflight(args):
 
 
 def _agent_tool_list_runs(args):
-    runs = []
-    for r in server_training.list_runs():
-        rdir = server_state._persist_dir_for(r["run_id"])
-        runs.append({
-            **r,
-            "has_metrics": bool(rdir and (rdir / server_state.METRICS_FILE).is_file()),
-            "has_logs": bool(rdir and (rdir / server_state.LOGS_FILE).is_file()),
-        })
-    return {"runs": runs, "active_run_id": server_state.active_run_id}
+    import server_runs
+    return server_runs.inventory()
+
+
+def _tns_run_delete(args):
+    import server_runs
+    if not args.get("confirm"):raise ValueError("Use --confirm to explicitly remove this run and all its checkpoints")
+    rid=args["run_id"]
+    row=next((x for x in server_runs.inventory()["runs"] if x["run_id"]==rid),None)
+    if not row or not row.get("delete_revision"):raise ValueError("Unknown or non-removable saved run")
+    return server_runs.delete(rid,row["delete_revision"])
 
 
 def _agent_tool_get_run_metrics(args):
@@ -870,7 +872,7 @@ def _tns_files_delete(args):
     ref = str((args or {}).get("ref", "") or "").strip()
     if ref.startswith("up-"):
         ref = "upload:"+ref
-    result = server_data.remove(ref)
+    result = server_data.remove(ref,force=(args or {}).get("force",False))
     return {**result, "ok":True,"deleted":ref}
 
 
@@ -908,6 +910,7 @@ _TNS_HANDLERS = {
     "workers": _agent_tool_list_workers,
     "worker set": _agent_tool_set_worker_enabled,
     "runs": _agent_tool_list_runs,
+    "run delete": _tns_run_delete,
     "metrics": _tns_metrics,
     "logs": _agent_tool_get_logs,
     "index": _agent_tool_broker_index,

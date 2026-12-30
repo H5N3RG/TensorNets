@@ -1213,6 +1213,40 @@ def cmd_corpus(args):
     return 0
 
 
+def _cli_library_request(url,token,method,path):
+    try:return _cli_coord_request(url,token,method,path)
+    except urllib.error.HTTPError as ex:
+        try:message=json.loads(ex.read().decode("utf-8")).get("error") or str(ex)
+        except (ValueError,TypeError,AttributeError):message=str(ex)
+        raise ValueError(message) from ex
+
+
+def cmd_files(args):
+    from urllib.parse import quote
+    cfg=config.load();url=f"http://127.0.0.1:{cfg['network']['port']}"
+    if args.action=="list":
+        out=_cli_library_request(url,config.token(),"GET","/api/data/library")
+    else:
+        ref=args.ref if not args.ref.startswith("up-") else "upload:"+args.ref
+        path="/api/data/library?ref="+quote(ref,safe="")+("&force=true" if args.force else "")
+        out=_cli_library_request(url,config.token(),"DELETE",path)
+    print(json.dumps(out,indent=2,ensure_ascii=False))
+    return 0
+
+
+def cmd_runs(args):
+    from urllib.parse import quote
+    cfg=config.load();url=f"http://127.0.0.1:{cfg['network']['port']}"
+    out=_cli_library_request(url,config.token(),"GET","/api/runs")
+    if args.action=="delete":
+        if not args.confirm:raise ValueError("Use --confirm to remove the exact run and its model weights")
+        row=next((x for x in out["runs"] if x["run_id"]==args.run_id),None)
+        if not row or not row.get("delete_revision"):raise ValueError("Unknown or non-removable saved run")
+        out=_cli_library_request(url,config.token(),"DELETE","/api/runs/"+quote(args.run_id,safe="")+"?revision="+row["delete_revision"])
+    print(json.dumps(out,indent=2,ensure_ascii=False))
+    return 0
+
+
 def cmd_arch(args):
     """Route architecture operations through the same coordinator API as Studio/agent."""
     import agent_tns
@@ -1990,6 +2024,15 @@ def build_parser():
     lgs.add_argument("--service", action="store_true", help="Show managed background service stdout/stderr log")
     lgs.add_argument("--json", action="store_true", help="Print logs as JSON")
     lgs.set_defaults(func=cmd_logs)
+
+    files_p=sub.add_parser("files",help="Dataset library")
+    files_sub=files_p.add_subparsers(dest="action",required=True)
+    files_sub.add_parser("list").set_defaults(func=cmd_files)
+    fd=files_sub.add_parser("delete");fd.add_argument("ref");fd.add_argument("--force",action="store_true",help="Acknowledge historical run dependencies, never active jobs");fd.set_defaults(func=cmd_files)
+    run_p=sub.add_parser("run",help="Saved training runs")
+    run_sub=run_p.add_subparsers(dest="action",required=True)
+    run_sub.add_parser("list").set_defaults(func=cmd_runs)
+    rd=run_sub.add_parser("delete");rd.add_argument("run_id");rd.add_argument("--confirm",action="store_true");rd.set_defaults(func=cmd_runs)
 
     corpus_p=sub.add_parser("corpus",help="Discover, build and activate prepared corpora")
     corpus_sub=corpus_p.add_subparsers(dest="action",required=True)

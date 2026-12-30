@@ -1508,7 +1508,47 @@ $('job-clear-history').onclick=()=>removeJobHistory(true);
 $('job-refresh').onclick=()=>{refreshJobList(true);refreshJobDetail(true)};
 $('job-older').onclick=()=>{if(jobBoard.listing?.next_cursor!=null){jobBoard.cursors[++jobBoard.page]=jobBoard.listing.next_cursor;refreshJobList(true)}};
 $('job-newer').onclick=()=>{if(jobBoard.page>0){jobBoard.page--;refreshJobList(true)}};
-function refreshOverview(){if(!$('page-overview').hidden){refreshJobList();refreshJobDetail()}}
+// Saved runs are independent of the paginated execution-history board.
+let savedRuns=[],savedRunLoading=false,savedRunDeleting=false;
+function renderSavedRun(){
+  const item=savedRuns.find(x=>x.run_id===$('saved-run-select').value);
+  $('saved-run-delete').disabled=savedRunDeleting||!item?.delete_revision||!!item.delete_blocker;
+  $('saved-run-meta').textContent=!item?'Select a saved run to inspect its deletion status.':
+    (item.delete_blocker||((item.checkpoints?.length||0)+' checkpoint(s) · '+(item.unreadable?'Unreadable run metadata · ':'')+'Deletes this run only; datasets and other runs are kept.'));
+}
+async function loadSavedRuns(){
+  if(savedRunLoading||savedRunDeleting||!$('saved-runs').open)return;
+  savedRunLoading=true;
+  try{
+    const response=await api('/api/runs');savedRuns=response.runs||[];
+    const select=$('saved-run-select'),previous=select.value;
+    const options=[['','Select a saved run'],...savedRuns.map(r=>[r.run_id,r.run_id+(response.active_run_id===r.run_id?' · active selection':'')])];
+    if(JSON.stringify([...select.options].map(o=>[o.value,o.text]))!==JSON.stringify(options)){
+      select.replaceChildren(...options.map(([id,label])=>new Option(label,id)));
+      if(savedRuns.some(r=>r.run_id===previous))select.value=previous;
+    }
+    renderSavedRun();
+  }catch(e){$('saved-run-meta').textContent=e.message;$('saved-run-delete').disabled=true}
+  finally{savedRunLoading=false}
+}
+$('saved-runs').ontoggle=()=>{if($('saved-runs').open)loadSavedRuns()};
+$('saved-run-select').onchange=renderSavedRun;
+$('saved-run-delete').onclick=async()=>{
+  const item=savedRuns.find(r=>r.run_id===$('saved-run-select').value);
+  if(!item?.delete_revision||item.delete_blocker||savedRunDeleting)return;
+  if(!confirm('Permanently delete run '+item.run_id+' and all its '+(item.checkpoints?.length||0)+' checkpoints, metadata and local logs?\nDatasets, other runs and agent completion receipts stay intact.'))return;
+  savedRunDeleting=true;renderSavedRun();
+  try{
+    const result=await api('/api/runs/'+encodeURIComponent(item.run_id)+'?revision='+encodeURIComponent(item.delete_revision),undefined,'DELETE');
+    if(jobBoard.lastDetail?.job?.run_id===item.run_id)selectJob(null);
+    savedRunDeleting=false;
+    await loadSavedRuns();
+    await refreshJobList(true);
+    $('saved-run-meta').textContent=result.cleanup_warning||('Deleted run '+item.run_id+'.');
+  }catch(e){savedRunDeleting=false;renderSavedRun();$('saved-run-meta').textContent=e.message}
+  finally{savedRunDeleting=false}
+};
+function refreshOverview(){if(!$('page-overview').hidden){refreshJobList();refreshJobDetail();loadSavedRuns()}}
 function render(s) {
   modelControls(s);
   const list=Object.entries(s.nodes).sort(([a,x],[b,y])=>Number(!!y.local_worker)-Number(!!x.local_worker)||a.localeCompare(b));
@@ -3030,7 +3070,7 @@ function datasetLabel(x){
 }
 function datasetMeta(x){
   const size=x.bytes==null?'':(x.bytes/1e6).toFixed(2)+' MB';
-  return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+(x.text_mode==='original-v1'?' files':' tiles'):'',x.kind==='prepared'&&!x.complete?'Underfilled':'',x.delete_blockers?.length?'In use · '+x.delete_blockers.length+' blocker(s)':'',x.kind==='prepared'?(x.text_mode==='original-v1'?'Publisher bytes unchanged':x.text_mode==='verbatim-v1'?'Legacy repacked text':'Legacy normalization'):''].filter(Boolean).join(' · ')
+  return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+(x.text_mode==='original-v1'?' files':' tiles'):'',x.kind==='prepared'&&!x.complete?'Underfilled':'',x.delete_blockers?.length?'In use · '+x.delete_blockers.length+' blocker(s)':'',x.delete_warnings?.length?'Historical references':'',x.kind==='prepared'?(x.text_mode==='original-v1'?'Publisher bytes unchanged':x.text_mode==='verbatim-v1'?'Legacy repacked text':'Legacy normalization'):''].filter(Boolean).join(' · ')
 }
 function renderDatasetLibrary(){
   const q=$('data-library-filter').value.trim().toLowerCase();
@@ -3041,21 +3081,22 @@ function renderDatasetDelete(){
   const item=datasetLibrary.files.find(x=>x.ref===librarySelected);
   const btn=$('data-library-delete'),note=$('data-library-delete-note');
   const supported=item&&['upload','file','shards','prepared'].includes(item.kind);
-  const blockers=item?.delete_blockers||[];
+  const blockers=item?.delete_blockers||[],warnings=item?.delete_warnings||[];
   btn.hidden=!supported;btn.disabled=libraryDeleting||librarySelected===datasetLibrary.active_ref||blockers.length>0;
-  btn.textContent=item?.kind==='prepared'?'Remove prepared dataset':'Delete dataset';
+  btn.textContent=warnings.length?'Force delete':item?.kind==='prepared'?'Remove prepared dataset':'Delete dataset';
   note.textContent=!item?'':!supported?'This source is read-only.':blockers.length?('Deletion blocked: '+blockers.join(' ')):librarySelected===datasetLibrary.active_ref?
-    'Selected for training. Select another dataset before deleting.':item.kind==='prepared'?
-    'Removes the acquisition manifest and plan. Shared worker caches are retained.':'Deletes the stored dataset files. Saved-run references are protected.';
+    'Selected for training. Select another dataset before deleting.':warnings.length?'Historical references: '+warnings.join(' ')+' Force delete keeps model weights, but resuming or evaluating may require restoring data.':item.kind==='prepared'?
+    'Removes the acquisition manifest and plan. Shared worker caches are retained.':'Deletes the stored dataset files. Active runs remain protected.';
 }
 $('data-library-delete').onclick=async()=>{
   const item=datasetLibrary.files.find(x=>x.ref===librarySelected);
   if(!item||libraryDeleting||$('data-library-delete').disabled||$('data-library-delete').hidden)return;
   const wording=item.kind==='prepared'?'Remove this prepared dataset and its acquisition plan? Shared cache files are retained.':'Permanently delete the stored dataset '+datasetLabel(item)+'?';
-  if(!confirm(wording))return;
+  const force=!!item.delete_warnings?.length;
+  if(!confirm(wording+(force?'\n\nHistorical dependencies: '+item.delete_warnings.join(' ')+'\nContinue anyway? Model weights remain; resume/evaluation may require data restoration.':'')))return;
   libraryDeleting=true;renderDatasetDelete();
   try{
-    const result=await api('/api/data/library?ref='+encodeURIComponent(item.ref),undefined,'DELETE');
+    const result=await api('/api/data/library?ref='+encodeURIComponent(item.ref)+(force?'&force=true':''),undefined,'DELETE');
     if(librarySelected===item.ref){librarySelected=null;$('data-library-detail').hidden=true}
     if(libraryPending)await libraryPending.catch(()=>{});
     await loadDatasetLibrary();

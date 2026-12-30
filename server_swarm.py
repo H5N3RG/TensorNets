@@ -29,6 +29,11 @@ def reset():
         _seeded.clear()
 
 
+def close_run(run_id):
+    with _lock:
+        if _run==run_id:reset()
+
+
 def _record(run_id, digest, size, encoded):
     key = (run_id, digest)
     item = _records.get(key)

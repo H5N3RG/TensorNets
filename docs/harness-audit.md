@@ -1,6 +1,6 @@
 # Agent harness inventory
 
-Current executable registry: 35 canonical commands (21 READ, 14 WRITE),
+Current executable registry: 36 canonical commands (21 READ, 15 WRITE),
 with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
@@ -25,7 +25,7 @@ different subsets of capabilities.
 
 ### Shared operator contract (first consolidation pass)
 
-- The original 35 commands and compatibility aliases remain callable.
+- The original 35 commands and compatibility aliases remain callable; run delete is the additional WRITE command. Dataset deletion supports explicit --force for historical dependencies only.
 - GUI and agent Worker assignments call the same backend with role, active-job
   and corpus-busy guards; exact UI slots and auto-assignment retain their intended semantics.
 - CLI / harness preflight use the same Coordinator check; scheduler selects

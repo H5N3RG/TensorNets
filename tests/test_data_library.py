@@ -154,13 +154,15 @@ def test_remove_prepared_manifest_protects_active_and_saved_runs_and_keeps_cache
     (frozen/"trunk.pt").write_bytes(b"checkpoint")
     rows=client.get("/api/data/library",headers=h).get_json()["files"]
     item=next(x for x in rows if x["ref"]==ref)
-    assert any("saved" in x and "trunk.pt" in x for x in item["delete_blockers"])
+    assert not item["delete_blockers"]
+    assert any("saved" in x and "trunk.pt" in x for x in item["delete_warnings"])
     assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
     (frozen/"trunk.pt").unlink()
     # Metrics and metadata left after Model Manager deletion must not be ghost blockers.
     (frozen/server_state.METRICS_FILE).write_text("{}")
     rows=client.get("/api/data/library",headers=h).get_json()["files"]
     assert not next(x for x in rows if x["ref"]==ref)["delete_blockers"]
+    assert not next(x for x in rows if x["ref"]==ref)["delete_warnings"]
     r=client.delete("/api/data/library",headers=h,query_string={"ref":ref})
     assert r.get_json()=={"removed":ref,"cache_retained":True},r.get_json()
     assert not folder.exists() and (cache/digest).read_bytes()==b"tile"
@@ -200,3 +202,49 @@ def test_identical_upload_content_not_same_selected_file(isolated):
     assert not next(x for x in rows if x["ref"]==a)["delete_blockers"]
     assert next(x for x in rows if x["ref"]==b)["delete_blockers"]
     assert client.delete("/api/data/library",headers=h,query_string={"ref":a}).status_code==200
+
+def test_force_only_overrides_historical_dependencies(isolated):
+    client,h=_client()
+    folder=isolated/"training_data";folder.mkdir(exist_ok=True)
+    file=folder/"historical.txt";file.write_bytes(CORPUS_A)
+    ref="file:historical.txt"
+    assert client.post("/api/data/library",headers=h,json={"ref":ref}).status_code==200
+    rid,rdir,_=server_training.ensure_active_run(fresh=True)
+    (rdir/"trunk.pt").write_bytes(b"checkpoint")
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref,"force":"true"}).status_code==409
+    server_training.activate_corpus_ref("bundled")
+    item=next(x for x in client.get("/api/data/library",headers=h).json["files"] if x["ref"]==ref)
+    assert not item["delete_blockers"] and any(rid in w for w in item["delete_warnings"])
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
+    pinned=server_training.load_run_meta(rid)["training"]
+    server_state.preparing_jobs["test"]={"node":"test","run_id":rid,"training":pinned}
+    try:
+        assert client.delete("/api/data/library",headers=h,query_string={"ref":ref,"force":"true"}).status_code==409
+    finally:
+        server_state.preparing_jobs.pop("test")
+    import server_agent
+    out=server_agent._agent_tool_tns({"command":"tns files delete file:historical.txt --force"})
+    assert out["deleted"]==ref and not file.exists()
+    assert (rdir/"trunk.pt").read_bytes()==b"checkpoint" and (rdir/"run.json").is_file()
+    with pytest.raises(ValueError,match="different pinned corpus"):
+        server_training.ensure_active_run(resume_run_id=rid)
+
+
+def test_force_prepared_history_removes_only_library_manifest(isolated):
+    client,h=_client()
+    jid="corpus-"+"2"*16;ref="prepared:"+jid
+    folder=server_corpus.job_dir(jid);folder.mkdir(parents=True)
+    digest="b"*64
+    tile={"sha256":digest,"url":"tns://prepared/"+digest,"size_bytes":10,"format":"original-v1","origin_url":"https://example.org/data.jsonl"}
+    (folder/"result.json").write_text(json.dumps({"tiles":[tile],"stored_bytes":10,"complete":True,"text_mode":"original-v1","manifest_url":"https://example.org/list.txt"}))
+    cache=server_corpus.cache_dir();cache.mkdir(parents=True)
+    (cache/digest).write_bytes(b"0123456789")
+    original=dict(server_state.settings["training"]["corpus"])
+    server_state.settings["training"]["corpus"].update(source="prepared",build_id=jid,tiles=[tile])
+    rid,rdir,_=server_training.ensure_active_run(fresh=True);(rdir/"trunk.pt").write_bytes(b"keep")
+    server_state.settings["training"]["corpus"]=original
+    server_state.active_run_id=None
+    assert client.delete("/api/data/library",headers=h,query_string={"ref":ref}).status_code==409
+    out=client.delete("/api/data/library",headers=h,query_string={"ref":ref,"force":"true"})
+    assert out.status_code==200 and out.json["cache_retained"]
+    assert not folder.exists() and (cache/digest).read_bytes()==b"0123456789" and (rdir/"trunk.pt").read_bytes()==b"keep"

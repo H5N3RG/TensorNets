@@ -105,7 +105,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                     r=client.post(route.request.url.split("tns.test",1)[-1],headers={**hdr,"X-Filename":route.request.headers.get("x-filename","")},data=route.request.post_data_buffer)
                     return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
                 if path in {"/api/training", "/api/presets", "/api/schema", "/api/arch",
-                            "/api/start","/api/data/library"}:
+                            "/api/start","/api/data/library","/api/runs","/api/jobs"} or path.startswith("/api/runs/"):
                     payload = route.request.post_data_json if route.request.method == "POST" else None
                     requests.append((path, copy.deepcopy(payload)))
                     r = client.open(route.request.url.split("tns.test",1)[-1], headers=hdr, method=route.request.method, json=payload)
@@ -136,6 +136,28 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("#data-library-delete").click()
             page.wait_for_function("document.querySelector('#data-library-message').textContent.includes('Dataset deleted')")
             assert page.locator("#data-library-list button").filter(has_text="third.txt").count()==0
+            # Historical references display a Force delete action rather than
+            # disabling the button. The run can then be removed independently.
+            obsolete=library/"obsolete.txt";obsolete.write_text("Old source material. "*1500)
+            historical=run_dir/"historical-run";historical.mkdir()
+            pinned=copy.deepcopy(server_state.settings["training"])
+            pinned["corpus"].update(source="path",path="training_data/obsolete.txt")
+            (historical/"run.json").write_text(json.dumps({"training":pinned,"run_id":"historical-run"}))
+            (historical/"trunk.pt").write_bytes(b"old weights")
+            page.locator("#data-library-refresh").click()
+            page.locator('[data-library-ref="file:obsolete.txt"]').click()
+            assert page.locator("#data-library-delete").inner_text()=="Force delete"
+            assert "historical-run" in page.locator("#data-library-delete-note").inner_text()
+            page.locator("#data-library-delete").click()
+            page.wait_for_function("document.querySelector('#data-library-message').textContent.includes('Dataset deleted')")
+            assert not obsolete.exists() and (historical/"trunk.pt").exists()
+            page.locator('nav [data-page="overview"]').click()
+            page.locator("#saved-runs summary").click()
+            page.locator("#saved-run-select").select_option("historical-run")
+            page.locator("#saved-run-delete").click()
+            page.wait_for_function("!Array.from(document.querySelector('#saved-run-select').options).some(o=>o.value==='historical-run')")
+            assert not historical.exists()
+            page.locator('nav [data-page="data"]').click()
             assert server_state.settings["training"]["corpus"]["path"]==str(tmp_path/"corpus.txt")
             page.wait_for_function("document.getElementById('cb-manifest').value.endsWith('common-pile.urls.txt')")
             page.locator('[data-filter="/arxiv_abstracts_filtered/"]').click()

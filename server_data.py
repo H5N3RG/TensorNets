@@ -126,7 +126,7 @@ def inventory(listing=None):
         if kind not in ("upload","file","shards","prepared"):continue
         try:
             path=None if kind=="prepared" else resolve_local(ref)[0]
-            item["delete_blockers"]=removal_blockers(ref,path,kind=kind,snapshot=snapshot)
+            item["delete_blockers"],item["delete_warnings"]=removal_dependencies(ref,path,kind=kind,snapshot=snapshot)
         except (OSError,ValueError,TypeError,KeyError):
             item["delete_blockers"]=["Dataset disappeared or could not be inspected; refresh library."]
     return {"files":rows,"active_ref":active,"directory":"training_data/",
@@ -238,11 +238,13 @@ def _checkpoint_files(directory):
 
 def _removal_contexts():
     """Snapshot dependencies under the coordinator lock, once per inventory."""
-    contexts=[(state.settings["training"],None,"Dataset is selected in Training Configuration; select another dataset first.")]
+    contexts=[(state.settings["training"],None,"Dataset is selected in Training Configuration; select another dataset first.",True)]
     unverifiable=[]
-    for name,job in [*state.jobs.items(),*state.active.items()]:
+    for name,job in [*state.jobs.items(),*state.active.items(),*((j["node"],j) for j in state.preparing_jobs.values())]:
         if isinstance(job.get("training"),dict):
-            contexts.append((job["training"],None,f"Queued or running job on {name} ({job.get('run_id') or job.get('type','training')})."))
+            contexts.append((job["training"],None,f"Preparing, queued or running job on {name} ({job.get('run_id') or job.get('type','training')}).",True))
+    for job in state.evaluating_runs.values():
+        contexts.append((job["training"],None,f"Evaluating run {job['run_id']}.",True))
     if state.RUN.is_dir():
         for directory in sorted(state.RUN.iterdir()):
             meta_path=directory/"run.json"
@@ -267,15 +269,15 @@ def _removal_contexts():
                     raise ValueError("Invalid training metadata")
                 desc="Saved run "+directory.name+" ("+", ".join(checkpoints)+")."
                 if preparing and not checkpoints:desc="Active pipeline run "+directory.name+"."
-                contexts.append((t,meta,desc))
+                contexts.append((t,meta,desc,preparing or state.inference_lock.locked()))
             except (OSError,ValueError,TypeError,KeyError,AttributeError):
                 unverifiable.append("Cannot verify dataset references in saved run "+directory.name+".")
     managed=training.active_managed_corpus()
     return contexts,unverifiable,managed.get("ref") if managed else None
 
 
-def removal_blockers(ref, path=None, *, kind, snapshot=None):
-    """List the exact same blockers enforced by DELETE; no mutation."""
+def removal_dependencies(ref, path=None, *, kind, snapshot=None):
+    """Distinguish hard live dependencies from overridable historical warnings."""
     target=Path(path).resolve() if path is not None else None
     prepared_id=ref.split(":",1)[1] if kind=="prepared" else None
     contexts,unverifiable,managed_ref=snapshot if snapshot is not None else _removal_contexts()
@@ -304,26 +306,32 @@ def removal_blockers(ref, path=None, *, kind, snapshot=None):
         tok=t.get("tokenizer",{})
         return tok.get("type")=="bpe" and matches(tok.get("path"))
 
-    reasons=list(unverifiable)
+    reasons=[]
+    warnings=list(unverifiable)
     if kind=="upload" and ref==managed_ref:
         reasons.append(contexts[0][2])
-    for t,meta,desc in contexts:
+    for t,meta,desc,mandatory in contexts:
+        target_list=reasons if mandatory else warnings
         try:
-            if conflicts(t,meta):reasons.append(desc)
+            if conflicts(t,meta):target_list.append(desc)
         except (OSError,ValueError,TypeError,AttributeError):
-            reasons.append("Cannot verify "+desc)
+            target_list.append("Cannot verify "+desc)
     if prepared_id:
         import server_corpus
         with server_corpus._lock:
             if prepared_id in server_corpus._active:
                 reasons.append("Acquisition is running; cancel it first.")
-    return list(dict.fromkeys(reasons))
+    return list(dict.fromkeys(reasons)),list(dict.fromkeys(warnings))
 
 
-def guard_removal(ref,path=None,*,kind):
-    reasons=removal_blockers(ref,path,kind=kind)
+def guard_removal(ref,path=None,*,kind,force=False):
+    if type(force) is not bool:raise ValueError("force must be true or false")
+    reasons,warnings=removal_dependencies(ref,path,kind=kind)
     if reasons:
         raise DatasetInUse("Dataset cannot be deleted: "+" ".join(reasons))
+    if warnings and not force:
+        raise DatasetInUse("Historical run references; use --force to remove the dataset without deleting weights. Continuing or evaluating affected runs may require restoring data. "+" ".join(warnings))
+    return warnings
 
 
 def _remove_shards(path):
@@ -362,7 +370,7 @@ def _remove_shards(path):
     return warning
 
 
-def remove(ref):
+def remove(ref,*,force=False):
     """Remove a library item without modifying the applied training config."""
     if not isinstance(ref,str):
         raise ValueError("Invalid dataset reference")
@@ -371,15 +379,15 @@ def remove(ref):
             import server_corpus
             jid=ref.split(":",1)[1]
             server_corpus.job_dir(jid)  # Reject malformed IDs before checking references.
-            guard_removal(ref,kind="prepared")
+            guard_removal(ref,kind="prepared",force=force)
             result=server_corpus.remove(jid)
         elif ref.startswith("upload:"):
             kind,uid=training.parse_corpus_ref(ref)
-            training.delete_upload(uid)
+            training.delete_upload(uid,force=force)
             result={"removed":ref}
         elif ref.startswith(("file:","shards:")):
             path,kind,_=resolve_local(ref)
-            guard_removal(ref,path,kind=kind)
+            guard_removal(ref,path,kind=kind,force=force)
             result={"removed":ref}
             if kind=="shards":
                 warning=_remove_shards(path)
@@ -406,7 +414,9 @@ def api():
                 return server_auth.json_response(preview(ref))
             return server_auth.json_response(inventory())
         if request.method=="DELETE":
-            return server_auth.json_response(remove(request.args.get("ref")))
+            force=request.args.get("force","false")
+            if force not in ("true","false"):raise ValueError("force must be true or false")
+            return server_auth.json_response(remove(request.args.get("ref"),force=force=="true"))
         body=request.get_json(force=True)
         return server_auth.json_response(bind(body.get("ref"),body.get("training",{})))
     except (tx.ConfigBusy, DatasetInUse) as ex:

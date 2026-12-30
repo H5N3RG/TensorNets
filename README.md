@@ -375,12 +375,30 @@ short trunk run before large training runs.
   old configuration before replacing its remote source selection. Prepare a
   new corpus explicitly. Local uploads remain available.
 
-Dataset removal now exposes the actual current-selection, running-job and
-saved-checkpoint dependencies directly in the library and its API. Empty
-or metrics-only historical runs (including models already deleted from the
-Model Manager) do not block removal. Shard datasets override dormant source
-paths. Existing model weights, job history and shared caches are never
-implicitly deleted by this action.
+Dataset removal distinguishes live blockers from historical dependencies.
+The library displays both. A preparing, queued or running job and the
+currently selected dataset cannot be bypassed; saved checkpoint references
+are warnings only. Choose **Force delete** or pass `--force` to acknowledge
+that a historical run may require data restoration before resuming or
+evaluating. Model weights remain intact. Empty/metrics-only runs do not
+require force. Removing a prepared dataset removes its library manifest,
+not shared content-addressed worker caches.
+
+```bash
+tns files list
+tns files delete file:example.txt --force
+tns run list
+tns run delete 20261230T123456Z-abcdef12 --confirm
+```
+
+Overview → **Saved runs** lists individually removable runs even when their
+finished job history or last checkpoint has already been removed.
+Deleting a run requires explicit confirmation, a current artifact revision
+and no active consumers or federated leases. It removes only that local run
+directory (weights, metadata, tokenizer, metrics and logs) and hides its
+finished jobs from Overview, retaining durable agent wake receipts. Other
+runs and datasets remain intact. Flat legacy runs must be managed via
+individual models; the run root is never recursively deleted.
 
 ## OpenAI-compatible inference API (`/v1`)
 

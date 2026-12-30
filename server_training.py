@@ -619,8 +619,7 @@ def curve(name, step, loss, run_id=None, *, job_id=None, progress=None):
         rid = run_id or server_state.active_run_id
     try:
         rdir = server_state._persist_dir_for(rid)
-        if rdir is not None:
-            rdir.mkdir(parents=True, exist_ok=True)
+        if rdir is not None and rdir.is_dir():
             server_state._append_jsonl(rdir / server_state.METRICS_FILE, {
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "run_id": rid,
@@ -1192,112 +1191,118 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         record_run_corpus_ref(rdir_active)
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
-    # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
-    if server_state.nodes.get(name,{}).get("protocol",1)<corpus_worker_protocol(run_training_copy):
-        return {"error":f"Pinned corpus requires worker protocol {corpus_worker_protocol(run_training_copy)}"},409
-    if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
-        prepare_run_tokenizer(run_training_copy, rdir_active)
-    run_ah = config.arch_hash(run_training_copy)
-    pinned=_pin_run_architecture(rid,run_training_copy)
-    label_expected=f"expert{slot}" if typ=="expert" else typ
-    if not any(st["id"]==label_expected and st["type"]==typ for st in pinned["plan"]["stages"]):
-        raise ValueError("Requested training stage is incompatible with pinned architecture")
-    job_id = f"j-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
-    job_artifacts = {
-        "trunk": f"/api/runs/{rid}/trunk",
-        "upload": f"/api/runs/{rid}/upload?name={label}",
-    }
-    if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
-        job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
-    dataset_manifest = None
-    if is_prepared_corpus(run_training_copy):
-        tok_hash = tokenizer_sha256_for_run(run_training_copy, run_dir=rdir_active)
-        dataset_manifest = corpus_tokens.build_manifest(
-            run_training_copy,
-            tok_hash,
-            shard_index=architecture.specialist_shard(run_training_copy,slot) if typ=="expert" else 0 if dense or run_training_copy["model"]["arch_type"]=="flexolmo" else slot,
-            shard_count=architecture.data_shard_count(run_training_copy),
-        )
-        canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
-        raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        with server_state.lock:
-            path = rdir_active / "dataset-manifest.json"
-            if path.exists() and path.read_bytes() != raw:
-                raise ValueError("This run already has a different dataset manifest. Start a new run.")
-            if not path.exists():
-                tmp = path.with_suffix(".tmp")
-                tmp.write_bytes(raw)
-                os.replace(tmp, path)
-            meta_file = rdir_active / "run.json"
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            meta["dataset_manifest_id"] = dataset_manifest["manifest_id"]
-            meta["dataset_manifest_sha256"] = hashlib.sha256(raw).hexdigest()
-            meta["corpus_sha256"] = meta["dataset_manifest_sha256"]
-            tmp = meta_file.with_name(".run.json.manifest.tmp")
-            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, meta_file)
-    else:
-        job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
-    resume_requested = bool(resume_flag or resume_run_id)
-    if typ=="trunk" and run_training_copy["model"]["arch_type"]=="flexolmo" and any(rdir_active.glob("expert*.pt")):
-        raise ValueError("FlexOlmo public anchor is sealed by existing specialists; start a new run to train it further.")
-    missing_resume = False
-    if resume_requested:
-        ckpt_path = rdir_active / f"{label}.pt"
-        if ckpt_path.is_file():
-            job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
+        prep_key=secrets.token_hex(12)
+        server_state.preparing_jobs[prep_key]={"node":name,"run_id":rid,"training":run_training_copy,"type":typ}
+    try:
+        # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
+        if server_state.nodes.get(name,{}).get("protocol",1)<corpus_worker_protocol(run_training_copy):
+            return {"error":f"Pinned corpus requires worker protocol {corpus_worker_protocol(run_training_copy)}"},409
+        if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
+            prepare_run_tokenizer(run_training_copy, rdir_active)
+        run_ah = config.arch_hash(run_training_copy)
+        pinned=_pin_run_architecture(rid,run_training_copy)
+        label_expected=f"expert{slot}" if typ=="expert" else typ
+        if not any(st["id"]==label_expected and st["type"]==typ for st in pinned["plan"]["stages"]):
+            raise ValueError("Requested training stage is incompatible with pinned architecture")
+        job_id = f"j-{next(server_state._job_seq):06d}-{secrets.token_hex(6)}"
+        job_artifacts = {
+            "trunk": f"/api/runs/{rid}/trunk",
+            "upload": f"/api/runs/{rid}/upload?name={label}",
+        }
+        if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
+            job_artifacts["tokenizer"] = f"/api/runs/{rid}/tokenizer"
+        dataset_manifest = None
+        if is_prepared_corpus(run_training_copy):
+            tok_hash = tokenizer_sha256_for_run(run_training_copy, run_dir=rdir_active)
+            dataset_manifest = corpus_tokens.build_manifest(
+                run_training_copy,
+                tok_hash,
+                shard_index=architecture.specialist_shard(run_training_copy,slot) if typ=="expert" else 0 if dense or run_training_copy["model"]["arch_type"]=="flexolmo" else slot,
+                shard_count=architecture.data_shard_count(run_training_copy),
+            )
+            canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
+            raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            with server_state.lock:
+                path = rdir_active / "dataset-manifest.json"
+                if path.exists() and path.read_bytes() != raw:
+                    raise ValueError("This run already has a different dataset manifest. Start a new run.")
+                if not path.exists():
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_bytes(raw)
+                    os.replace(tmp, path)
+                meta_file = rdir_active / "run.json"
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta["dataset_manifest_id"] = dataset_manifest["manifest_id"]
+                meta["dataset_manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+                meta["corpus_sha256"] = meta["dataset_manifest_sha256"]
+                tmp = meta_file.with_name(".run.json.manifest.tmp")
+                tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp, meta_file)
         else:
-            missing_resume = True
-    job_payload = {
-        "job_id": job_id,
-        "run_id": rid,
-        "type": typ,
-        "slot": slot,
-        "steps": steps,
-        "resume": bool("resume" in job_artifacts),
-        "arch_hash": run_ah,
-        "architecture_manifest":pinned,
-        "partition_stage":next(st for st in pinned["plan"]["stages"] if st["id"]==label_expected),
-        "training": run_training_copy,
-        "precision": precision_val,
-        "shard": {"index": architecture.specialist_shard(run_training_copy,slot), "count": architecture.data_shard_count(run_training_copy)} if typ == "expert" else None,
-        "artifacts": job_artifacts,
-        "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
-    }
-    if dataset_manifest is not None:
-        job_payload["dataset_manifest"] = dataset_manifest
-    with server_state.lock:
-        if not server_state.settings["roles"]["coordinator"]:
-            return {"error": "This instance's coordinator role is disabled"}, 409
-        if pipeline_id and on_queued is None and ((server_state.pipeline or {}).get("id") != pipeline_id or (server_state.pipeline or {}).get("status") != "running"):
-            return {"error": "Pipeline is no longer running"}, 409
-        if server_state.active_run_id != rid or server_state.settings["training"] != t:
-            return {"error": "Configuration changed during job preparation; review and start again"}, 409
-        if server_state.settings["workers"].get(name) != pref:
-            return {"error": "Worker assignment changed during job preparation; retry"}, 409
-        import server_corpus
-        if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
-            return {"error": "Worker or merge is busy"}, 409
-        if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
-            return {"error": "This part of the model is already training"}, 409
-        event_id = job_events.begin("training", job_id=job_id, run_id=rid, node=name, type=typ, slot=slot,
-                                    steps=steps, dense=dense, pipeline_id=pipeline_id, resume=job_payload["resume"])
-        job_payload["event_id"] = event_id
-        if pipeline_id:
-            job_payload["pipeline_id"] = pipeline_id
-        start_run_info.update(job_id=job_id, event_id=event_id)
-        server_state.jobs[name] = job_payload
-        if on_queued:
-            on_queued(start_run_info)
-    if missing_resume:
-        server_state.event(
-            name,
-            f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
-            "WARN",
-        )
-        server_state.worker_errors.pop(name, None)
-        server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps", category="worker", code="job_queued", run_id=rid, job_id=job_id)
-    return start_run_info, 200
+            job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
+        resume_requested = bool(resume_flag or resume_run_id)
+        if typ=="trunk" and run_training_copy["model"]["arch_type"]=="flexolmo" and any(rdir_active.glob("expert*.pt")):
+            raise ValueError("FlexOlmo public anchor is sealed by existing specialists; start a new run to train it further.")
+        missing_resume = False
+        if resume_requested:
+            ckpt_path = rdir_active / f"{label}.pt"
+            if ckpt_path.is_file():
+                job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
+            else:
+                missing_resume = True
+        job_payload = {
+            "job_id": job_id,
+            "run_id": rid,
+            "type": typ,
+            "slot": slot,
+            "steps": steps,
+            "resume": bool("resume" in job_artifacts),
+            "arch_hash": run_ah,
+            "architecture_manifest":pinned,
+            "partition_stage":next(st for st in pinned["plan"]["stages"] if st["id"]==label_expected),
+            "training": run_training_copy,
+            "precision": precision_val,
+            "shard": {"index": architecture.specialist_shard(run_training_copy,slot), "count": architecture.data_shard_count(run_training_copy)} if typ == "expert" else None,
+            "artifacts": job_artifacts,
+            "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
+        }
+        if dataset_manifest is not None:
+            job_payload["dataset_manifest"] = dataset_manifest
+        with server_state.lock:
+            if not server_state.settings["roles"]["coordinator"]:
+                return {"error": "This instance's coordinator role is disabled"}, 409
+            if pipeline_id and on_queued is None and ((server_state.pipeline or {}).get("id") != pipeline_id or (server_state.pipeline or {}).get("status") != "running"):
+                return {"error": "Pipeline is no longer running"}, 409
+            if server_state.active_run_id != rid or server_state.settings["training"] != t:
+                return {"error": "Configuration changed during job preparation; review and start again"}, 409
+            if server_state.settings["workers"].get(name) != pref:
+                return {"error": "Worker assignment changed during job preparation; retry"}, 409
+            import server_corpus
+            if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
+                return {"error": "Worker or merge is busy"}, 409
+            if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
+                return {"error": "This part of the model is already training"}, 409
+            event_id = job_events.begin("training", job_id=job_id, run_id=rid, node=name, type=typ, slot=slot,
+                                        steps=steps, dense=dense, pipeline_id=pipeline_id, resume=job_payload["resume"])
+            job_payload["event_id"] = event_id
+            if pipeline_id:
+                job_payload["pipeline_id"] = pipeline_id
+            start_run_info.update(job_id=job_id, event_id=event_id)
+            server_state.jobs[name] = job_payload
+            if on_queued:
+                on_queued(start_run_info)
+        if missing_resume:
+            server_state.event(
+                name,
+                f"Resume requested for {label}, but {label}.pt does not exist in {rid}; starting fresh",
+                "WARN",
+            )
+            server_state.worker_errors.pop(name, None)
+            server_state.event(name, f"Job queued: {typ}, Slot {slot}, {steps} steps", category="worker", code="job_queued", run_id=rid, job_id=job_id)
+        return start_run_info, 200
+    finally:
+        with server_state.lock:
+            server_state.preparing_jobs.pop(prep_key,None)
 
 
 def _available_enabled_workers_locked():
@@ -1614,7 +1619,7 @@ def load_run_eval(run_id):
 def save_run_eval(run_id, payload):
     """Atomically persist evaluation metrics into run/<run_id>/eval.json."""
     rdir = run_dir_for(run_id)
-    rdir.mkdir(parents=True, exist_ok=True)
+    if not rdir.is_dir():raise ValueError("Run no longer exists")
     path = rdir / EVAL_FILE
     tmp = rdir / f".{EVAL_FILE}.{os.getpid()}.tmp"
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1623,7 +1628,19 @@ def save_run_eval(run_id, payload):
 
 
 def evaluate_run_variants(run_id, *, variants=None, save=True):
-    """Compute live validation loss & perplexity for one or all available variants of a run."""
+    """Pin validation data and run for the whole evaluation, not only GPU forward."""
+    with server_state.lock:
+        meta=load_run_meta(run_id)
+        key=secrets.token_hex(12)
+        server_state.evaluating_runs[key]={"run_id":run_id,"training":meta["training"]}
+    try:
+        return _evaluate_run_variants(run_id,variants=variants,save=save)
+    finally:
+        with server_state.lock:
+            server_state.evaluating_runs.pop(key,None)
+
+
+def _evaluate_run_variants(run_id, *, variants=None, save=True):
     meta = load_run_meta(run_id)
     training = meta["training"]
     rdir = run_dir_for(run_id)
@@ -1888,14 +1905,14 @@ def register_upload(raw, filename=""):
     return dict(entry)
 
 
-def delete_upload(upload_id):
+def delete_upload(upload_id,*,force=False):
     if not valid_upload_id(upload_id):
         raise ValueError(f"Invalid upload id. {CORPUS_REF_HINT}")
     if get_upload(upload_id) is None:
         raise ValueError(f"Unknown upload: upload:{upload_id}")
     fp = upload_file_path(upload_id)
     import server_data
-    server_data.guard_removal("upload:"+upload_id,fp,kind="upload")
+    server_data.guard_removal("upload:"+upload_id,fp,kind="upload",force=force)
     for folder in _upload_dirs():
         items = _load_uploads_index(folder)
         keep = [it for it in items if it.get("id") != upload_id]

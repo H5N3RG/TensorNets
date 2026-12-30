@@ -196,3 +196,18 @@ def remove_overview(event_id=None):
             return conn.execute("INSERT OR IGNORE INTO overview_hidden SELECT id FROM receipts WHERE status!='pending'").rowcount
     finally:
         conn.close()
+
+
+def remove_run_overview(run_id):
+    """Hide finished receipts for one deleted run; never erase wake receipts."""
+    root=_root()
+    if not (root/"agent_job_events.sqlite3").is_file():return 0
+    conn=_connect(root)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            ids=[(row[0],) for row in conn.execute("SELECT id,payload FROM receipts WHERE status!='pending'")
+                 if json.loads(row[1]).get("run_id")==run_id]
+            return conn.executemany("INSERT OR IGNORE INTO overview_hidden VALUES (?)",ids).rowcount
+    finally:
+        conn.close()

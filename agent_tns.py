@@ -121,6 +121,14 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "summary": "List active and persisted training runs (alias: tns run list).",
     },
     {
+        "id": "run delete",
+        "mode": "write",
+        "topic": "runs",
+        "aliases": (),
+        "usage": "tns run delete <run_id> --confirm",
+        "summary": "Permanently remove an idle saved run, its checkpoints and local logs. Datasets and other runs are kept.",
+    },
+    {
         "id": "metrics",
         "mode": "read",
         "topic": "runs",
@@ -294,8 +302,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "mode": "write",
         "topic": "files",
         "aliases": (),
-        "usage": "tns files delete <upload:id|file:relative.txt|shards:relative|prepared:build_id>",
-        "summary": "Delete an unused dataset; prepared manifests are removed but shared cached tiles retained. Selected/saved-run datasets are protected.",
+        "usage": "tns files delete <upload:id|file:relative.txt|shards:relative|prepared:build_id> [--force]",
+        "summary": "Delete an unused dataset; prepared manifests are removed but shared cached tiles retained. Live dependencies are protected; --force acknowledges possible loss of resume/evaluation data for historical runs. Existing weights are retained.",
     },
 )
 
@@ -708,8 +716,12 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "worker slots":
         p.add_argument("worker_id")
         p.add_argument("slot")
+    elif cmd_id=="run delete":
+        p.add_argument("run_id")
+        p.add_argument("--confirm",action="store_true")
     elif cmd_id in ("corpus use", "files delete"):
         p.add_argument("ref")
+        if cmd_id=="files delete":p.add_argument("--force",action="store_true")
     return p
 
 
