@@ -61,19 +61,109 @@ def cmd_show(args):
     return 0
 
 
+def _live_local_config(cfg):
+    """Distinguish a stopped service from an API failure. Never write behind a live server."""
+    import errno
+    net = cfg["network"]
+    host = net["bind_host"]
+    if host in ("0.0.0.0", "", "::"):
+        host = "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    url = f"http://{host}:{net['port']}"
+    token = os.environ.get("TN_TOKEN") or config.token()
+    try:
+        _cli_coord_request(url, token, "GET", "/api/config")
+    except urllib.error.URLError as ex:
+        # HTTP errors, timeouts and auth errors must not become offline writes.
+        if isinstance(ex, urllib.error.HTTPError) or getattr(ex.reason, "errno", None) != errno.ECONNREFUSED:
+            raise
+        if _service_running():
+            raise RuntimeError("Managed service is running but its configured endpoint is unreachable; stop it before offline edits") from ex
+        return None
+    return url, token
+
+
+def _apply_cli_config(cfg, payload):
+    """CLI and agent use the same validated transaction while the service is live."""
+    endpoint = _live_local_config(cfg)
+    if endpoint:
+        url, token = endpoint
+        _cli_coord_request(url, token, "POST", "/api/config/patch", payload)
+    else:
+        candidate, _ = config.build_operator_candidate(cfg, payload)
+        config.save(candidate)
+    return config.load()
+
+
+def _apply_cli_other_key(cfg, key, value):
+    """Legacy instance/network edits use their existing role or network API."""
+    endpoint = _live_local_config(cfg)
+    if endpoint is None:
+        config.save(config.set_value(cfg, key, value))
+        return config.load()
+    url, token = endpoint
+    parsed = config.parse_cli_value(key, value)
+    if key.startswith("roles.") or key == "instance.name":
+        status = _cli_coord_request(url, token, "GET", "/api/roles")
+        roles, hw = status["roles"], status["hardware"]
+        body = {"coordinator":roles["coordinator"],"worker":roles["worker"],"broker":roles["broker"],
+                "target":roles["target"],"device":roles["device"],"precision":hw["precision"],
+                "merge_device":hw["merge_device"],"instance_name":status["instance"]["name"]}
+        field = "instance_name" if key == "instance.name" else key.split(".",1)[1]
+        field = "target" if field == "worker_target" else field
+        if field not in body:
+            raise ValueError(f"Unknown role or instance setting: {key}")
+        body[field] = parsed
+        if body["worker"] and not body["coordinator"] and body["target"] == "local":
+            body["target"] = "remote"
+        _cli_coord_request(url, token, "POST", "/api/roles", body)
+    elif key == "network.private_swarm":
+        _cli_coord_request(url, token, "POST", "/api/config", {"private_swarm":parsed})
+    elif key.startswith("network.") and key.split(".",1)[1] in ("bind_host","port","advertise_host","wan_ip"):
+        net = _cli_coord_request(url,token,"GET","/api/config")["network"]
+        fields = {k:net[k] for k in ("bind_host","port","advertise_host","wan_ip")}
+        fields[key.split(".",1)[1]]=parsed
+        _cli_coord_request(url,token,"POST","/api/config",fields)
+    elif key.startswith("broker."):
+        _cli_coord_request(url,token,"POST","/api/config",{"broker":{key.split(".",1)[1]:parsed}})
+    else:
+        raise ValueError(f"{key} requires a stopped service or its dedicated management command")
+    return config.load()
+
+
 def cmd_set(args):
     cfg = config.load()
-    key = config.canonical_key(args.key)
-    updated = config.set_value(cfg, key, args.value)
-    config.save(updated)
-    saved = config.load()
-    value = dict(config.flatten_config(saved)).get(key)
-    if key == "training.preset":
-        print(f"Applied preset {saved['training']['preset']}: {config.arch_summary(saved['training'])}")
+    items = getattr(args, "items", None)
+    if items is None:  # compatibility for direct callers of cmd_set
+        items = [args.key, args.value]
+    if len(items) == 2 and "=" not in items[0] and not getattr(args,"json_patch","") and not getattr(args,"preset",""):
+        key = config.canonical_key(items[0])
+        if not (key.startswith("training.") or key.startswith("hardware.") or key=="network.checkpoint_upload_limit_bytes"):
+            saved = _apply_cli_other_key(cfg, key, items[1])
+            print(f"{key} = {_fmt(config._get_path(saved,key))}")
+            return 0
+        # The bootstrap installer ships this legacy syntax without agent_tns.
+        payload = {"updates":[[key,items[1]]],"preset":"","json_patch":None}
     else:
-        print(f"{key} = {_fmt(value)}")
-    if key.startswith("training."):
-        print(f"arch_hash: {config.arch_hash(saved['training'])}")
+        import shlex
+        try:
+            import agent_tns
+        except ModuleNotFoundError as ex:
+            if ex.name != "agent_tns": raise
+            raise ValueError("Multi-key config patches require the complete TensorNets installation") from None
+        argv = ["tns","config","set",*items]
+        if getattr(args,"preset",""):
+            argv += ["--preset",args.preset]
+        if getattr(args,"json_patch",""):
+            argv += ["--json",args.json_patch]
+        payload = agent_tns.parse_tns_command(shlex.join(argv))["args"]
+    saved = _apply_cli_config(cfg, payload)
+    for key,_ in payload["updates"]:
+        print(f"{key} = {_fmt(config._get_path(saved, config.canonical_key(key)))}")
+    if payload["preset"] or payload["json_patch"]:
+        print("Configuration applied.")
+    print(f"arch_hash: {config.arch_hash(saved['training'])}")
     return 0
 
 
@@ -92,9 +182,7 @@ def cmd_preset(args):
             print("\nApply one with: python cli.py config preset <name>")
         return 0
     cfg = config.load()
-    updated = config.apply_preset(cfg, args.name)
-    config.save(updated)
-    saved = config.load()
+    saved = _apply_cli_config(cfg, {"preset":args.name})
     print(f"Applied preset {args.name}: {config.arch_summary(saved['training'])}")
     print(f"arch_hash: {config.arch_hash(saved['training'])}")
     if saved["training"]["corpus"]["source"] == "bundled" and not (config.ROOT / saved["training"]["corpus"]["path"]).exists():
@@ -1155,7 +1243,7 @@ def cmd_arch(args):
 
 def cmd_train(args):
     cfg = config.load()
-    tok = config.token()
+    tok = os.environ.get("TN_TOKEN") or config.token()
     base_url = getattr(args, "url", None) or f"http://127.0.0.1:{cfg['network']['port']}"
     act = args.action
     if act == "status":
@@ -1169,30 +1257,39 @@ def cmd_train(args):
             print(f"Artifacts    : {', '.join(st.get('files', {}).keys()) or 'none'}")
         return 0
     if act == "preflight":
-        st = _cli_coord_request(base_url, tok, "GET", "/api/state")
-        issues = []
-        if not st.get("corpus_ready"):
-            issues.append("No training corpus loaded.")
-        nodes = st.get("nodes", {})
-        enabled = [n for n, v in nodes.items() if v.get("enabled")]
-        if not enabled:
-            issues.append("No workers are enabled.")
-        out = {"ready": len(issues) == 0, "issues": issues, "enabled_workers": enabled, "corpus_ready": bool(st.get("corpus_ready"))}
+        out = _cli_coord_request(base_url, tok, "GET", "/api/training/preflight")
+        out["issues"] = out.get("blockers", [])  # legacy JSON field
         if getattr(args, "json", False):
             print(json.dumps(out, indent=2, ensure_ascii=False))
         else:
             print("Preflight:", "READY" if out["ready"] else "BLOCKED")
-            for i in issues:
-                print(f"  - {i}")
+            for msg in out.get("blockers", []):
+                print(f"  - {msg}")
+            for msg in out.get("warnings", []):
+                print(f"  Warning: {msg}")
         return 0 if out["ready"] else 1
-    if act == "start":
-        payload = {"type": args.job_type}
-        if getattr(args, "node", None):
-            payload["node"] = args.node
-        if getattr(args, "steps", None):
-            payload["steps"] = args.steps
-        res = _cli_coord_request(base_url, tok, "POST", "/api/start", payload)
-        print(json.dumps(res, indent=2, ensure_ascii=False) if getattr(args, "json", False) else f"Started {args.job_type}: {res}")
+    if act in ("start", "pipeline"):
+        payload = {}
+        if getattr(args,"steps",None) is not None: payload["steps"] = args.steps
+        if getattr(args,"new_run",False): payload["new_run"] = True
+        resume = getattr(args,"resume",False)
+        if resume:
+            payload["resume"] = True
+            if isinstance(resume,str): payload["resume_run_id"] = resume
+        if act=="pipeline":
+            payload["no_merge"] = bool(args.no_merge)
+            path="/api/pipeline"
+        else:
+            payload["type"]=args.job_type
+            if getattr(args,"node",None): payload["node"]=args.node
+            if getattr(args,"slot",None) is not None: payload["slot"]=args.slot
+            path="/api/start"
+        res = _cli_coord_request(base_url, tok, "POST", path, payload)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+    if act == "stop":
+        res = _cli_coord_request(base_url,tok,"POST","/api/training/stop",{"node":args.node or ""})
+        print(json.dumps(res,indent=2,ensure_ascii=False))
         return 0
     return 1
 
@@ -1719,8 +1816,9 @@ def build_parser():
     show.set_defaults(func=cmd_show)
 
     st = csub.add_parser("set", help="Set one dotted key, e.g. training.model.n_layers 6")
-    st.add_argument("key", help="Dotted key, e.g. training.experts or broker.urls")
-    st.add_argument("value", help="New value; lists may be comma-separated or JSON")
+    st.add_argument("items", nargs="*", help="Legacy KEY VALUE or multiple KEY=VALUE pairs")
+    st.add_argument("--json",dest="json_patch",default="",help="Atomic JSON training/hardware patch")
+    st.add_argument("--preset",default="",help="Apply a named training preset as part of the patch")
     st.set_defaults(func=cmd_set)
 
     pr = csub.add_parser("preset", help="Apply a preset, or list presets with --list")
@@ -1953,7 +2051,22 @@ def build_parser():
     tstart.add_argument("--steps", type=int, default=None, help="Optional step override")
     tstart.add_argument("--url", default="", help="Coordinator URL")
     tstart.add_argument("--json", action="store_true", help="Print as JSON")
+    tstart.add_argument("--slot",type=int,default=None,help="Expert slot")
+    tstart.add_argument("--new-run",action="store_true")
+    tstart.add_argument("--resume",nargs="?",const=True,default=False,metavar="run_id")
     tstart.set_defaults(func=cmd_train)
+
+    pipe = tsub.add_parser("pipeline",help="Run the active architecture training plan")
+    pipe.add_argument("--url",default="")
+    pipe.add_argument("--steps",type=int,default=None)
+    pipe.add_argument("--no-merge",action="store_true")
+    pipe.add_argument("--new-run",action="store_true")
+    pipe.add_argument("--resume",nargs="?",const=True,default=False,metavar="run_id")
+    pipe.set_defaults(func=cmd_train)
+    tstop=tsub.add_parser("stop",help="Cancel queued jobs and stop pipeline dispatch; active jobs finish")
+    tstop.add_argument("--node",default="")
+    tstop.add_argument("--url",default="")
+    tstop.set_defaults(func=cmd_train)
 
     upd = sub.add_parser("update", help="Update TensorNets (git checkout or rootless copied install)")
     upd.add_argument("--source", default=None, help="Update source URL or local path (default: install metadata, else https://github.com/H5N3RG/TensorNets.git)")

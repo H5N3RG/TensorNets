@@ -16,6 +16,181 @@ import server_state
 import server_training
 
 
+class WorkerAssignmentError(RuntimeError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def _resolve_worker_id(worker_id):
+    """Resolve an agent-supplied worker id ('local', exact name, case-insensitive name)."""
+    wid = str(worker_id or "").strip()
+    if not wid:
+        raise ValueError("worker_id is required (use 'local' for the local worker or a registered worker name).")
+    with server_state.lock:
+        names = list(server_state.settings["workers"].keys())
+    if wid in names:
+        return wid
+    if wid.lower() in ("local", "localhost", "local worker"):
+        if server_state.local_worker_name in names:
+            return server_state.local_worker_name
+        local_nodes = [n for n in names if n.endswith("(lokal)")]
+        if len(local_nodes) == 1:
+            return local_nodes[0]
+        raise ValueError(f"No local worker is registered. Registered workers: {names or 'none'}")
+    for n in names:
+        if n.lower() == wid.lower():
+            return n
+    raise ValueError(f"Unknown worker '{wid}'. Registered workers: {names or 'none'}")
+
+
+def _parse_slot_request(slots, n_exp, *, flex=False):
+    """Translate agent slot names into one expert slot index.
+
+    Returns (mode, slot) where mode is 'keep', 'auto' or 'set'.
+    A worker holds exactly one expert slot; trunk and baseline jobs run on any
+    enabled worker that has a slot, so 'trunk'/'baseline' only require a slot.
+    """
+    if slots is None:
+        return "keep", None
+    if isinstance(slots, str):
+        items = [slots]
+    elif isinstance(slots, (list, tuple)):
+        items = list(slots)
+    elif isinstance(slots, int) and not isinstance(slots, bool):
+        items = [slots]
+    else:
+        raise ValueError("slots must be a list of slot names, a slot name, or 'all'.")
+    valid = ", ".join((["trunk"] if flex else ["trunk", "baseline"]) + [f"expert{i}" for i in range(n_exp)]) if n_exp else "dense"
+    expert_idx = []
+    saw_all = False
+    saw_pipeline = False
+    for item in items:
+        if isinstance(item, bool):
+            raise ValueError(f"Invalid slot {item!r}. Valid slots: {valid}")
+        if isinstance(item, int):
+            idx = item
+        else:
+            name = str(item).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+            if name == "all":
+                saw_all = True
+                continue
+            if name in (("trunk","stamm") if flex else ("trunk", "baseline", "stamm") if n_exp else ("dense","trunk")):
+                saw_pipeline = True
+                continue
+            m = re.fullmatch(r"(?:expert|slot)?(\d+)", name)
+            if not m:
+                raise ValueError(f"Unknown slot '{item}'. Valid slots: {valid}, or 'all'.")
+            idx = int(m.group(1))
+        if not 0 <= idx < n_exp:
+            raise ValueError(f"Expert slot {idx} is out of range for {n_exp} expert(s). Valid slots: {valid}")
+        if idx not in expert_idx:
+            expert_idx.append(idx)
+    if len(expert_idx) > 1:
+        raise ValueError(
+            "A worker can be assigned only one expert slot (it is used for that worker's expert job). "
+            f"Got expert slots {expert_idx}; assign different experts to different workers."
+        )
+    if expert_idx:
+        return "set", expert_idx[0]
+    if saw_all:
+        return "auto", None
+    if saw_pipeline:
+        return "auto", None
+    return "keep", None
+
+
+def update_worker_assignment(args, *, exact=False):
+    a = args or {}
+    name = server_training.valid_name(a["name"]) if exact else _resolve_worker_id(a.get("worker_id", a.get("worker", a.get("name"))))
+    enabled = a.get("enabled")
+    if not exact and isinstance(enabled, str):
+        low = enabled.strip().lower()
+        if low in ("true", "yes", "1", "on", "enable", "enabled"):
+            enabled = True
+        elif low in ("false", "no", "0", "off", "disable", "disabled"):
+            enabled = False
+    if enabled is not None and type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean.")
+    slots = a.get("slots", a.get("slot"))
+    with server_state.lock:
+        if not server_state.settings["roles"]["coordinator"]:
+            raise WorkerAssignmentError("This instance's coordinator role is disabled", 409)
+        n_exp = len(server_state.settings["training"]["experts"])
+        flex=server_state.settings["training"]["model"]["arch_type"]=="flexolmo"
+        if name not in server_state.settings["workers"]:
+            raise WorkerAssignmentError(f"Worker not registered: {name}", 404)
+        import server_corpus
+        if name in server_state.active or server_corpus.worker_busy(name):
+            raise WorkerAssignmentError("Worker is training or preparing a corpus", 409)
+        pref = dict(server_state.settings["workers"][name])
+        if enabled is None:
+            enabled = True
+        if exact:
+            if type(a.get("enabled")) is not bool or (slots is not None and (type(slots) is not int or not 0 <= slots < n_exp)):
+                raise ValueError(f"Invalid worker selection (slot must be 0..{n_exp-1})")
+            if enabled and slots is None and n_exp:
+                raise ValueError("Enabled workers require a slot")
+            mode, slot = "set", slots
+        else:
+            mode, slot = _parse_slot_request(slots, n_exp, flex=flex)
+        current = pref.get("slot")
+        if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
+            current = None
+        note = ""
+        if n_exp == 0:
+            new_slot = None
+        elif mode == "set":
+            new_slot = slot
+        else:
+            new_slot = current
+            if new_slot is None and (enabled or mode == "auto"):
+                taken = {
+                    p.get("slot") for n, p in server_state.settings["workers"].items()
+                    if n != name and p.get("slot") is not None
+                }
+                free = [i for i in range(n_exp) if i not in taken]
+                new_slot = free[0] if free else 0
+                note = f"Worker had no slot; auto-assigned expert slot {new_slot}."
+        if enabled and new_slot is None and n_exp:
+            raise ValueError("Enabled workers require a slot.")
+        workers = {**server_state.settings["workers"], name: {**pref, "slot": new_slot, "enabled": enabled}}
+        config.save({**server_state.settings, "workers": workers})
+        server_state.settings["workers"] = workers
+        cancelled = server_state.jobs.pop(name, None)
+    server_training.cancel_queued_job(cancelled, "Worker assignment changed")
+    if cancelled:
+        server_training.advance_pipeline(completed_job=cancelled, error="Worker assignment changed", worker_name=name)
+    server_state.event(name, f"Slot {new_slot if new_slot is not None else '-'} | {'enabled' if enabled else 'disabled'}")
+    if n_exp == 0:
+        assigned = ["dense"] if enabled else []
+    elif new_slot is None:
+        assigned = []
+    elif enabled:
+        assigned = ["trunk", f"expert{new_slot}"] if flex else ["trunk", "baseline", f"expert{new_slot}"]
+    else:
+        assigned = []
+    others = []
+    with server_state.lock:
+        for n, p in server_state.settings["workers"].items():
+            if p.get("enabled") and isinstance(p.get("slot"), int):
+                others.append(p["slot"])
+    unassigned_experts = [f"expert{i}" for i in range(n_exp) if i not in others]
+    return {
+        "worker_id": name,
+        "enabled": enabled,
+        "slot": new_slot,
+        "slot_name": f"expert{new_slot}" if new_slot is not None else None,
+        "assigned_slots": assigned,
+        "unassigned_expert_slots": unassigned_experts,
+        "note": note,
+        "message": (
+            f"Worker '{name}' is now {'enabled' if enabled else 'disabled'}"
+            + (f" with expert slot {new_slot}." if new_slot is not None else " without a slot.")
+        ),
+    }
+
+
 def clean_capabilities(raw):
     """Sanitize a worker capability report; return None if absent or invalid."""
     if not isinstance(raw, dict):

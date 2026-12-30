@@ -16,14 +16,12 @@ import config
 import core
 import inference
 import job_events
-import corpus_tokens
-import dataset
 import server_auth
 import server_openai
 import server_state
 import server_training
 import server_uploads
-import tokenizer
+import server_workers
 
 _flask_app = None
 
@@ -68,42 +66,7 @@ def _internal_api(method: str, path: str, payload=None):
     return data
 
 
-def _stop_training_jobs(node_filter: str = ""):
-    target = str(node_filter or "").strip()
-    cancelled_queued = []
-    active_list = []
-    cancelled_jobs = []
-    with server_state.lock:
-        if target:
-            if target in server_state.jobs:
-                cancelled_jobs.append(server_state.jobs.pop(target, None))
-                cancelled_queued.append(target)
-            if target in server_state.active:
-                active_list.append(target)
-        else:
-            cancelled_queued = list(server_state.jobs.keys())
-            cancelled_jobs = list(server_state.jobs.values())
-            server_state.jobs.clear()
-            active_list = list(server_state.active.keys())
-        mr = bool(server_state.merge_running)
-    pipeline_stopped = server_training.stop_pipeline("Stopped by user") if not target else False
-    for job in cancelled_jobs:
-        server_training.cancel_queued_job(job, "Cancelled before worker dispatch")
-        if target and job:
-            server_training.advance_pipeline(completed_job=job, error="Queued worker job cancelled", worker_name=target)
-    if cancelled_queued or active_list or pipeline_stopped:
-        server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list}, pipeline_stopped={pipeline_stopped})")
-    return {
-        "cancelled_queued": cancelled_queued,
-        "active_jobs_running": active_list,
-        "merge_running": mr,
-        "pipeline_stopped": pipeline_stopped,
-        "message": (
-            f"Cancelled {len(cancelled_queued)} queued job(s)."
-            + (" Pipeline stopped." if pipeline_stopped else "")
-            + (f" {len(active_list)} active worker job(s) will finish their current step." if active_list else "")
-        ),
-    }
+_stop_training_jobs = server_training.stop_training_jobs
 
 
 def _agent_tool_get_status(args):
@@ -265,30 +228,6 @@ def _agent_tool_apply_preset(args):
     return _internal_api("POST", "/api/presets/apply", {"preset": preset})
 
 
-def _agent_tool_update_training_config(args):
-    a = args or {}
-    if "key" in a:
-        key = config.canonical_key(str(a["key"]))
-        val = a.get("value")
-        if key.startswith("training."):
-            cur = _internal_api("GET", "/api/training")["training"]
-            temp_cfg = {"training": cur}
-            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
-            config._set_path(temp_cfg, key, parsed)
-            return _internal_api("POST", "/api/training", {"training": temp_cfg["training"]})
-        if key == "network.checkpoint_upload_limit_bytes":
-            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
-            return _internal_api("POST", "/api/config", {"checkpoint_upload_limit_bytes": config.validate_checkpoint_upload_limit(parsed)})
-        if key.startswith("hardware."):
-            field = key.split(".", 1)[1]
-            parsed = config.parse_cli_value(key, val) if isinstance(val, str) else val
-            return _internal_api("POST", "/api/config", {"hardware": {field: parsed}})
-        raise ValueError(f"Unsupported key for update_training_config: {key}")
-    if isinstance(a.get("training"), dict):
-        return _internal_api("POST", "/api/training", {"training": a["training"]})
-    raise ValueError("Provide either 'key'+'value' or a 'training' object.")
-
-
 def _agent_tool_start_training(args):
     a = args or {}
     payload = {"type": a.get("type")}
@@ -309,329 +248,21 @@ def _agent_tool_start_training(args):
 
 
 def _agent_tool_stop_training(args):
-    return _stop_training_jobs(str((args or {}).get("node") or ""))
+    return _internal_api("POST", "/api/training/stop", {"node": str((args or {}).get("node") or "")})
 
 
-def _resolve_worker_id(worker_id):
-    """Resolve an agent-supplied worker id ('local', exact name, case-insensitive name)."""
-    wid = str(worker_id or "").strip()
-    if not wid:
-        raise ValueError("worker_id is required (use 'local' for the local worker or a registered worker name).")
-    with server_state.lock:
-        names = list(server_state.settings["workers"].keys())
-    if wid in names:
-        return wid
-    if wid.lower() in ("local", "localhost", "local worker"):
-        if server_state.local_worker_name in names:
-            return server_state.local_worker_name
-        local_nodes = [n for n in names if n.endswith("(lokal)")]
-        if len(local_nodes) == 1:
-            return local_nodes[0]
-        raise ValueError(f"No local worker is registered. Registered workers: {names or 'none'}")
-    for n in names:
-        if n.lower() == wid.lower():
-            return n
-    raise ValueError(f"Unknown worker '{wid}'. Registered workers: {names or 'none'}")
-
-
-def _parse_slot_request(slots, n_exp, *, flex=False):
-    """Translate agent slot names into one expert slot index.
-
-    Returns (mode, slot) where mode is 'keep', 'auto' or 'set'.
-    A worker holds exactly one expert slot; trunk and baseline jobs run on any
-    enabled worker that has a slot, so 'trunk'/'baseline' only require a slot.
-    """
-    if slots is None:
-        return "keep", None
-    if isinstance(slots, str):
-        items = [slots]
-    elif isinstance(slots, (list, tuple)):
-        items = list(slots)
-    elif isinstance(slots, int) and not isinstance(slots, bool):
-        items = [slots]
-    else:
-        raise ValueError("slots must be a list of slot names, a slot name, or 'all'.")
-    valid = ", ".join((["trunk"] if flex else ["trunk", "baseline"]) + [f"expert{i}" for i in range(n_exp)]) if n_exp else "dense"
-    expert_idx = []
-    saw_all = False
-    saw_pipeline = False
-    for item in items:
-        if isinstance(item, bool):
-            raise ValueError(f"Invalid slot {item!r}. Valid slots: {valid}")
-        if isinstance(item, int):
-            idx = item
-        else:
-            name = str(item).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
-            if name == "all":
-                saw_all = True
-                continue
-            if name in (("trunk","stamm") if flex else ("trunk", "baseline", "stamm") if n_exp else ("dense","trunk")):
-                saw_pipeline = True
-                continue
-            m = re.fullmatch(r"(?:expert|slot)?(\d+)", name)
-            if not m:
-                raise ValueError(f"Unknown slot '{item}'. Valid slots: {valid}, or 'all'.")
-            idx = int(m.group(1))
-        if not 0 <= idx < n_exp:
-            raise ValueError(f"Expert slot {idx} is out of range for {n_exp} expert(s). Valid slots: {valid}")
-        if idx not in expert_idx:
-            expert_idx.append(idx)
-    if len(expert_idx) > 1:
-        raise ValueError(
-            "A worker can be assigned only one expert slot (it is used for that worker's expert job). "
-            f"Got expert slots {expert_idx}; assign different experts to different workers."
-        )
-    if expert_idx:
-        return "set", expert_idx[0]
-    if saw_all:
-        return "auto", None
-    if saw_pipeline:
-        return "auto", None
-    return "keep", None
-
+# Compatibility names used by older integrations; action logic lives in server_workers.
+from server_workers import _resolve_worker_id, _parse_slot_request
 
 def _agent_tool_set_worker_enabled(args):
-    a = args or {}
-    name = _resolve_worker_id(a.get("worker_id", a.get("worker", a.get("name"))))
-    enabled = a.get("enabled")
-    if isinstance(enabled, str):
-        low = enabled.strip().lower()
-        if low in ("true", "yes", "1", "on", "enable", "enabled"):
-            enabled = True
-        elif low in ("false", "no", "0", "off", "disable", "disabled"):
-            enabled = False
-    if enabled is not None and type(enabled) is not bool:
-        raise ValueError("enabled must be a boolean.")
-    slots = a.get("slots", a.get("slot"))
-    with server_state.lock:
-        n_exp = len(server_state.settings["training"]["experts"])
-        flex=server_state.settings["training"]["model"]["arch_type"]=="flexolmo"
-        if name not in server_state.settings["workers"]:
-            raise ValueError(f"Worker not registered: {name}")
-        if name in server_state.active:
-            raise RuntimeError(f"Worker '{name}' is still training; stop it before changing its assignment.")
-        pref = dict(server_state.settings["workers"][name])
-        if enabled is None:
-            enabled = True
-        mode, slot = _parse_slot_request(slots, n_exp, flex=flex)
-        current = pref.get("slot")
-        if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
-            current = None
-        note = ""
-        if n_exp == 0:
-            new_slot = None
-        elif mode == "set":
-            new_slot = slot
-        else:
-            new_slot = current
-            if new_slot is None and (enabled or mode == "auto"):
-                taken = {
-                    p.get("slot") for n, p in server_state.settings["workers"].items()
-                    if n != name and p.get("slot") is not None
-                }
-                free = [i for i in range(n_exp) if i not in taken]
-                new_slot = free[0] if free else 0
-                note = f"Worker had no slot; auto-assigned expert slot {new_slot}."
-        if enabled and new_slot is None and n_exp:
-            raise ValueError("Enabled workers require a slot.")
-        workers = {**server_state.settings["workers"], name: {**pref, "slot": new_slot, "enabled": enabled}}
-        config.save({**server_state.settings, "workers": workers})
-        server_state.settings["workers"] = workers
-        cancelled = server_state.jobs.pop(name, None)
-    server_training.cancel_queued_job(cancelled, "Worker assignment changed")
-    if cancelled:
-        server_training.advance_pipeline(completed_job=cancelled, error="Worker assignment changed", worker_name=name)
-    server_state.event(name, f"Slot {new_slot if new_slot is not None else '-'} | {'enabled' if enabled else 'disabled'} (agent)")
-    if n_exp == 0:
-        assigned = ["dense"] if enabled else []
-    elif new_slot is None:
-        assigned = []
-    elif enabled:
-        assigned = ["trunk", f"expert{new_slot}"] if flex else ["trunk", "baseline", f"expert{new_slot}"]
-    else:
-        assigned = []
-    others = []
-    with server_state.lock:
-        for n, p in server_state.settings["workers"].items():
-            if p.get("enabled") and isinstance(p.get("slot"), int):
-                others.append(p["slot"])
-    unassigned_experts = [f"expert{i}" for i in range(n_exp) if i not in others]
-    return {
-        "worker_id": name,
-        "enabled": enabled,
-        "slot": new_slot,
-        "slot_name": f"expert{new_slot}" if new_slot is not None else None,
-        "assigned_slots": assigned,
-        "unassigned_expert_slots": unassigned_experts,
-        "note": note,
-        "message": (
-            f"Worker '{name}' is now {'enabled' if enabled else 'disabled'}"
-            + (f" with expert slot {new_slot}." if new_slot is not None else " without a slot.")
-        ),
-    }
+    return server_workers.update_worker_assignment(args)
 
 
-def _corpus_status(training):
-    if server_training.is_prepared_corpus(training):
-        c=training["corpus"]
-        return {"ready":server_training.corpus_ready(training),"path":"prepared corpus","kind":"prepared","tiles":len(c["tiles"]),"build_id":c["build_id"],"token_budget":c["token_budget"]}
-    sdir = server_training.shards_dir_path(training)
-    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
-        size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
-        return {"ready": True, "path": str(sdir), "bytes": size, "kind": "shards"}
-    managed = server_training.active_managed_corpus(training)
-    if managed:
-        p = server_training.corpus_path(training)
-        size = p.stat().st_size if p.is_file() else 0
-        out = {
-            "ready": server_training.corpus_ready(training),
-            "ref": managed["ref"],
-            "path": managed["ref"],
-            "filename": managed.get("filename", ""),
-            "bytes": size,
-            "sha256": managed.get("sha256", ""),
-            "min_bytes": training["corpus"]["min_bytes"],
-            "kind": "upload" if managed["ref"].startswith("upload:") else "sample",
-            "exists": p.is_file(),
-        }
-        if managed["ref"].startswith("upload:"):
-            out["upload_id"] = managed["ref"]
-        return out
-    p = server_training.corpus_path(training)
-    size = p.stat().st_size if p.is_file() else 0
-    return {
-        "ready": server_training.corpus_ready(training),
-        "path": str(p),
-        "bytes": size,
-        "min_bytes": training["corpus"]["min_bytes"],
-        "kind": "file",
-        "exists": p.is_file(),
-    }
-
+# Kept for older callers/tests; preflight itself is a Coordinator operation.
+_corpus_status = server_training._corpus_status
 
 def _agent_tool_training_preflight(args):
-    with server_state.lock:
-        training = server_state.settings["training"]
-        workers_cfg = {n: dict(p) for n, p in server_state.settings["workers"].items()}
-        node_state = {n: dict(v) for n, v in server_state.nodes.items()}
-        roles = dict(server_state.settings["roles"])
-        hardware = dict(server_state.settings["hardware"])
-        busy = {n: bool(server_state.active.get(n) or n in server_state.jobs) for n in workers_cfg}
-        rid = server_state.active_run_id
-    n_exp = len(training["experts"])
-    flex=training["model"]["arch_type"]=="flexolmo"
-    required = (["trunk"] if flex else ["trunk","baseline"]) + [f"expert{i}" for i in range(n_exp)] if n_exp else ["dense"]
-    now = time.time()
-    enabled_workers, disabled_workers, worker_infos = [], [], []
-    slot_owner = {}
-    blockers, warnings = [], []
-    if training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
-        blockers.append(f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}")
-    for n, pref in workers_cfg.items():
-        v = node_state.get(n, {})
-        online = now - v.get("seen", 0) < 15
-        slot = pref.get("slot")
-        info = {
-            "worker_id": n,
-            "enabled": bool(pref.get("enabled")),
-            "slot": slot,
-            "slot_name": f"expert{slot}" if slot is not None else None,
-            "online": online,
-            "busy": busy.get(n, False),
-            "device": v.get("device"),
-        }
-        caps = v.get("capabilities") or {}
-        if caps.get("device_error"):
-            info["device_error"] = caps["device_error"]
-        worker_infos.append(info)
-        if pref.get("enabled"):
-            enabled_workers.append(n)
-            reference_error=core.model_backends.worker_error(training,v)
-            if reference_error: blockers.append(f"Worker {n}: {reference_error}")
-            if n_exp==0:
-                if not reference_error and v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
-            elif slot is None:
-                blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
-            elif not 0 <= slot < n_exp:
-                blockers.append(f"Worker '{n}' has slot {slot}, which is out of range for {n_exp} expert(s)")
-            else:
-                slot_owner.setdefault(slot, []).append(n)
-            if not online:
-                blockers.append(f"Enabled worker '{n}' is offline")
-            if n == server_state.local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
-                blockers.append(f"Local worker '{n}' is disabled in instance roles")
-            if server_training.is_prepared_corpus(training) and v.get("protocol",1)<6:
-                blockers.append(f"Worker '{n}' needs updated protocol 6 for prepared data")
-            if caps.get("device_error"):
-                warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
-        else:
-            disabled_workers.append(n)
-    if not workers_cfg:
-        blockers.append("No workers are registered")
-    elif not enabled_workers:
-        blockers.append("No worker is enabled; enable a worker and assign it a slot (set_worker_enabled)")
-    assigned = []
-    missing = []
-    pipeline_ok = any(
-        pref.get("enabled") and (not n_exp or (pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp))
-        for pref in workers_cfg.values()
-    )
-    for part in (("trunk",) if flex else ("trunk", "baseline") if n_exp else ("dense",)):
-        (assigned if pipeline_ok else missing).append(part)
-    for i in range(n_exp):
-        if slot_owner.get(i):
-            assigned.append(f"expert{i}")
-            if len(slot_owner[i]) > 1:
-                warnings.append(f"Expert slot expert{i} is assigned to several enabled workers: {slot_owner[i]}")
-        else:
-            missing.append(f"expert{i}")
-            warnings.append(f"Slot 'expert{i}' has no enabled worker assigned")
-    if not pipeline_ok and workers_cfg:
-        blockers.append("No enabled worker with a slot is available to train trunk/baseline" if n_exp else "No enabled worker is available to train dense")
-    corpus = _corpus_status(training)
-    tokenizer_auto_train = False
-    if not corpus["ready"]:
-        if corpus.get("kind")=="prepared":
-            blockers.append("Prepared tiles are missing or their owner workers are offline")
-        else:
-            blockers.append(f"Corpus is missing or too small: {corpus['path']}")
-    elif corpus.get("kind")=="prepared":
-        try:
-            tok_hash = server_training.tokenizer_sha256_for_run(training)
-            corpus_tokens.build_manifest(training, tok_hash, shard_index=0, shard_count=architecture.data_shard_count(training))
-            tokenizer_auto_train = server_training.prepared_bpe_auto_train_pending(training)
-            if corpus.get("kind")=="prepared":
-                warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; local token cache can be reused.")
-            if tokenizer_auto_train:
-                warnings.append(
-                    "BPE tokenizer will be trained automatically from a sample of the configured dataset when the run starts."
-                )
-        except Exception as ex:
-            blockers.append(f"Prepared corpus manifest invalid: {ex}")
-    else:
-        try:
-            server_training.shards(training)
-        except Exception as ex:
-            blockers.append(f"Corpus cannot be split for the configured architecture: {ex}")
-    if not roles.get("coordinator", True):
-        blockers.append("Coordinator role is disabled on this instance")
-    device_pref = hardware.get("device", "auto")
-    return {
-        "ready": not blockers,
-        "run_id": rid,
-        "preset": training.get("preset"),
-        "required_slots": required,
-        "assigned_slots": assigned,
-        "missing_slots": missing,
-        "enabled_workers": enabled_workers,
-        "disabled_workers": disabled_workers,
-        "workers": worker_infos,
-        "corpus": corpus,
-        "tokenizer_auto_train": tokenizer_auto_train,
-        "device": {"preference": device_pref, "precision": hardware.get("precision", "auto")},
-        "blockers": blockers,
-        "warnings": warnings,
-    }
+    return server_training.training_preflight()
 
 
 def _agent_tool_list_runs(args):
@@ -679,48 +310,14 @@ def _agent_tool_broker_index(args):
     return server_state.federation.broker_index_for_ui()
 
 
-def _deep_merge_dict(base: dict, patch: dict) -> dict:
-    out = copy.deepcopy(base)
-    for k, v in patch.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge_dict(out[k], v)
-        else:
-            out[k] = copy.deepcopy(v)
-    return out
-
-
 def _tns_config_set(args):
-    a = args or {}
-    last = None
-    if a.get("preset"):
-        last = _agent_tool_apply_preset({"preset": a["preset"]})
-    if isinstance(a.get("json_patch"), dict):
-        patch = a["json_patch"]
-        if "training" in patch and isinstance(patch["training"], dict):
-            cur = _internal_api("GET", "/api/training")["training"]
-            merged = _deep_merge_dict(cur, patch["training"])
-            last = _internal_api("POST", "/api/training", {"training": merged})
-        if "hardware" in patch and isinstance(patch["hardware"], dict):
-            last = _internal_api("POST", "/api/config", {"hardware": patch["hardware"]})
-        net_patch = patch.get("network")
-        has_upload_limit = isinstance(net_patch, dict) and "checkpoint_upload_limit_bytes" in net_patch
-        if has_upload_limit:
-            if set(net_patch) != {"checkpoint_upload_limit_bytes"}:
-                raise ValueError("Only network.checkpoint_upload_limit_bytes can be changed here under network.")
-            last = _internal_api("POST", "/api/config", {"checkpoint_upload_limit_bytes": config.validate_checkpoint_upload_limit(net_patch["checkpoint_upload_limit_bytes"])})
-        if "training" not in patch and "hardware" not in patch and not has_upload_limit:
-            cur = _internal_api("GET", "/api/training")["training"]
-            merged = _deep_merge_dict(cur, patch)
-            last = _internal_api("POST", "/api/training", {"training": merged})
-    for key, val in (a.get("updates") or []):
-        last = _agent_tool_update_training_config({"key": key, "value": val})
-    if last is None:
-        raise ValueError("No configuration updates provided.")
-    return last
+    return _internal_api("POST", "/api/config/patch", args or {})
 
 
 def _tns_start(args):
     a = args or {}
+    if not server_state.settings["roles"]["coordinator"]:
+        raise RuntimeError("This instance's coordinator role is disabled")
     if a.get("preset"):
         _agent_tool_apply_preset({"preset": a["preset"]})
     job_type = a.get("job_type") or "trunk"
@@ -739,15 +336,6 @@ def _tns_start(args):
     node = str(a.get("node") or "").strip()
     if node:
         payload["node"] = _resolve_worker_id(node)
-    elif job_type not in ("merge","export"):
-        with server_state.lock:
-            enabled_workers = [
-                wn for wn, pref in server_state.settings.get("workers", {}).items()
-                if pref.get("enabled")
-            ]
-        if not enabled_workers:
-            raise ValueError("No enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
-        payload["node"] = enabled_workers[0]
     if a.get("slot") is not None:
         payload["slot"] = int(a["slot"])
     if a.get("steps") is not None:
@@ -766,6 +354,8 @@ def _tns_start(args):
 
 def _tns_pipeline(args):
     a = args or {}
+    if not server_state.settings["roles"]["coordinator"]:
+        raise RuntimeError("This instance's coordinator role is disabled")
     if a.get("preset"):
         _agent_tool_apply_preset({"preset": a["preset"]})
     resume = a.get("resume")

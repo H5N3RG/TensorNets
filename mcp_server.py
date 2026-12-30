@@ -120,17 +120,17 @@ TOOLS = [
     },
     {
         "name": "tensornets_set_config",
-        "description": "Update TensorNets training, hardware, or role configuration via the Coordinator's validated HTTP APIs.",
+        "description": "Atomically update TensorNets training or hardware through the shared configuration API.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "training": {
                     "type": "object",
-                    "description": "Partial or full training configuration object to apply via PUT /api/training.",
+                    "description": "Partial or full training configuration in the shared atomic patch.",
                 },
                 "hardware": {
                     "type": "object",
-                    "description": "Hardware settings (device, precision, merge_device) to apply via POST /api/hardware.",
+                    "description": "Hardware settings (device, precision, merge_device) in the shared atomic patch.",
                 },
                 "key": {
                     "type": "string",
@@ -184,7 +184,7 @@ TOOLS = [
             "properties": {
                 "job": {
                     "type": "string",
-                    "enum": ["trunk", "experts", "baseline", "merge"],
+                    "enum": ["dense", "export", "trunk", "expert", "experts", "baseline", "merge"],
                     "description": "Job type to start.",
                 },
                 "steps": {
@@ -197,6 +197,7 @@ TOOLS = [
                     "minimum": 0,
                     "description": "Optional expert slot index.",
                 },
+                "node": {"type":"string","description":"Optional target worker; default picks a compatible idle worker."},
             },
             "required": ["job"],
             "additionalProperties": False,
@@ -343,29 +344,9 @@ class TensorNetsMCPServer:
             return {"config": cfg, "training": training}
 
         if name == "tensornets_set_config":
-            results = {}
-            if "key" in args:
-                import config as tn_config
-                key = tn_config.canonical_key(str(args["key"]))
-                val = args.get("value")
-                if key.startswith("training."):
-                    cur = self._coord_call("GET", "/api/training")["training"]
-                    temp_cfg = {"training": cur}
-                    parsed = tn_config.parse_cli_value(key, val) if isinstance(val, str) else val
-                    tn_config._set_path(temp_cfg, key, parsed)
-                    results["training"] = self._coord_call("PUT", "/api/training", temp_cfg["training"])
-                elif key.startswith("hardware."):
-                    field = key.split(".", 1)[1]
-                    results["hardware"] = self._coord_call("POST", "/api/hardware", {field: val})
-                else:
-                    raise ValueError(f"Unsupported key for MCP set_config: {key}. Use training.* or hardware.*.")
-            if "training" in args and args["training"] is not None:
-                results["training"] = self._coord_call("PUT", "/api/training", args["training"])
-            if "hardware" in args and args["hardware"] is not None:
-                results["hardware"] = self._coord_call("POST", "/api/hardware", args["hardware"])
-            if not results:
-                raise ValueError("Provide at least one of 'training', 'hardware', or 'key'+'value'.")
-            return results
+            updates = [[args["key"], args.get("value")]] if "key" in args else []
+            patch = {key: args[key] for key in ("training","hardware") if args.get(key) is not None}
+            return self._coord_call("POST", "/api/config/patch", {"updates":updates,"json_patch":patch or None})
 
         if name == "tensornets_apply_preset":
             preset = str(args.get("preset", "")).strip()
@@ -400,7 +381,8 @@ class TensorNetsMCPServer:
             job = str(args.get("job", "")).strip()
             if not job:
                 raise ValueError("'job' is required")
-            payload = {"job": job}
+            payload = {"type": "expert" if job=="experts" else job}
+            if args.get("node"): payload["node"]=args["node"]
             if args.get("steps") is not None:
                 payload["steps"] = int(args["steps"])
             if args.get("slot") is not None:

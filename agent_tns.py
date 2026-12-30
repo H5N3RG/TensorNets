@@ -86,7 +86,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns preflight",
-        "summary": "Check training readiness (workers, slots, corpus/HF, tokenizer, blockers, warnings).",
+        "summary": "Check training readiness (workers, slots, dataset, tokenizer, blockers, warnings).",
     },
     {
         "id": "presets",
@@ -175,8 +175,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "inference",
         "aliases": (),
         "usage": "tns infer <prompt> [--model <name>] [--max-tokens <n>] [--temperature <t>] [--top-k <n>] [--top-p <p>] [--min-p <p>] [--repetition-penalty <p>] [--frequency-penalty <p>] [--presence-penalty <p>] [--seed <n>] [--stop <text>]",
-        "summary": "Generate text from a local model (non-local/federated --model targets require approval in Ask mode).",
-        "details": "Strictly local targets (merged, trunk, baseline, expertN, tensornets:<variant>) run as READ; non-local or federated --model targets are approval-gated in Ask mode.",
+        "summary": "Generate text from a local model; unknown model IDs require approval in Ask mode.",
+        "details": "Strictly local targets (merged, trunk, baseline, expertN, tensornets:<variant>, generated run ID:variant) run as READ; unknown model IDs require approval in Ask mode; generation currently resolves only local models.",
     },
     {
         "id": "eval",
@@ -243,7 +243,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns start [--preset <name>] [--type <dense|export|trunk|expert|baseline|merge>] [--node <name>] [--slot <n> | --all] [--steps <n>] [--new-run] [--resume [<run_id>]]",
-        "summary": "Start training (default: trunk; use dense/export for native dense). Supports --slot <n> or --all for experts; trunk/baseline starts create a fresh run when artifacts exist unless --resume is given.",
+        "summary": "Start training (default: trunk; use dense/export for dense architectures). Supports --slot <n> or --all for experts; trunk/dense and legacy baseline starts create a fresh run when artifacts exist unless --resume is given.",
     },
     {
         "id": "pipeline",
@@ -260,7 +260,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns stop [--node <name>]",
-        "summary": "Stop active and queued training jobs (all or one worker).",
+        "summary": "Cancel queued jobs and stop future pipeline dispatch; already active worker jobs finish.",
     },
     {
         "id": "config set",
@@ -325,6 +325,7 @@ CONFIG_SHORT_KEYS: Dict[str, str] = {
     "n_kv_heads": "training.model.n_kv_heads",
     "ctx_len": "training.model.ctx_len",
     "ffn_mult": "training.model.ffn_mult",
+    "flex_top_k": "training.model.flex_top_k",
     "vocab_size": "training.model.vocab_size",
     "grad_checkpointing": "training.model.grad_checkpointing",
     "experts": "training.experts",
@@ -455,9 +456,10 @@ def _is_strictly_local_infer_model(model: str) -> bool:
     low = name.lower()
     if low in _LOCAL_INFER_VARIANTS or _LOCAL_EXPERT_RE.match(low):
         return True
-    if low.startswith("tensornets:"):
-        variant = low.split(":", 1)[1]
-        return variant in _LOCAL_INFER_VARIANTS or bool(_LOCAL_EXPERT_RE.match(variant))
+    if ":" in low:
+        prefix, variant = low.split(":", 1)
+        if prefix == "tensornets" or prefix == "legacy" or re.fullmatch(r"[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}(?:-[0-9]+)?", prefix):
+            return variant in _LOCAL_INFER_VARIANTS or bool(_LOCAL_EXPERT_RE.match(variant))
     return False
 
 
@@ -807,6 +809,8 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
             raise TnsParseError("Use either --slot or --all, not both. Run 'tns help core' for usage.")
         if (parsed_args.get("slot") is not None or parsed_args.get("all_experts")) and parsed_args.get("job_type") != "expert":
             raise TnsParseError("--slot and --all are only valid with --type expert. Run 'tns help core' for usage.")
+        if parsed_args.get("all_experts") and (parsed_args.get("new_run") or parsed_args.get("node")):
+            raise TnsParseError("--all schedules specialists of the existing reference; do not combine with --new-run or --node.")
         if parsed_args.get("new_run") and parsed_args.get("resume") not in (False, None, ""):
             raise TnsParseError("Use either --new-run or --resume, not both. Run 'tns help core' for usage.")
     elif cmd_id == "pipeline":

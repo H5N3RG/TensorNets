@@ -1,7 +1,7 @@
 # Agent harness inventory
 
 Current executable registry: 35 canonical commands (21 READ, 14 WRITE),
-with argument-dependent approvals for external inference and acquisition.
+with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
 |---|---|---:|
@@ -22,6 +22,21 @@ No Hub or legacy catalogue commands remain. Training still requires explicit
 activation and start; job completion events use the existing subscription
 mechanism. The ordinary service CLI and MCP server deliberately expose
 different subsets of capabilities.
+
+### Shared operator contract (first consolidation pass)
+
+- The original 35 commands and compatibility aliases remain callable.
+- GUI and agent Worker assignments call the same backend with role, active-job
+  and corpus-busy guards; exact UI slots and auto-assignment retain their intended semantics.
+- CLI / harness preflight use the same Coordinator check; scheduler selects
+  online, compatible, idle workers and rejects training/pipelines with Coordinator disabled.
+- CLI / harness / MCP config patches validate the complete candidate and commit
+  once. A running service is updated through its API, not an external config file write.
+- MCP job starts send the actual `type` payload; shell jobs live under
+  `tns train` and do not collide with service lifecycle.
+- Job stop is honest: queued work and future pipeline dispatch can stop; active
+  job and merge cancellation still requires a cooperative worker protocol.
+- The model sees the current registry and instructions to follow the selected architecture plan.
 
 Remaining design concerns:
 - Keep the capability index compact and generated from the executable registry.

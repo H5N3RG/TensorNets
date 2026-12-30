@@ -118,15 +118,35 @@ tns token                         # Print the instance token (--broker for the b
 tns config show                   # Inspect .tensornets/config.json
 tns config get training.preset    # Read a single dotted key
 tns config set training.experts 128,256,512,1024
+tns config set n_heads=4 d_model=256 # One atomic patch (also --json / --preset)
 tns config presets                # List built-in and custom presets
 tns radar status                  # Instance Radar & Firewall peers
 tns firewall show                 # Inspect Firewall admission policy
 tns agent status                  # Inspect Training Agent providers & tools
-tns train preflight               # Run training preflight check
+tns train preflight               # The same backend check as harness tns preflight
+tns train start dense --steps 100 # Auto-select an online compatible idle worker
+tns train pipeline --steps 100    # Execute the active architecture plan
+tns train stop                    # Cancel queued work and stop pipeline dispatch (not the service)
 tns update                        # Update a git checkout or a rootless copied install (--check, --source, --branch)
 tns update --check                # Show installed vs. remote commit without changing files
 tns uninstall [--purge]           # Remove CLI shim, systemd unit, and optionally data
 ```
+
+The shell CLI and the built-in agent retain their distinct lifecycle semantics:
+shell `tns start/stop` runs/stops the service, while shell `tns train start/stop`
+and harness `tns start/stop` control training jobs. Job stop cancels queued jobs
+and ends future pipeline dispatch; **already dispatched jobs and an ongoing
+merge are not interrupted**. Their receipts remain truthful.
+
+Live training/hardware config edits from the CLI, MCP and harness use the same
+validated atomic `POST /api/config/patch` transaction. No partial config is
+persisted if any value is invalid. The CLI uses the same candidate validator
+when the service is stopped, and will not silently edit disk on API/auth errors.
+Role and network keys use their existing live management routes. GUI training
+configuration continues through the common validated training commit.
+The scheduler—not the caller's first enabled entry—chooses a compatible online
+idle worker when no target is supplied. Legacy baseline jobs are only valid for
+architectures whose partition plan includes them.
 
 CUDA installation selects an official PyTorch wheel channel from the NVIDIA
 driver's supported CUDA version and detected compute capability, then probes
@@ -646,7 +666,7 @@ describe module-scoped weights and resume-only optimizer state, but the
 existing checkpoint and private swarm transport has **not** yet been migrated
 to separate, content-addressed weight/optimizer shards.
 
-For a reference dense run after activating a corpus:
+For a reference dense run after activating a corpus (the following are built-in **agent/harness** commands; shell job operations use `tns train …`):
 
 ```bash
 tns arch use qwen3-dense-20m

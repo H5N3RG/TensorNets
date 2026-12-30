@@ -784,11 +784,231 @@ def _assert_run_corpus_unchanged(run_id, training):
         raise ValueError(f"Run {run_id} has a different pinned corpus. Restore the original data or start a new run.")
 
 
+def _corpus_status(training):
+    if is_prepared_corpus(training):
+        c=training["corpus"]
+        return {"ready":corpus_ready(training),"path":"prepared corpus","kind":"prepared","tiles":len(c["tiles"]),"build_id":c["build_id"],"token_budget":c["token_budget"]}
+    sdir = shards_dir_path(training)
+    if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
+        size = sum(f.stat().st_size for f in sdir.glob("*") if f.is_file())
+        return {"ready": True, "path": str(sdir), "bytes": size, "kind": "shards"}
+    managed = active_managed_corpus(training)
+    if managed:
+        p = corpus_path(training)
+        size = p.stat().st_size if p.is_file() else 0
+        out = {
+            "ready": corpus_ready(training),
+            "ref": managed["ref"],
+            "path": managed["ref"],
+            "filename": managed.get("filename", ""),
+            "bytes": size,
+            "sha256": managed.get("sha256", ""),
+            "min_bytes": training["corpus"]["min_bytes"],
+            "kind": "upload" if managed["ref"].startswith("upload:") else "sample",
+            "exists": p.is_file(),
+        }
+        if managed["ref"].startswith("upload:"):
+            out["upload_id"] = managed["ref"]
+        return out
+    p = corpus_path(training)
+    size = p.stat().st_size if p.is_file() else 0
+    return {
+        "ready": corpus_ready(training),
+        "path": str(p),
+        "bytes": size,
+        "min_bytes": training["corpus"]["min_bytes"],
+        "kind": "file",
+        "exists": p.is_file(),
+    }
+
+
+def training_preflight():
+    with server_state.lock:
+        training = server_state.settings["training"]
+        workers_cfg = {n: dict(p) for n, p in server_state.settings["workers"].items()}
+        node_state = {n: dict(v) for n, v in server_state.nodes.items()}
+        roles = dict(server_state.settings["roles"])
+        hardware = dict(server_state.settings["hardware"])
+        import server_corpus
+        busy = {n: bool(server_state.active.get(n) or n in server_state.jobs or server_corpus.worker_busy(n)) for n in workers_cfg}
+        eligible = _available_enabled_workers_locked()
+        rid = server_state.active_run_id
+    n_exp = len(training["experts"])
+    flex=training["model"]["arch_type"]=="flexolmo"
+    required = (["trunk"] if flex else ["trunk","baseline"]) + [f"expert{i}" for i in range(n_exp)] if n_exp else ["dense"]
+    now = time.time()
+    enabled_workers, disabled_workers, worker_infos = [], [], []
+    slot_owner = {}
+    blockers, warnings = [], []
+    if training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
+        blockers.append(f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}")
+    for n, pref in workers_cfg.items():
+        v = node_state.get(n, {})
+        online = now - v.get("seen", 0) < 15
+        slot = pref.get("slot")
+        info = {
+            "worker_id": n,
+            "enabled": bool(pref.get("enabled")),
+            "slot": slot,
+            "slot_name": f"expert{slot}" if slot is not None else None,
+            "online": online,
+            "busy": busy.get(n, False),
+            "device": v.get("device"),
+        }
+        caps = v.get("capabilities") or {}
+        if caps.get("device_error"):
+            info["device_error"] = caps["device_error"]
+        worker_infos.append(info)
+        if pref.get("enabled"):
+            enabled_workers.append(n)
+            reference_error=core.model_backends.worker_error(training,v)
+            if reference_error: blockers.append(f"Worker {n}: {reference_error}")
+            if n_exp==0:
+                if not reference_error and v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
+            elif slot is None:
+                blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
+            elif not 0 <= slot < n_exp:
+                blockers.append(f"Worker '{n}' has slot {slot}, which is out of range for {n_exp} expert(s)")
+            else:
+                slot_owner.setdefault(slot, []).append(n)
+            if not online:
+                blockers.append(f"Enabled worker '{n}' is offline")
+            if n == server_state.local_worker_name and (not roles.get("worker") or roles.get("worker_target") != "local"):
+                blockers.append(f"Local worker '{n}' is disabled in instance roles")
+            if is_prepared_corpus(training) and v.get("protocol",1)<6:
+                blockers.append(f"Worker '{n}' needs updated protocol 6 for prepared data")
+            if caps.get("device_error"):
+                warnings.append(f"Worker '{n}' reported a device error: {caps['device_error']}")
+        else:
+            disabled_workers.append(n)
+    if not workers_cfg:
+        blockers.append("No workers are registered")
+    elif not enabled_workers:
+        blockers.append("No worker is enabled; enable a worker and assign it a slot (tns worker set)")
+    assigned = []
+    missing = []
+    pipeline_ok = any(
+        pref.get("enabled") and (not n_exp or (pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp))
+        for pref in workers_cfg.values()
+    )
+    for part in (("trunk",) if flex else ("trunk", "baseline") if n_exp else ("dense",)):
+        (assigned if pipeline_ok else missing).append(part)
+    for i in range(n_exp):
+        if slot_owner.get(i):
+            assigned.append(f"expert{i}")
+            if len(slot_owner[i]) > 1:
+                warnings.append(f"Expert slot expert{i} is assigned to several enabled workers: {slot_owner[i]}")
+        else:
+            missing.append(f"expert{i}")
+            warnings.append(f"Slot 'expert{i}' has no enabled worker assigned")
+    if not pipeline_ok and workers_cfg:
+        blockers.append("No enabled worker with a slot is available to train the reference/trunk" if n_exp else "No enabled worker is available to train dense")
+    corpus = _corpus_status(training)
+    tokenizer_auto_train = False
+    if not corpus["ready"]:
+        if corpus.get("kind")=="prepared":
+            blockers.append("Prepared tiles are missing or their owner workers are offline")
+        else:
+            blockers.append(f"Corpus is missing or too small: {corpus['path']}")
+    elif corpus.get("kind")=="prepared":
+        try:
+            tok_hash = tokenizer_sha256_for_run(training)
+            corpus_tokens.build_manifest(training, tok_hash, shard_index=0, shard_count=architecture.data_shard_count(training))
+            tokenizer_auto_train = prepared_bpe_auto_train_pending(training)
+            if corpus.get("kind")=="prepared":
+                warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; local token cache can be reused.")
+            if tokenizer_auto_train:
+                warnings.append(
+                    "BPE tokenizer will be trained automatically from a sample of the configured dataset when the run starts."
+                )
+        except Exception as ex:
+            blockers.append(f"Prepared corpus manifest invalid: {ex}")
+    else:
+        try:
+            shards(training)
+        except Exception as ex:
+            blockers.append(f"Corpus cannot be split for the configured architecture: {ex}")
+    if not roles.get("coordinator", True):
+        blockers.append("Coordinator role is disabled on this instance")
+    device_pref = hardware.get("device", "auto")
+    if enabled_workers and not eligible:
+        blockers.append("No online, enabled, compatible and idle worker available")
+    plan=architecture.manifest_for_training(training)["plan"]
+    return {
+        "ready": not blockers,
+        "run_id": rid,
+        "preset": training.get("preset"),
+        "strategy": plan["strategy"],
+        "stages": plan["stages"],
+        "eligible_workers": eligible,
+        "required_slots": required,
+        "assigned_slots": assigned,
+        "missing_slots": missing,
+        "enabled_workers": enabled_workers,
+        "disabled_workers": disabled_workers,
+        "workers": worker_infos,
+        "corpus": corpus,
+        "tokenizer_auto_train": tokenizer_auto_train,
+        "device": {"preference": device_pref, "precision": hardware.get("precision", "auto")},
+        "blockers": blockers,
+        "warnings": warnings,
+    }
+
+
+def stop_training_jobs(node_filter: str = ""):
+    target = str(node_filter or "").strip()
+    if not server_state.settings["roles"]["coordinator"]:
+        raise RuntimeError("This instance's coordinator role is disabled")
+    if target:
+        import server_workers
+        target = server_workers._resolve_worker_id(target)
+    # Freeze pipeline dispatch before removing queued jobs. Workers already
+    # dispatched are deliberately not marked terminal until their receipts arrive.
+    pipeline_stopped = stop_pipeline("Stopped by user") if not target else False
+    cancelled_queued = []
+    active_list = []
+    cancelled_jobs = []
+    with server_state.lock:
+        if not server_state.settings["roles"]["coordinator"]:
+            raise RuntimeError("This instance's coordinator role is disabled")
+        if target:
+            if target in server_state.jobs:
+                cancelled_jobs.append(server_state.jobs.pop(target, None))
+                cancelled_queued.append(target)
+            if target in server_state.active:
+                active_list.append(target)
+        else:
+            cancelled_queued = list(server_state.jobs.keys())
+            cancelled_jobs = list(server_state.jobs.values())
+            server_state.jobs.clear()
+            active_list = list(server_state.active.keys())
+        mr = bool(server_state.merge_running)
+    for job in cancelled_jobs:
+        cancel_queued_job(job, "Cancelled before worker dispatch")
+        if target and job:
+            advance_pipeline(completed_job=job, error="Queued worker job cancelled", worker_name=target)
+    if cancelled_queued or active_list or pipeline_stopped:
+        server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list}, pipeline_stopped={pipeline_stopped})")
+    return {
+        "cancelled_queued": cancelled_queued,
+        "active_jobs_running": active_list,
+        "merge_running": mr,
+        "pipeline_stopped": pipeline_stopped,
+        "message": (
+            f"Cancelled {len(cancelled_queued)} queued job(s)."
+            + (" Pipeline stopped." if pipeline_stopped else "")
+            + (f" {len(active_list)} active worker job(s) remain running until completion; active cancellation is not supported." if active_list else "")
+        ),
+    }
+
+
 def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     """Validate and queue a trunk, expert, baseline, or merge job.
 
     Returns (response_dict, http_status_code). Raises ValueError on invalid input.
     """
+    if not server_state.settings["roles"]["coordinator"]:
+        return {"error": "This instance's coordinator role is disabled"}, 409
     requested = d["type"]
     if not isinstance(requested,str):raise ValueError("Unknown job type")
     typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
@@ -798,9 +1018,11 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     current_plan=architecture.manifest_for_training(selected_training)["plan"]
     dense=not any(st["type"]=="expert" for st in current_plan["stages"])
     if requested in ("dense","export") and not dense:
-        raise ValueError("Select the native dense architecture first")
+        raise ValueError("Select a dense architecture first")
     if not any(st["type"]==typ for st in current_plan["stages"]):
         raise ValueError("Requested training stage is incompatible with active architecture")
+    if d.get("slot") is not None and typ != "expert":
+        raise ValueError("An explicit slot is valid only for expert training")
     if typ not in {"trunk", "expert", "baseline", "merge"}:
         raise ValueError("Unknown job type")
     if not corpus_ready():
@@ -819,6 +1041,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         shards(server_state.settings["training"])
     if typ == "merge":
         with server_state.lock:
+            if not server_state.settings["roles"]["coordinator"]:
+                return {"error": "This instance's coordinator role is disabled"}, 409
+            if pipeline_id and ((server_state.pipeline or {}).get("id") != pipeline_id or (server_state.pipeline or {}).get("status") != "running"):
+                return {"error": "Pipeline is no longer running"}, 409
             rdir = active_run_dir()
             if rdir is None or not (rdir / "trunk.pt").exists():
                 return {"error": "Train the trunk first"}, 409
@@ -833,11 +1059,22 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         threading.Thread(target=merge_job, args=(rid, event_id, pipeline_id), daemon=True).start()
         return {"run_id": rid, "event_id": event_id, "type": "merge", "strategy":current_plan["strategy"], "requested_type":requested}, 200
     with server_state.lock:
+        if not server_state.settings["roles"]["coordinator"]:
+            return {"error": "This instance's coordinator role is disabled"}, 409
         if typ == "expert":
             rdir = active_run_dir()
             if rdir is None or not (rdir / "trunk.pt").exists():
                 return {"error": "Train the trunk first"}, 409
-        name = valid_name(d["node"])
+        if d.get("node"):
+            # Exact worker IDs take precedence over local aliases.
+            name = valid_name(d["node"])
+            if name not in server_state.settings["workers"] and name.lower() in ("local","localhost","local worker"):
+                name = server_state.local_worker_name
+        else:
+            available = _available_enabled_workers_locked()
+            if not available:
+                return {"error": "No online, enabled, compatible and idle worker available"}, 409
+            name = available[0]
         pref = server_state.settings["workers"].get(name)
         if not pref or not pref["enabled"] or (not dense and pref["slot"] is None and not (typ == "expert" and d.get("slot") is not None)):
             return {"error": "Enable the worker first" if dense else "Enable the worker and assign a slot first"}, 409
@@ -1012,8 +1249,14 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     if dataset_manifest is not None:
         job_payload["dataset_manifest"] = dataset_manifest
     with server_state.lock:
+        if not server_state.settings["roles"]["coordinator"]:
+            return {"error": "This instance's coordinator role is disabled"}, 409
+        if pipeline_id and on_queued is None and ((server_state.pipeline or {}).get("id") != pipeline_id or (server_state.pipeline or {}).get("status") != "running"):
+            return {"error": "Pipeline is no longer running"}, 409
         if server_state.active_run_id != rid or server_state.settings["training"] != t:
             return {"error": "Configuration changed during job preparation; review and start again"}, 409
+        if server_state.settings["workers"].get(name) != pref:
+            return {"error": "Worker assignment changed during job preparation; retry"}, 409
         import server_corpus
         if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
             return {"error": "Worker or merge is busy"}, 409
@@ -1046,6 +1289,12 @@ def _available_enabled_workers_locked():
     for wn, pref in server_state.settings.get("workers", {}).items():
         if not pref.get("enabled"):
             continue
+        roles = server_state.settings["roles"]
+        if wn == server_state.local_worker_name and (not roles["worker"] or roles["worker_target"] != "local" or server_state.inference_lock.locked()):
+            continue
+        experts = server_state.settings["training"]["experts"]
+        if experts and (type(pref.get("slot")) is not int or not 0 <= pref["slot"] < len(experts)):
+            continue
         node_info = server_state.nodes.get(wn)
         if not node_info or now - node_info.get("seen", 0) >= 15:
             continue
@@ -1059,6 +1308,8 @@ def _available_enabled_workers_locked():
         if is_prepared_corpus(t) and node_info.get("protocol",1)<6:
             continue
         if t["model"]["arch_type"]=="custom" and node_info.get("protocol",1)<4:
+            continue
+        if node_info.get("protocol",1)<3 and config.arch_hash(t)!=server_state.DEFAULT_ARCH_HASH:
             continue
         out.append(wn)
     return out
@@ -1137,6 +1388,8 @@ def _dispatch_pipeline_experts():
 def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=None, no_merge=False, experts_only=False):
     """Start an automated training pipeline (trunk -> all experts -> merge, or experts_only)."""
     with server_state.lock:
+        if not server_state.settings["roles"]["coordinator"]:
+            raise RuntimeError("This instance's coordinator role is disabled")
         existing = server_state.pipeline
         if isinstance(existing, dict) and existing.get("status") == "running":
             raise RuntimeError("A training pipeline is already running. Wait for it or run 'tns stop' first.")
@@ -1158,6 +1411,8 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         if rdir is None or not (rdir / "trunk.pt").exists():
             raise RuntimeError("Train the trunk first before starting experts.")
         with server_state.lock:
+            if not server_state.settings["roles"]["coordinator"]:
+                raise RuntimeError("This instance's coordinator role is disabled")
             server_state.pipeline = {
                 "id": pid,
                 "event_id": job_events.begin("pipeline", job_id=pid, run_id=server_state.active_run_id, total_stages=n_exp, experts=n_exp, experts_only=True, no_merge=True),

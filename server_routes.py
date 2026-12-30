@@ -278,7 +278,7 @@ class H:
                             "broker": broker_role,
                             "worker_target": target,
                         }
-                        if old_roles["coordinator"] and not coordinator and (server_state.active or server_state.jobs or server_state.merge_running):
+                        if old_roles["coordinator"] and not coordinator and (server_state.active or server_state.jobs or server_state.merge_running or (server_state.pipeline or {}).get("status")=="running"):
                             return s.send({"error": "Coordinator still has running or queued jobs"}, code=409)
                         if (
                             old_roles["worker"]
@@ -744,30 +744,10 @@ class H:
                 server_state.event(name, f"Address registered · {peer}")
                 return s.send({"name": name, "endpoint": peer, "paired": True})
             if u.path == "/api/worker":
-                d = json.loads(raw)
-                name = server_training.valid_name(d["name"])
-                slot = d.get("slot")
-                enabled = d["enabled"]
-                n_exp = server_training.num_experts()
-                if type(enabled) is not bool or (slot is not None and (type(slot) is not int or not 0 <= slot < n_exp)):
-                    raise ValueError(f"Invalid worker selection (slot must be 0..{n_exp - 1})")
-                if enabled and slot is None and n_exp:
-                    raise ValueError("Enabled workers require a slot")
-                with server_state.lock:
-                    if name not in server_state.settings["workers"]:
-                        return s.send({"error": "Worker not registered"}, code=404)
-                    import server_corpus
-                    if name in server_state.active or server_corpus.worker_busy(name):
-                        return s.send({"error": "Worker is training or preparing a corpus"}, code=409)
-                    workers = {**server_state.settings["workers"], name: {**server_state.settings["workers"][name], "slot": slot, "enabled": enabled}}
-                    config.save({**server_state.settings, "workers": workers})
-                    server_state.settings["workers"] = workers
-                    cancelled = server_state.jobs.pop(name, None)
-                    server_state.event(name, f"Slot {slot if slot is not None else '–'} · {'enabled' if enabled else 'disabled'}")
-                server_training.cancel_queued_job(cancelled, "Worker assignment changed")
-                if cancelled:
-                    server_training.advance_pipeline(completed_job=cancelled, error="Worker assignment changed", worker_name=name)
-                return s.send({})
+                try:
+                    return s.send(server_workers.update_worker_assignment(json.loads(raw), exact=True))
+                except server_workers.WorkerAssignmentError as ex:
+                    return s.send({"error": str(ex)}, code=ex.code)
             if u.path == "/api/poll":
                 d = json.loads(raw)
                 name = server_training.valid_name(d["name"])
@@ -1485,6 +1465,44 @@ def api_job_detail(event_id):
     return H().send(data) if data is not None else H().send({"error":"Unknown job execution"}, code=404)
 
 
+def api_operator_patch():
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    try:
+        body = request.get_json(force=True)
+        with server_state.lock:
+            return H().send(server_training_config.apply_operator_patch_locked(body))
+    except server_training_config.ConfigBusy as ex:
+        return H().send({"error": str(ex)}, code=409)
+    except (ValueError, KeyError, TypeError) as ex:
+        return H().send({"error": str(ex)}, code=400)
+
+
+def api_training_preflight():
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    return H().send(server_training.training_preflight())
+
+
+def api_stop_training():
+    err = server_auth._require_api_token()
+    if err is not None:
+        return err
+    if not server_state.settings["roles"]["coordinator"]:
+        return H().send({"error": "This instance's coordinator role is disabled"}, code=409)
+    d = request.get_json(silent=True) or {}
+    if not isinstance(d, dict):
+        return H().send({"error": "Expected a JSON object"}, code=400)
+    try:
+        return H().send(server_training.stop_training_jobs(d.get("node", "")))
+    except ValueError as ex:
+        return H().send({"error": str(ex)}, code=400)
+    except RuntimeError as ex:
+        return H().send({"error": str(ex)}, code=409)
+
+
 def api_pipeline_state():
     err = server_auth._require_api_token()
     if err is not None:
@@ -1568,6 +1586,9 @@ def register_routes(app):
     app.add_url_rule('/api/jobs', methods=['GET','DELETE'], view_func=api_jobs_list)
     app.add_url_rule('/api/jobs/<event_id>', methods=['GET','DELETE'], view_func=api_job_detail)
     app.add_url_rule('/api/runs', methods=['GET'], view_func=api_runs_list)
+    app.add_url_rule('/api/config/patch', methods=['POST'], view_func=api_operator_patch)
+    app.add_url_rule('/api/training/preflight', methods=['GET'], view_func=api_training_preflight)
+    app.add_url_rule('/api/training/stop', methods=['POST'], view_func=api_stop_training)
     app.add_url_rule('/api/pipeline', methods=['GET'], view_func=api_pipeline_state)
     app.add_url_rule('/api/pipeline', methods=['POST'], view_func=api_pipeline_start)
     app.add_url_rule('/api/runs/<run_id>/metrics', methods=['GET'], view_func=api_run_metrics)

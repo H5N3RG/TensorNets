@@ -160,6 +160,16 @@ def prepare_preset_locked(settings, name):
     return config.apply_preset(copy.deepcopy(settings), name)
 
 
+def apply_operator_patch_locked(payload):
+    """One validated commit for all CLI/Harness/MCP training and hardware edits."""
+    candidate, training_changed = config.build_operator_candidate(server_state.settings, payload)
+    if training_changed:
+        guard_locked()
+    commit_locked(candidate)
+    return {**training_response_locked(), "hardware": server_state.settings["hardware"],
+            "network": config.network_compat_view(server_state.settings)}
+
+
 def training_response_locked():
     t = server_state.settings["training"]
     recipe_next = False

@@ -61,7 +61,7 @@ AGENT_AUTONOMY_MODES = ('ask', 'auto')
 DEFAULT_AGENT_SYSTEM_PROMPT = (
     "You are the built-in TensorNets Training Agent. You inspect, configure, debug, orchestrate, "
     "and evaluate end-to-end distributed neural-network training across local and federated "
-    "TensorNets workers (trunk, experts, router/merge, evaluation, and inference). "
+    "TensorNets workers using the active architecture manifest and training plan. "
     "Interact with TensorNets exclusively through the unified `tns` tool using single CLI commands. "
     "Run READ commands freely to verify real state before making recommendations. "
     "Before running WRITE commands (changing config, enabling/disabling workers, configuring corpus acquisition, "
@@ -71,10 +71,10 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "If a worker is disabled or has no slot, use `tns worker set local --enabled --slots all` or `tns worker set <worker> --slots <slot>`. "
     "2) Configure architecture with `tns presets`, `tns config set`, or `tns arch inspect/use`. For data, inspect the static URL-list contract with `tns corpus inspect`, then `tns corpus build` with an explicit data budget. "
     "Wait for the background job, "
-    "and `tns corpus activate <build_id>`. Verify preflight before starting training. Training uses prepared tiles. "
-    "3) Launch training: use `tns pipeline` for a full automated run (trunk -> all experts -> merge across available workers), "
-    "or `tns start` for individual stages (`--type dense|export|trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
-    "Run isolation: trunk/baseline starts automatically create a fresh run when the active run already has artifacts; "
+    "and `tns corpus activate <build_id>`. Verify preflight before starting training. Local datasets are also supported. "
+    "3) Launch training: use `tns pipeline` for the active architecture plan (Qwen3 dense fit/export, FlexOlmo reference/specialists/assembly, or legacy T/E), "
+    "or inspect `tns arch inspect` before using `tns start` for compatible stages (`--type dense|export|trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
+    "Run isolation: trunk/dense and legacy baseline starts automatically create a fresh run when the active run already has artifacts; "
     "use `--new-run` to force a new run or `--resume [<run_id>]` to continue from saved checkpoints. "
     "4) Monitor and wait cleanly with `tns wait`, `tns status`, `tns metrics`, and `tns logs` (check `tns logs` and `worker_errors` on failure). "
     "5) Test and evaluate finished runs with `tns eval`, `tns compare`, and `tns infer`. "
@@ -1317,6 +1317,7 @@ def schema_fields():
         _field('training.model.ctx_len', 'integer', 'Context length', 'Tokens of context the model sees at once.', 'advanced', m['ctx_len'], 'model', min=8, max=32768),
         _field('training.model.ffn_mult', 'integer', 'Feed-forward multiplier', 'Trunk feed-forward width multiplier.', 'advanced', m['ffn_mult'], 'model', min=1, max=16),
         _field('training.model.vocab_size', 'integer', 'Vocabulary size', '256 for byte-level tokenization, or 258-1000000 for BPE.', 'advanced', m['vocab_size'], 'model', min=256, max=1_000_000),
+        _field('training.model.flex_top_k', 'integer', 'FlexOlmo top-k', 'Number of selected experts in assembled FlexOlmo.', 'advanced', m.get('flex_top_k', 2), 'model', min=1, max=65),
         _field('training.model.grad_checkpointing', 'boolean', 'Gradient checkpointing', 'Recompute block activations during backward pass to reduce VRAM usage.', 'advanced', m['grad_checkpointing'], 'model'),
         _field('training.tokenizer.type', 'choice', 'Tokenizer type', 'byte (UTF-8 bytes, 256 vocab) or bpe (subword ByteLevel BPE).', 'advanced', tk['type'], 'tokenizer', choices=list(TOKENIZER_TYPES)),
         _field('training.tokenizer.vocab_size', 'integer', 'Tokenizer vocab size', 'Vocabulary size for BPE tokenization (256 for byte).', 'advanced', tk['vocab_size'], 'tokenizer', min=256, max=1_000_000),
@@ -1654,6 +1655,114 @@ def set_value(cfg, key, text):
     elif key == 'network.checkpoint_upload_limit_bytes':
         new['network']['checkpoint_upload_limit_bytes'] = validate_checkpoint_upload_limit(value)
     return new
+
+
+def build_operator_candidate(current, payload):
+    """Assemble a complete training/hardware patch without persistence.
+
+    The legacy preset, JSON shorthand and key/value syntax are normalized before
+    validation. Coupled model/tokenizer fields are checked only after all edits.
+    Only the explicitly supported domains can be changed through this contract.
+    """
+    if not isinstance(payload, dict) or set(payload) - {"preset", "json_patch", "updates"}:
+        raise ValueError("Invalid configuration patch")
+    cfg = copy.deepcopy(current)
+    changed = False
+    training_changed = False
+    preset = payload.get("preset")
+    if preset:
+        cfg = apply_preset(cfg, preset)
+        changed = training_changed = True
+    # Retain original worker preferences until the final architecture is known.
+    cfg["workers"] = copy.deepcopy(current.get("workers", {}))
+    allowed_training = default_training()
+    allowed_training["model"]["components"] = {}
+    allowed_training["model"]["flex_top_k"] = None
+
+    def check_fields(patch, shape, prefix):
+        if not isinstance(patch, dict):
+            raise ValueError(f"{prefix} must be an object")
+        for key, value in patch.items():
+            if key not in shape:
+                raise ValueError(f"Unknown configuration key: {prefix}.{key}")
+            if isinstance(shape[key], dict) and key != "components":
+                check_fields(value, shape[key], f"{prefix}.{key}")
+
+    def sync_vocab(model_patch, tok_patch):
+        m, t = cfg["training"]["model"], cfg["training"]["tokenizer"]
+        if tok_patch.get("type") == "byte" and "vocab_size" not in model_patch and "vocab_size" not in tok_patch:
+            m["vocab_size"] = t["vocab_size"] = 256
+        elif "vocab_size" in model_patch and "vocab_size" not in tok_patch:
+            t["vocab_size"] = m["vocab_size"]
+        elif "vocab_size" in tok_patch and "vocab_size" not in model_patch:
+            m["vocab_size"] = t["vocab_size"]
+        if model_patch.get("arch_type") in ("classic", "modern", "qwen3", "flexolmo") and "components" not in model_patch:
+            m.pop("components", None)
+
+    patch = payload.get("json_patch")
+    if patch is not None:
+        if not isinstance(patch, dict) or not patch:
+            raise ValueError("JSON patch must be a non-empty object")
+        if not set(patch) & {"training", "hardware", "network"}:
+            patch = {"training": patch}
+        if set(patch) - {"training", "hardware", "network"}:
+            raise ValueError("Only training, hardware and checkpoint upload limit may be patched here")
+        if "training" in patch:
+            tr = patch["training"]
+            check_fields(tr, allowed_training, "training")
+            cfg["training"] = _deep_merge(cfg["training"], tr)
+            sync_vocab(tr.get("model", {}), tr.get("tokenizer", {}))
+            training_changed = True
+        if "hardware" in patch:
+            cfg["hardware"] = validate_hardware(patch["hardware"], base=cfg["hardware"])
+        if "network" in patch:
+            net = patch["network"]
+            if not isinstance(net, dict) or set(net) != {"checkpoint_upload_limit_bytes"}:
+                raise ValueError("Only network.checkpoint_upload_limit_bytes can be changed here")
+            cfg["network"]["checkpoint_upload_limit_bytes"] = validate_checkpoint_upload_limit(net["checkpoint_upload_limit_bytes"])
+        changed = True
+
+    updates = payload.get("updates") or []
+    if not isinstance(updates, (list, tuple)):
+        raise ValueError("updates must be a list of key/value pairs")
+    for pair in updates:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ValueError("Invalid key/value update")
+        key, value = pair
+        key = canonical_key(key)
+        if key == "training.preset":
+            if not isinstance(value, str):
+                raise ValueError("preset must be a string")
+            cfg = apply_preset(cfg, value)
+            cfg["workers"] = copy.deepcopy(current.get("workers", {}))
+            training_changed = changed = True
+            continue
+        if not (key.startswith("training.") or key.startswith("hardware.") or key == "network.checkpoint_upload_limit_bytes"):
+            raise ValueError(f"Unsupported key for configuration patch: {key}")
+        if isinstance(value, str):
+            value = parse_cli_value(key, value)
+        else:
+            # Typed MCP values must still identify a real, declared setting.
+            if key not in {f["key"] for f in schema_fields()}:
+                raise ValueError(f"Unknown configuration key: {key}")
+        if key == "training.experts" and isinstance(value, list) and all(type(v) is int for v in value):
+            old = cfg["training"]["experts"]
+            value = [{"name": old[i]["name"] if i < len(old) else f"expert{i}", "width": v} for i,v in enumerate(value)]
+        _set_path(cfg, key, value)
+        if key.startswith("training."):
+            training_changed = True
+            if key.startswith("training.model."):
+                sync_vocab({key.rsplit(".",1)[1]:value}, {})
+            elif key.startswith("training.tokenizer."):
+                sync_vocab({}, {key.rsplit(".",1)[1]:value})
+        changed = True
+    if not changed:
+        raise ValueError("No configuration updates provided")
+    cfg["training"] = validate_training(cfg["training"])
+    cfg["hardware"] = validate_hardware(cfg["hardware"])
+    cfg["network"]["checkpoint_upload_limit_bytes"] = validate_checkpoint_upload_limit(cfg["network"].get("checkpoint_upload_limit_bytes", DEFAULT_CHECKPOINT_UPLOAD_LIMIT))
+    cfg["workers"] = reconcile_worker_slots(current.get("workers", {}), len(cfg["training"]["experts"]))
+    return cfg, training_changed
 
 
 def flatten_config(cfg):
