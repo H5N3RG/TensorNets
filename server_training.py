@@ -154,7 +154,7 @@ def prepare_run_tokenizer(training, run_dir):
         raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
     cp = corpus_path(t)
     if is_prepared_corpus(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
-        manifest=corpus_tokens.build_manifest(t,AUTO_BPE_PENDING_HASH,shard_index=0,shard_count=max(1,len(t["experts"])))
+        manifest=corpus_tokens.build_manifest(t,AUTO_BPE_PENDING_HASH,shard_index=0,shard_count=architecture.data_shard_count(t))
         server_state.event("Coordinator",f"Training BPE tokenizer from prepared corpus for {rdir.name}")
         samples=corpus_tokens.samples(manifest,Path(server_state.ROOT)/".tensornets"/"dataset_cache",acquire=_swarm_bulk_fetch(rdir))
         if not samples:
@@ -410,7 +410,7 @@ def num_experts():
 
 def shards(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
-    n = max(1,len(t["experts"]))
+    n = architecture.data_shard_count(t)
     hp = t["hyperparameters"]
     if is_prepared_corpus(t):
         rdir = run_dir or active_run_dir()
@@ -469,8 +469,9 @@ def merge(run_id):
         meta = load_run_meta(run_id)
         training = meta["training"]
         dense = not training["experts"]
-        if training["model"]["arch_type"]=="qwen3" and str(mdev).startswith("vulkan"):
-            report("Qwen3 reference export uses CPU because Vulkan is not verified", "WARN")
+        flex=training["model"]["arch_type"]=="flexolmo"
+        if training["model"]["arch_type"] in ("qwen3","flexolmo") and str(mdev).startswith("vulkan"):
+            report("Reference model export uses CPU because Vulkan is not verified", "WARN")
             mdev="cpu";mprec_resolved="fp32";server_state.result["device"]=mdev
         server_state.result["status"] = "Evaluating dense model …" if dense else "Evaluating experts …"
         report("Evaluating and exporting dense weights" if dense else "Evaluating experts against the trunk", code="evaluation_start")
@@ -505,8 +506,8 @@ def merge(run_id):
                 expected_training=training,
                 label=f"expert{i}.pt",
             ).eval().requires_grad_(False).to(mdev)
-            a = core.evaluate(lambda x: factory.forward(trunk, x), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
-            b = core.evaluate(lambda x: factory.forward(trunk, x, [e]), sh[i][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            a = core.evaluate(lambda x: factory.forward(trunk, x), sh[architecture.specialist_shard(training,i)][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+            b = core.evaluate(lambda x: factory.forward(trunk, x, [e]), sh[architecture.specialist_shard(training,i)][1], mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
             # Keep legacy response keys for compatibility with existing panels.
             gate.append({"slot": i, "ohne": a, "mit": b, "ok": b < a})
             report(f"Expert {i}: Loss {a:.4f} → {b:.4f}; {'accepted' if b < a else 'rejected'}", code="expert_gate", details={"slot":i,"without":a,"with":b,"accepted":b<a})
@@ -515,9 +516,9 @@ def merge(run_id):
                 good_slots.append(i)
         server_state.result["gate"] = gate
         val = core.join_shards(v for _, v in sh)
-        tr = core.join_shards(t for t, _ in sh)
+        tr = core.join_shards(t for t, _ in sh) if not flex else None
         router = None
-        if len(good) > 1:
+        if len(good) > 1 and not flex:
             server_state.result["status"] = "Training router …"
             report("Training router for accepted experts", code="router_start")
             core.seed_all(seed)
@@ -540,12 +541,13 @@ def merge(run_id):
                 warmup_steps=hp.get("warmup_steps", 0),
                 min_lr_ratio=hp.get("min_lr_ratio", 1.0),
             )
+        if flex:report("Assembling independent FFNs and router rows without additional training",code="assembly")
         server_state.result["status"] = "Validating model variants …"
         report("Validating model variants", code="validation_start")
         server_state.result["stamm"] = core.evaluate(lambda x: factory.forward(trunk, x), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
         server_state.result["merged"] = core.evaluate(lambda x: factory.forward(trunk, x, good, router), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed) if n_experts else server_state.result["stamm"]
         base = rdir / "baseline.pt"
-        if n_experts and base.exists():
+        if n_experts and not flex and base.exists():
             m = core.unpack(
                 factory.create("baseline"),
                 base.read_bytes(),
@@ -554,6 +556,8 @@ def merge(run_id):
             ).eval().to(mdev)
             tr_m, exps, rtr = factory.parts(m)
             server_state.result["baseline"] = core.evaluate(lambda x: factory.forward(tr_m, x, exps, rtr), val, mdev, n=eval_rounds, batch_size=eval_bs, ctx_len=ctx_len, seed=seed)
+        if flex and server_state.result["merged"]>server_state.result["stamm"]:
+            report("Merged FlexOlmo has worse held-out loss than its public anchor; experimental snapshot only", "WARN",code="merge_regression")
         server_state.result["status"] = "Exporting Safetensors …"
         report("Exporting Safetensors", code="export_start")
         server_state.result["snapshot"] = inference.export_merged(
@@ -789,7 +793,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     if not isinstance(requested,str):raise ValueError("Unknown job type")
     typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
     selected_training=server_state.settings["training"]
-    if selected_training["model"]["arch_type"]=="qwen3" and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
+    if selected_training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
         return {"error":f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}; update dependencies"},409
     current_plan=architecture.manifest_for_training(selected_training)["plan"]
     dense=not any(st["type"]=="expert" for st in current_plan["stages"])
@@ -809,7 +813,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             server_state.settings["training"],
             tok_hash_check,
             shard_index=0,
-            shard_count=max(1, len(server_state.settings["training"]["experts"])),
+            shard_count=architecture.data_shard_count(server_state.settings["training"]),
         )
     else:
         shards(server_state.settings["training"])
@@ -875,6 +879,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         elif slot is None or not 0 <= slot < n_exp:
             return {"error": f"Worker slot {slot} is out of range for {n_exp} experts"}, 409
         label = f"expert{slot}" if typ == "expert" else typ
+        if t["model"]["arch_type"]=="flexolmo" and any(j["type"]!=typ and j["type"] in ("trunk","expert") for j in [*server_state.jobs.values(),*server_state.active.values()]):
+            return {"error":"Finish the public reference before training specialists, or finish specialists before replacing the reference"},409
         if any((f"expert{j['slot']}" if j["type"] == "expert" else j["type"]) == label for j in [*server_state.jobs.values(), *server_state.active.values()]):
             return {"error": "This part of the model is already training"}, 409
         explicit_steps = d.get("steps")
@@ -954,8 +960,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         dataset_manifest = corpus_tokens.build_manifest(
             run_training_copy,
             tok_hash,
-            shard_index=0 if dense else slot,
-            shard_count=max(1, len(run_training_copy["experts"])),
+            shard_index=architecture.specialist_shard(run_training_copy,slot) if typ=="expert" else 0 if dense or run_training_copy["model"]["arch_type"]=="flexolmo" else slot,
+            shard_count=architecture.data_shard_count(run_training_copy),
         )
         canonical = {k: v for k, v in dataset_manifest.items() if k != "shard_index"}
         raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -978,6 +984,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     else:
         job_artifacts["corpus"] = f"/api/runs/{rid}/corpus"
     resume_requested = bool(resume_flag or resume_run_id)
+    if typ=="trunk" and run_training_copy["model"]["arch_type"]=="flexolmo" and any(rdir_active.glob("expert*.pt")):
+        raise ValueError("FlexOlmo public anchor is sealed by existing specialists; start a new run to train it further.")
     missing_resume = False
     if resume_requested:
         ckpt_path = rdir_active / f"{label}.pt"
@@ -997,7 +1005,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         "partition_stage":next(st for st in pinned["plan"]["stages"] if st["id"]==label_expected),
         "training": run_training_copy,
         "precision": precision_val,
-        "shard": {"index": slot, "count": len(run_training_copy["experts"])} if typ == "expert" else None,
+        "shard": {"index": architecture.specialist_shard(run_training_copy,slot), "count": architecture.data_shard_count(run_training_copy)} if typ == "expert" else None,
         "artifacts": job_artifacts,
         "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
     }
@@ -1401,8 +1409,8 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
         }
 
     mdev, _ = merge_device()
-    if training["model"]["arch_type"]=="qwen3" and str(mdev).startswith("vulkan"):
-        warnings.append("Qwen3 reference evaluation uses CPU because Vulkan is not verified")
+    if training["model"]["arch_type"] in ("qwen3","flexolmo") and str(mdev).startswith("vulkan"):
+        warnings.append("Reference model evaluation uses CPU because Vulkan is not verified")
         mdev="cpu"
     hp = training["hyperparameters"]
     ctx_len = training["model"]["ctx_len"]

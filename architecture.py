@@ -116,7 +116,7 @@ def layer_components(comp,index):
 def from_training(training):
     import config
     t=config.validate_training(training)
-    return {"schema_version":VERSION,"backend":TRANSFORMERS if t["model"]["arch_type"]=="qwen3" else NATIVE,"topology":"trunk-expert" if t["experts"] else "dense",
+    return {"schema_version":VERSION,"backend":TRANSFORMERS if t["model"]["arch_type"] in ("qwen3","flexolmo") else NATIVE,"topology":"layer-moe" if t["model"]["arch_type"]=="flexolmo" else "trunk-expert" if t["experts"] else "dense",
             "model":copy.deepcopy(t["model"]),"tokenizer":copy.deepcopy(t["tokenizer"]),"experts":copy.deepcopy(t["experts"])}
 
 
@@ -160,7 +160,7 @@ def resolve(raw):
     for section in ("model","tokenizer"):
         if section in raw and not isinstance(raw[section],dict):raise ValueError(f"{section} must be an object")
     model=copy.deepcopy(raw.get("model",{}))
-    unknown=set(model)-{"arch_type","d_model","n_layers","n_heads","n_kv_heads","ctx_len","ffn_mult","vocab_size","grad_checkpointing","components"}
+    unknown=set(model)-{"arch_type","d_model","n_layers","n_heads","n_kv_heads","ctx_len","ffn_mult","vocab_size","grad_checkpointing","components","flex_top_k"}
     if unknown:raise ValueError("Unknown model fields: "+", ".join(sorted(unknown)))
     if set(raw.get("tokenizer",{}))-{"type","vocab_size","path"}:raise ValueError("Unknown tokenizer field")
     experts=raw.get("experts",config.default_training()["experts"] if topology=="trunk-expert" else [])
@@ -192,10 +192,10 @@ def resolve(raw):
                 "tokenizer":tok,"experts":copy.deepcopy(experts),"family":family,"hf_config":copy.deepcopy(hf)}
     if backend==TRANSFORMERS and ("hf_config" in raw or "family" in raw):
         raise ValueError("Reference adapter accepts only the registered local configuration")
-    if backend==TRANSFORMERS and (topology!="dense" or model.get("arch_type")!="qwen3" or experts):
-        raise ValueError("The registered Transformers adapter currently supports Dense Qwen3 only")
-    if backend==NATIVE and model.get("arch_type")=="qwen3":
-        raise ValueError("Select the Transformers backend for Qwen3")
+    if backend==TRANSFORMERS and not ((topology=="dense" and model.get("arch_type")=="qwen3" and not experts) or (topology=="layer-moe" and model.get("arch_type")=="flexolmo" and experts)):
+        raise ValueError("Registered reference profiles are Qwen3 Dense and FlexOlmo layer-MoE")
+    if backend==NATIVE and model.get("arch_type") in ("qwen3","flexolmo"):
+        raise ValueError("Select the Transformers backend for reference models")
     training=config.validate_training({"model":model,"tokenizer":raw.get("tokenizer",{}),
                       "experts":experts})
     spec=from_training(training);spec["topology"]=topology
@@ -219,6 +219,37 @@ def qwen3_config(model):
     }
 
 
+def flexolmo_config(model):
+    """Official FlexOlmo decoder with one public FFN as the seed."""
+    q=qwen3_config(model)
+    q.pop("head_dim")
+    q["rope_parameters"]["rope_theta"]=500000.0
+    q.update(num_experts=1,num_experts_per_tok=1,norm_topk_prob=False,
+             output_router_logits=False,router_aux_loss_coef=0.0,experts_implementation="eager")
+    return q
+
+
+def data_shard_count(training):
+    return len(training["experts"])+1 if training["model"]["arch_type"]=="flexolmo" else max(1,len(training["experts"]))
+
+
+def specialist_shard(training,slot):
+    return slot+1 if training["model"]["arch_type"]=="flexolmo" else slot
+
+
+def _flexolmo_estimate(spec):
+    m=spec["model"];d=m["d_model"];l=m["n_layers"];kv=(m.get("n_kv_heads") or m["n_heads"])*(d//m["n_heads"])
+    f=d*m["ffn_mult"]
+    ff=3*d*f
+    anchor=2*d*m["vocab_size"]+d+l*(2*d*d+2*d*kv+d+kv+2*d+ff+d)
+    specialists=[l*(ff+d+1) for _ in spec["experts"]]
+    total=anchor+sum(specialists)
+    return {"trunk":anchor,"experts":specialists,"router":0,"total":total,
+            "active_per_token":anchor-l*ff+min(m["flex_top_k"],len(specialists)+1)*l*ff+len(specialists)*l*(d+1),
+            "fp32_bytes":total*4,"adamw_fp32_bytes":max(anchor*16,anchor*4+specialists[0]*16),
+            "resource_note":"Exact parameter counts (router components inside specialists). AdamW estimate for one independent worker, excludes activations."}
+
+
 def _qwen3_estimate(spec):
     m=qwen3_config(spec["model"]);d=m["hidden_size"];hd=m["head_dim"]
     q=m["num_attention_heads"]*hd;kv=m["num_key_value_heads"]*hd
@@ -240,6 +271,7 @@ def estimate(spec):
     """Analytic exact counts for executable native shapes, no allocation."""
     m=spec["model"];d=m["d_model"];h=m["n_heads"];kv=m.get("n_kv_heads") or h
     if spec["backend"]==TRANSFORMERS and spec["topology"]=="dense":return _qwen3_estimate(spec)
+    if spec["backend"]==TRANSFORMERS and spec["model"]["arch_type"]=="flexolmo":return _flexolmo_estimate(spec)
     if spec["backend"]!=NATIVE or spec["topology"] in ("layer-moe","hybrid"):
         return {"trunk":None,"experts":[],"router":None,"total":None,"fp32_bytes":None,"adamw_fp32_bytes":None,
                 "reason":"No executable factory for this topology/backend; exact count unavailable"}
@@ -266,7 +298,8 @@ def estimate(spec):
 
 def plan(spec):
     reference=spec["backend"]==TRANSFORMERS and spec["topology"]=="dense" and spec["model"]["arch_type"]=="qwen3"
-    compatible=reference or spec["backend"]==NATIVE and spec["topology"] in ("trunk-expert","dense")
+    flex=spec["backend"]==TRANSFORMERS and spec["topology"]=="layer-moe" and spec["model"]["arch_type"]=="flexolmo"
+    compatible=flex or reference or spec["backend"]==NATIVE and spec["topology"] in ("trunk-expert","dense")
     if not compatible:
         return {"trainable":False,"strategy":None,"stages":[],"reason":"No verified partition/training strategy for this backend/topology. Preview only."}
     e=estimate(spec)
@@ -285,6 +318,13 @@ def plan(spec):
                  "optimizer":None,"dependencies":["trunk"]}}],
              "transfer_contract":{"version":1,"weights":"module-scoped","optimizer":"separate-future","identity":"sha256-content-addressing-future",
                                   "transport":"existing checkpoints, safetensors export and private swarm"}}
+    if flex:
+        stages=[{"id":"trunk","type":"trunk","label":"Pretrain public reference and seal router","operation":"fit_public_reference","depends_on":[],"trainable_modules":["trunk"],"frozen_modules":[],"parameters":e["trunk"],"artifact":"trunk","data_shard":0}]
+        for i,p in enumerate(e["experts"]):
+            stages.append({"id":f"expert{i}","type":"expert","label":f"Coordinated specialist {i}","operation":"fit_independent_pair","slot":i,"depends_on":["trunk"],"trainable_modules":[f"expert{i}",f"router_row{i}"],"frozen_modules":["trunk","public_router"],"parameters":p,"artifact":f"expert{i}","data_shard":i+1})
+        stages.append({"id":"merge","type":"merge","label":"Assemble router rows and specialists; evaluate","operation":"merge_without_training","depends_on":["trunk",*[f"expert{i}" for i in range(len(e["experts"]))]],"trainable_modules":[],"frozen_modules":["trunk",*[f"expert{i}" for i in range(len(e["experts"]))]],"parameters":0,"artifact":"merged","placement":"coordinator","optional":True})
+        return {"trainable":True,"strategy":"tns-flexolmo-coordinated-v1","stages":stages,"reason":"",
+                "transfer_contract":{"version":1,"weights":"public-anchor-plus-private-ffn-and-router","identity":"sha256-public-anchor","transport":"existing checkpoints, safetensors export and private swarm"}}
     stages=[{"id":"trunk","type":"trunk","depends_on":[],"trainable_modules":["trunk"],
                              "frozen_modules":[],"parameters":e["trunk"],"artifact":"trunk"}]
     for i,p in enumerate(e["experts"]):
@@ -316,7 +356,10 @@ def manifest(spec):
     if s["backend"]==NATIVE:
         out["resolved_components"]=resolve_components(s["model"],s["model"].get("components"))
     elif s["backend"]==TRANSFORMERS:
-        out["implementation"]={"class":"transformers.Qwen3ForCausalLM","version":TRANSFORMERS_VERSION,"config":qwen3_config(s["model"])}
+        if s["model"]["arch_type"]=="flexolmo":
+            out["implementation"]={"class":"transformers.FlexOlmoForCausalLM","version":TRANSFORMERS_VERSION,
+                                   "config":flexolmo_config(s["model"]),"coordination":{"method":"FlexOlmo-paper-3.3-adapted","reference":"one-expert-public-seed","router_init":"local-layer-activation-centroids","local_top_k":1,"merged_top_k":s["model"]["flex_top_k"],"negative_bias":True,"local_aux_balance":.01,"local_aux_z":.001,"adamw_betas":[.9,.95],"post_merge_training":False}}
+        else:out["implementation"]={"class":"transformers.Qwen3ForCausalLM","version":TRANSFORMERS_VERSION,"config":qwen3_config(s["model"])}
     return {**out,"manifest_sha256":digest(out)}
 
 
@@ -340,13 +383,13 @@ def profiles():
     base=from_training(config.default_training())
     modern=copy.deepcopy(base);modern["model"]["arch_type"]="modern"
     custom=copy.deepcopy(modern);custom["model"]["arch_type"]="custom"
-    out={"native-classic":("TNS Native Classic",base),"native-modern":("TNS Native Modern",modern),"native-custom":("TNS Custom Transformer",custom)}
+    out={"native-classic":("Legacy · TNS Native Classic",base),"native-modern":("Legacy · TNS Native Modern",modern),"native-custom":("Legacy · TNS Custom Transformer",custom)}
     for fam in sorted(HF_FAMILIES):
         hf={"model_type":fam,"hidden_size":512,"num_attention_heads":8,"num_hidden_layers":6,"max_position_embeddings":2048,"vocab_size":32000}
         out[f"hf-{fam}"]=(f"{fam} configuration template (preview)",import_hf(hf))
     dense=copy.deepcopy(modern);dense["topology"]="dense";dense["experts"]=[]
     dense["tokenizer"].update(type="bpe",vocab_size=8192);dense["model"]["vocab_size"]=8192
-    out["native-dense"]=("Native Dense Transformer",dense)
+    out["native-dense"]=("Legacy · Native Dense Transformer",dense)
     for ident,label,width,layers,heads,kv in (
         ("qwen3-dense-20m","Qwen3 Dense · 20M reference",384,8,6,2),
         ("qwen3-dense-95m","Qwen3 Dense · 95M reference",768,12,12,4),
@@ -355,6 +398,11 @@ def profiles():
         q["model"].update(arch_type="qwen3",d_model=width,n_layers=layers,n_heads=heads,
                           n_kv_heads=kv,ctx_len=512,ffn_mult=3,vocab_size=8192)
         out[ident]=(label,q)
+    flex=copy.deepcopy(dense);flex["backend"]=TRANSFORMERS;flex["topology"]="layer-moe"
+    flex["model"].update(arch_type="flexolmo",d_model=256,n_layers=6,n_heads=4,n_kv_heads=2,
+                         ctx_len=256,ffn_mult=3,vocab_size=8192,flex_top_k=2)
+    flex["experts"]=[{"name":"specialist0","width":768},{"name":"specialist1","width":768}]
+    out["flexolmo-coordinated"] = ("FlexOlmo · decentralized reference",flex)
     for topo in ("layer-moe","hybrid"):
         p=copy.deepcopy(custom);p["topology"]=topo
         out[f"native-{topo}-preview"]=(f"Native {topo} (preview)",p)

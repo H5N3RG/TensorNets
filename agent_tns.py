@@ -219,7 +219,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     # Architecture Studio: all operations use the coordinator's /api/arch resolver.
     {"id":"arch list","mode":"read","topic":"arch","aliases":(),
      "usage":"tns arch list",
-     "summary":"List built-in architecture profiles, saved definitions, registry components and active specification."},
+     "summary":"List reference Qwen3/FlexOlmo and legacy profiles, saved definitions, registry components and active specification."},
     {"id":"arch inspect","mode":"read","topic":"arch",
      "aliases":tuple("arch "+a for a,t in _ARCH_ALIASES.items() if t=="inspect"),
      "usage":"tns arch inspect [<id> | --spec '<JSON>']",
@@ -235,7 +235,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "details":"Inspect/export first, edit the full specification, then submit it inline."},
     {"id":"arch use","mode":"write","topic":"arch","aliases":(),
      "usage":"tns arch use <id> | --spec '<JSON>'",
-     "summary":"Activate a validated trainable architecture; no automatic training."},
+     "summary":"Activate a validated trainable architecture; use qwen3-dense-20m or flexolmo-coordinated as references. No automatic training."},
     # --- WRITE commands (approval-gated in Ask mode, executed directly in Auto mode) ---
     {
         "id": "start",
@@ -251,7 +251,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "runs",
         "aliases": (),
         "usage": "tns pipeline [--preset <name>] [--steps <n>] [--new-run] [--resume [<run_id>]] [--no-merge]",
-        "summary": "Run the selected native architecture plan: dense fit/export or trunk -> experts -> merge.",
+        "summary": "Run the selected plan: dense fit/export, coordinated FlexOlmo reference -> independent specialists -> assembly, or legacy trunk/expert.",
         "details": "Distributes experts automatically across enabled workers (1-worker sequential or multi-worker parallel). Cancel anytime with 'tns stop'.",
     },
     {

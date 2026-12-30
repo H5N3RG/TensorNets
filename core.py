@@ -222,7 +222,7 @@ class Trunk(nn.Module):
         super().__init__()
         m = _model_cfg(cfg)
         self.arch_type = m.get("arch_type", "classic")
-        if self.arch_type=="qwen3":raise ValueError("Create Qwen3 via ModelFactory, not native Trunk")
+        if self.arch_type in ("qwen3","flexolmo"):raise ValueError("Create reference models via ModelFactory, not native Trunk")
         self.d_model = m["d_model"]
         self.n_layers = m["n_layers"]
         self.n_heads = m["n_heads"]
@@ -327,6 +327,14 @@ class ModelFactory:
 
     def create(self,role,slot=None,accepted=None):
         t=self.training
+        if t["model"]["arch_type"]=="flexolmo":
+            import flexolmo_backend
+            if model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
+                raise RuntimeError(f"FlexOlmo requires transformers=={architecture.TRANSFORMERS_VERSION}")
+            if role=="trunk":return flexolmo_backend.Anchor(t["model"])
+            if role=="expert" and type(slot) is int and 0<=slot<len(t["experts"]):
+                return flexolmo_backend.Specialist(t["model"])
+            raise ValueError("FlexOlmo has only public reference, independent specialist, and assembly roles")
         if role=="trunk":
             if t["model"]["arch_type"]=="qwen3":return model_backends.ReferenceCausalLM(t["model"])
             return Trunk(t)
@@ -366,6 +374,10 @@ def baseline_parts(module, n_experts):
 
 
 def logits(trunk, x, experts=(), router=None):
+    import flexolmo_backend
+    if isinstance(trunk,flexolmo_backend.Anchor):
+        if router is not None:raise ValueError("FlexOlmo router rows are part of each specialist")
+        return trunk(x,experts)
     if isinstance(trunk,model_backends.ReferenceCausalLM):
         if experts or router is not None:raise ValueError("Reference dense models do not use TNS experts")
         return trunk(x)
@@ -447,9 +459,12 @@ def loss_of(fwd, data, size, rng, dev, ctx_len=CTX, precision="fp32"):
     x, y = batch(data, size, rng, dev, ctx_len=ctx_len)
     if precision in ("fp16", "bf16"):
         with autocast_context(dev, precision):
-            out = fwd(x).flatten(0, 1)
-        return F.cross_entropy(out.float(), y.flatten())
-    return F.cross_entropy(fwd(x).flatten(0, 1), y.flatten())
+            out = fwd(x)
+        pred, aux = out if isinstance(out,tuple) else (out,0)
+        return F.cross_entropy(pred.flatten(0,1).float(), y.flatten())+aux
+    out=fwd(x)
+    pred,aux=out if isinstance(out,tuple) else (out,0)
+    return F.cross_entropy(pred.flatten(0, 1), y.flatten())+aux
 
 
 @torch.no_grad()
@@ -485,7 +500,7 @@ def _cpu_opt_state(opt_state):
 def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
           ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None, precision="fp32",
           grad_accum_steps=1, warmup_steps=0, min_lr_ratio=1.0,
-          resume_meta=None, state_out=None):
+          resume_meta=None, state_out=None, betas=(0.9,0.999)):
     """Train params with optional AMP, Cosine+Warmup LR, Gradient Accumulation, and Resume."""
     params = list(params)
     grad_accum_steps = max(1, int(grad_accum_steps))
@@ -495,7 +510,7 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
     if note:
         print(note, flush=True)
     scaler = make_grad_scaler(dev, precision)
-    opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, betas=betas)
 
     start_step = 0
     best_val_loss = None
@@ -633,7 +648,7 @@ def verify_checkpoint_arch(meta, expected_training, label="checkpoint"):
 
     if manifest_hash is not None and manifest_hash!=architecture.manifest_for_training(expected_training)["manifest_sha256"]:
         raise ValueError(f"{label} architecture manifest mismatch")
-    if expected_training.get("model",{}).get("arch_type") in ("custom","qwen3") and not manifest_hash:
+    if expected_training.get("model",{}).get("arch_type") in ("custom","qwen3","flexolmo") and not manifest_hash:
         raise ValueError(f"{label} custom checkpoint requires an architecture manifest")
 
 
@@ -642,6 +657,7 @@ def unpack(m, raw, *, expected_training=None, label="checkpoint"):
     if expected_training is not None:
         verify_checkpoint_arch(meta, expected_training, label=label)
     m.load_state_dict(state)
+    if hasattr(m,"verify_identity"):m.verify_identity()
     return m
 
 

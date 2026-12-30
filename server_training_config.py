@@ -103,7 +103,7 @@ def _architecture_candidate(current, info, patch, *, legacy_runtime=None):
         t["preset"] = patch["preset"]
     same_tokenizer = all(t["tokenizer"][k] == current["tokenizer"][k] for k in ("type", "vocab_size"))
     t["tokenizer"]["path"] = current["tokenizer"]["path"] if same_tokenizer else ""
-    t["model"]["grad_checkpointing"] = current["model"]["grad_checkpointing"]
+    t["model"]["grad_checkpointing"] = False if t["model"]["arch_type"]=="flexolmo" else current["model"]["grad_checkpointing"]
     if isinstance(legacy_runtime, dict):
         # Compatibility for callers of /api/arch use that explicitly included
         # runtime fields, not for the unified Apply or partial specifications.

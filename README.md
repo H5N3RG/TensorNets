@@ -590,6 +590,48 @@ Executable profiles:
   Qwen3 snapshots preserve the exact upstream implementation/configuration
   in their manifest and the existing checkpoint, evaluation, inference and
   Safetensors contracts.
+- **FlexOlmo coordinated reference** (`flexolmo-coordinated`) is the
+  supported reference for asynchronous specialist training. It uses
+  [upstream Transformers FlexOlmo](https://huggingface.co/docs/transformers/model_doc/flex_olmo)
+  and the coordinated training principle in
+  [FlexOlmo §3.3](https://arxiv.org/abs/2507.07024), informed by
+  [Ai2's Apache-2.0 training/merge implementation](https://github.com/allenai/FlexOlmo)
+  (revision `65e9b46b43ecb6ae66995b9d97b375c4b4dfd70c`).
+  The profile is a small randomly initialized model (16,001,036 parameters
+  with two specialists and 8,192 BPE vocabulary entries); not the released
+  33B/37B checkpoint. No Hub or pretrained weights required.
+  - Public reference: train one FFN per layer, reserve corpus shard 0,
+    initialize each public router row from the public layer activations,
+    then seal the checkpoint with a SHA-256 identity.
+  - Private branch: initialize each specialist from the corresponding public
+    FFN. Optimize only its FFNs, per-layer router rows and nonpositive
+    routing biases on its own shard (slot + 1). The reference, embeddings,
+    attention, normalization, LM head and public router rows remain frozen.
+    Local top-1 uses the two competing experts, with load-balancing and
+    router z-loss; AdamW betas are (0.9, 0.95).
+  - Merge: validate each specialist, combine accepted FFNs/rows and perform
+    token-level sparse top-k dispatch within the existing decoder layers.
+    **No post-merge parameter optimization.** Export one portable TNS
+    Safetensors snapshot, including the public reference and selected
+    specialists; reject mismatched seed identities. A measured global
+    validation regression is logged as a warning, not advertised as an
+    improvement. Each worker uploads only its private module plus ordinary
+    resume optimizer state; there is no live gradient exchange.
+  - This is a lightweight TNS adaptation of the paper, not Ai2's distributed
+    OLMo-core training stack: it uses local layer-activation centroids rather
+    than GritLM embeddings, the existing TNS corpus shards (not automatically
+    domain-curated datasets), and existing evaluation/transport. Prepared
+    corpora need at least one tile for the public anchor and one per expert.
+    The reference runtime requires protocol 9 and pinned Transformers
+    5.27.1; CPU end-to-end tested, physical GPU training not yet verified.
+    TorchVulkan and gradient checkpointing are not enabled for this path.
+    Change model width, layer count, heads, FFN multiplier, vocabulary,
+    context, number/names of specialists and merged top-k through the
+    Architecture Studio. Specialist widths must match the reference FFN.
+  - Native classic/modern/custom/dense profiles are retained in the **Legacy /
+    preview** profile group to preserve historical runs and hashes; prefer
+    Qwen3 or FlexOlmo for new runs. No existing model or configuration is
+    automatically deleted or migrated.
 - **HF configuration templates/imports** (Llama, Mistral, Qwen2/Qwen3,
   GPT-2 and Mixtral) and native layer-MoE/hybrid topology templates
   are explicitly **preview-only**. The resolver validates declared dimensions,
@@ -606,12 +648,11 @@ describe module-scoped weights and resume-only optimizer state, but the
 existing checkpoint and private swarm transport has **not** yet been migrated
 to separate, content-addressed weight/optimizer shards.
 
-For a native dense run after activating a corpus:
+For a reference dense run after activating a corpus:
 
 ```bash
-tns arch use native-dense
-# Or choose an actual upstream random-init reference:
-# tns arch use qwen3-dense-20m
+tns arch use qwen3-dense-20m
+# Legacy compatibility: tns arch use native-dense
 tns worker set local --enabled --slots dense
 tns preflight
 tns start --type dense --node local --steps 100
@@ -627,6 +668,26 @@ backbone tensors and no expert or router tensors. The playground labels them
 as Dense model. Recipe keys `steps.trunk`, `lr.trunk`, and `batch_size.trunk`
 control dense pretraining; the panel hides unrelated expert/router settings.
 This is single-worker dense training for both native and upstream models, not distributed data-parallel or tensor-sharded training. A reference checkpoint is not a pretrained or instruction-tuned chatbot.
+
+For a coordinated FlexOlmo run, activate a sufficiently large corpus first.
+Select the built-in profile in Training Configuration, or use:
+
+```bash
+tns arch use flexolmo-coordinated
+tns worker set local --enabled --slots expert0
+tns preflight
+tns pipeline --steps 100
+# Or train public reference with --type trunk, each branch with --type expert,
+# then assemble with --type merge. No baseline/router-training stage exists.
+```
+
+A single worker can execute specialists sequentially; multiple eligible
+workers can train them concurrently. The reference must not change after
+specialists exist; use a new run to continue pretraining the reference.
+The fixed training strategy specifies which modules participate, which are
+frozen, shard assignment, loss terms and how checkpoints are assembled.
+Editable recipe settings such as learning rates, steps, micro-batches and
+accumulation remain separate from that strategy and from architecture shape.
 
 CLI / agent examples (the shell also supports `--file path.json`; chat
 uses inline JSON only):

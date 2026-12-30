@@ -34,11 +34,14 @@ class ReferenceCausalLM(nn.Module):
 
 def worker_error(training, node):
     """Require the reference runtime and a standard Torch device for this path."""
-    if training["model"]["arch_type"]!="qwen3":
+    arch=training["model"]["arch_type"]
+    if arch not in ("qwen3","flexolmo"):
         return None
     caps=node.get("capabilities") or {}
-    if node.get("protocol",1)<8 or caps.get("transformers_version")!=architecture.TRANSFORMERS_VERSION:
-        return f"Qwen3 requires an updated worker (protocol 8, transformers=={architecture.TRANSFORMERS_VERSION})"
+    label="FlexOlmo" if arch=="flexolmo" else "Qwen3"
+    protocol=9 if arch=="flexolmo" else 8
+    if node.get("protocol",1)<protocol or caps.get("transformers_version")!=architecture.TRANSFORMERS_VERSION:
+        return f"{label} requires an updated worker (protocol {protocol}, transformers=={architecture.TRANSFORMERS_VERSION})"
     if str(node.get("device","")).startswith("vulkan") or caps.get("backend")=="vulkan":
-        return "Qwen3 reference has no verified torchvulkan path; use CPU or a standard PyTorch accelerator"
+        return f"{label} reference has no verified torchvulkan path; use CPU or a standard PyTorch accelerator"
     return None

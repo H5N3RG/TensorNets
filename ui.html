@@ -372,9 +372,9 @@
     <div class="card arch-editor">
       <div class="arch-title"><h2>Architecture</h2><span id="arch-draft-pill" class="pill warn">Not analyzed</span></div>
       <div class="arch-field-grid">
-        <label>Backend<select id="arch-backend" data-arch-path="backend"><option value="tns-native">TNS Native</option><option value="transformers">Transformers · Qwen3</option><option value="huggingface">Hugging Face preview</option></select></label>
+        <label>Backend<select id="arch-backend" data-arch-path="backend"><option value="tns-native">TNS Native (Legacy)</option><option value="transformers">Transformers reference</option><option value="huggingface">Hugging Face preview</option></select></label>
         <label>Topology<select id="arch-topology" data-arch-path="topology"><option value="trunk-expert">Trunk → experts → router</option><option value="dense">Dense</option><option value="layer-moe">Layer MoE</option><option value="hybrid">Hybrid</option></select></label>
-        <label>Model profile<select id="arch-model-type" data-arch-path="model.arch_type"><option value="classic">Classic</option><option value="modern">Modern</option><option value="custom">Custom components</option><option value="qwen3">Qwen3 Dense</option></select></label>
+        <label>Model profile<select id="arch-model-type" data-arch-path="model.arch_type"><option value="classic">Classic</option><option value="modern">Modern</option><option value="custom">Custom components</option><option value="qwen3">Qwen3 Dense</option><option value="flexolmo">FlexOlmo coordinated MoE</option></select></label>
       </div>
       <p id="arch-backend-hint" class="small muted">Architecture execution is enabled only when the server confirms strategy compatibility.</p>
       <details class="advanced" open>
@@ -386,6 +386,7 @@
           <label>KV heads (optional)<input type="number" step="1" data-arch-path="model.n_kv_heads" placeholder="Auto"></label>
           <label>Context length<input type="number" step="1" data-arch-path="model.ctx_len"></label>
           <label>FFN multiplier<input type="number" step="any" data-arch-path="model.ffn_mult"></label>
+          <label id="flex-top-k-field" hidden>Active experts per token<input type="number" step="1" min="1" data-arch-path="model.flex_top_k"></label>
           <label>Tokenizer<select data-arch-path="tokenizer.type"><option value="byte">Byte</option><option value="bpe">BPE</option></select></label>
           <label>Vocabulary size<input type="number" min="256" max="1000000" step="1" data-arch-path="tokenizer.vocab_size"></label>
         </div>

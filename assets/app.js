@@ -535,8 +535,9 @@ function renderRunControls(s){
   if(!select)return;
   const previous=select.value;
   const dense=s.training?.experts?.length===0;
-  const reference=s.training?.model?.arch_type==='qwen3';
-  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&(dense||v.slot!==null)&&!v.busy&&!v.corpus_busy&&(!reference||((v.protocol||v.capabilities?.protocol)>=8&&v.capabilities?.transformers_version==='5.27.1'&&!String(v.device).startsWith('vulkan')&&v.capabilities?.backend!=='vulkan')));
+  const flex=s.training?.model?.arch_type==='flexolmo';
+  const reference=flex||s.training?.model?.arch_type==='qwen3';
+  const workers=Object.entries(s.nodes||{}).filter(([,v])=>v.online&&v.enabled&&(dense||v.slot!==null)&&!v.busy&&!v.corpus_busy&&(!reference||((v.protocol||v.capabilities?.protocol)>=(flex?9:8)&&v.capabilities?.transformers_version==='5.27.1'&&!String(v.device).startsWith('vulkan')&&v.capabilities?.backend!=='vulkan')));
   // Use registered names to identify queued work (not a worker-supplied label).
   const available=workers.filter(([n])=>!s.queued[n]);
   setHtmlIfChanged(select,available.length?available.map(([n,v])=>`<option value="${esc(n)}">${esc(workerLabel(n))}${dense?' · Dense':' · slot '+esc(v.slot)}</option>`).join(''):'<option value="">No eligible worker</option>');
@@ -544,8 +545,8 @@ function renderRunControls(s){
   const active=!!(s.roles?.coordinator&&s.corpus_ready&&!s.merge_running&&s.pipeline?.status!=='running');
   for(const btn of document.querySelectorAll('[data-training-stage]')){
     const stage=btn.dataset.trainingStage;
-    btn.hidden=dense&&stage!=='trunk';
-    if(stage==='trunk')btn.textContent=dense?'Train dense model':'Train trunk';
+    btn.hidden=(dense&&stage!=='trunk')||(flex&&stage==='baseline');
+    if(stage==='trunk')btn.textContent=dense?'Train dense model':flex?'Train public reference':'Train trunk';
     btn.disabled=btn.hidden||!active||!select.value||(stage==='expert'&&!s.files.includes('trunk'));
   }
   $('merge').textContent=dense?'Evaluate & export Safetensors':'Evaluate & merge experts';
@@ -567,6 +568,7 @@ async function start(type,node) {
       if(steps!==null)body.steps=steps;
       if($('resume-active-run').checked)body.resume=true;
     }
+    status.textContent='Submitting '+type+'…';
     const result=await api('/api/start',body);
     status.textContent='Submitted '+type+(result.run_id?' · '+result.run_id:'')+'.';
     tick()
@@ -1377,11 +1379,12 @@ function jobStageModel(j,d){
     index=Math.max(j.status==='running'?1:0,rank(phase),...[...codes].map(rank));
     if(j.checkpoint_committed)index=Math.max(index,5);
   }else if(j.kind==='merge'){
-    labels=['Evaluate experts','Router (if needed)','Validate','Export','Finished'];
+    const coordinated=codes.has('assembly')||j.strategy==='tns-flexolmo-coordinated-v1';
+    labels=['Evaluate experts',coordinated?'Assemble experts':'Router (if needed)','Validate','Export','Finished'];
     if(j.dense)labels=['Prepare','Validate','Export','Finished'];
-    const m=j.dense?{evaluation_start:0,validation_start:1,export_start:2,export_done:3}:{evaluation_start:0,expert_gate:0,router_start:1,step:1,validation_start:2,export_start:3,export_done:4};
+    const m=j.dense?{evaluation_start:0,validation_start:1,export_start:2,export_done:3}:{evaluation_start:0,expert_gate:0,router_start:1,assembly:1,step:1,validation_start:2,export_start:3,export_done:4};
     index=Math.max(0,...[...codes].map(c=>m[c]??0),/export/i.test(phase)?labels.length-2:/validat/i.test(phase)?labels.length-3:/router/i.test(phase)&&!j.dense?1:0);
-    if(!j.dense&&!codes.has('router_start')&&index>1)skip=[1];
+    if(!j.dense&&!coordinated&&!codes.has('router_start')&&index>1)skip=[1];
   }else if(j.kind==='pipeline'){
     labels=[...(!j.experts_only?[j.dense?'Dense training':'Trunk training']:[]),...(j.experts||j.experts_only||phase==='experts'?['Experts'+(j.experts?' ('+j.experts+')':'')]:[]),...(!j.no_merge?['Evaluate & export']:[]),'Finished'];
     if(phase==='experts')index=labels.findIndex(l=>l.startsWith('Experts'));
@@ -1559,7 +1562,7 @@ function slotOptions(s,selected) {
   return ex.map((e,i)=>`<option value="${i}" ${selected===i?'selected':''}>${i} · ${esc(e.name)} · width ${esc(e.width)}</option>`).join('')
 }
 function trainingSpec(t){
-  return structuralSpec({schema_version:1,backend:t.model?.arch_type==='qwen3'?'transformers':'tns-native',topology:t.experts?.length===0?'dense':'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
+  return structuralSpec({schema_version:1,backend:['qwen3','flexolmo'].includes(t.model?.arch_type)?'transformers':'tns-native',topology:t.model?.arch_type==='flexolmo'?'layer-moe':t.experts?.length===0?'dense':'trunk-expert',model:clone(t.model||{}),tokenizer:clone(t.tokenizer||{}),experts:clone(t.experts||[])})
 }
 function recipeFromTraining(t){
   const hyperparameters=clone(t.hyperparameters||{});
@@ -1605,7 +1608,9 @@ function renderRecipe(){
   if(!schema||!trainingRecipe)return;
   const fields=(schema.fields||[]).filter(f=>(f.section==='hyperparameters'&&!['training.hyperparameters.train_val_split','training.hyperparameters.seed'].includes(f.key))||f.key==='training.model.grad_checkpointing');
   const dense=archStudio.draft?.topology==='dense'&&['tns-native','transformers'].includes(archStudio.draft?.backend);
-  const stages=dense?['trunk']:['trunk','expert','router','baseline'];
+  const flex=archStudio.draft?.model?.arch_type==='flexolmo';
+  if(flex)trainingRecipe.model.grad_checkpointing=false;
+  const stages=dense?['trunk']:flex?['trunk','expert']:['trunk','expert','router','baseline'];
   const stageKeys=new Set();
   $('training-stage-fields').innerHTML=stages.map(stage=>{
     const row=['steps','lr','batch_size'].map(key=>{
@@ -1615,7 +1620,7 @@ function renderRecipe(){
     }).join('');
     return `<fieldset class="training-stage"><legend>${dense?'Dense pretraining':stage[0].toUpperCase()+stage.slice(1)}</legend><div class="arch-field-grid">${row}</div></fieldset>`
   }).join('');
-  $('training-hyper').innerHTML=fields.filter(f=>!stageKeys.has(f.key)&&!/^training\.hyperparameters\.(steps|lr|batch_size)\./.test(f.key)).map(f=>trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)))).join('');
+  $('training-hyper').innerHTML=fields.filter(f=>(!flex||f.key!=='training.model.grad_checkpointing')&&!stageKeys.has(f.key)&&!/^training\.hyperparameters\.(steps|lr|batch_size)\./.test(f.key)).map(f=>trainingInputFor(f,archGet(trainingRecipe,recipePath(f.key)))).join('');
   archRenderButtons()
 }
 function renderPresets(){
@@ -4027,7 +4032,7 @@ function archRenderButtons(){
   $('arch-create').disabled=archStudio.busy||!draft||!saving||saved;
   $('arch-edit').disabled=archStudio.busy||!draft||!saving||!saved;
   $('arch-use').disabled=archStudio.busy||!trainingRecipe||!current||archStudio.analysis?.valid!==true||archStudio.analysis?.plan?.trainable!==true;
-  $('arch-add-expert').disabled=archStudio.busy||!draft||archStudio.draft?.backend!=='tns-native'||archStudio.draft?.topology==='dense'||(archStudio.draft.experts?.length||0)>=64;
+  $('arch-add-expert').disabled=archStudio.busy||!draft||(archStudio.draft?.backend!=='tns-native'&&archStudio.draft?.model?.arch_type!=='flexolmo')||archStudio.draft?.topology==='dense'||(archStudio.draft.experts?.length||0)>=64;
   $('training-preset').disabled=archStudio.busy;
   $('training-recipe').querySelectorAll('input,select').forEach(el=>el.disabled=archStudio.busy||!trainingRecipe);
   $('arch-save-info').textContent=saved?'Saved profile '+saved.id+(saved.revision!=null?' · revision '+saved.revision:'')+'. Save new revision to preserve past versions.':'Choose an unused registry ID to save an architecture (including an imported JSON draft). This does not apply the configuration.';
@@ -4042,7 +4047,7 @@ function archRenderButtons(){
   });
   $('arch-json').disabled=archStudio.busy;
   $('arch-save-id').disabled=archStudio.busy;
-  $('arch-studio-experts').querySelectorAll('input,button').forEach(el=>el.disabled=archStudio.busy||archStudio.draft?.backend!=='tns-native'||(el.tagName==='BUTTON'&&archStudio.draft?.topology==='trunk-expert'&&archStudio.draft?.experts?.length<=1));
+  $('arch-studio-experts').querySelectorAll('input,button').forEach(el=>el.disabled=archStudio.busy||(archStudio.draft?.backend!=='tns-native'&&archStudio.draft?.model?.arch_type!=='flexolmo')||(el.tagName==='BUTTON'&&['trunk-expert','layer-moe'].includes(archStudio.draft?.topology)&&archStudio.draft?.experts?.length<=1)||(archStudio.draft?.model?.arch_type==='flexolmo'&&el.type==='number'));
 }
 function archRenderCatalog(){
   const container=$('arch-catalog-body');container.replaceChildren();
@@ -4057,7 +4062,7 @@ function archRenderCatalog(){
 function archRenderRegistry(){
   const container=$('arch-registry');container.replaceChildren();
   let total=0;
-  for(const [group,entries] of [['Built-in profiles',archStudio.registry?.profiles||[]],['Saved architectures',archStudio.registry?.saved||[]]]){
+  for(const [group,entries] of [['Reference architectures',(archStudio.registry?.profiles||[]).filter(p=>p.backend==='transformers')],['Saved architectures',archStudio.registry?.saved||[]],['Legacy / preview',(archStudio.registry?.profiles||[]).filter(p=>p.backend!=='transformers')]]){
     container.append(archNode('div',group,'arch-registry-heading'));
     if(!entries.length)container.append(archNode('span','None yet','small muted'));
     for(const entry of entries){
@@ -4088,8 +4093,10 @@ function archRenderFields(){
     }else el.value=value==null?'':String(value);
   }
   $('arch-component-hint').textContent=archStudio.draft.model?.arch_type==='custom'?'Component values are independent. Empty values use the server resolver defaults. Set per-layer layer_overrides in Source JSON.':'Select Custom components to edit the component choices independently.';
-  $('arch-backend-hint').textContent=archStudio.draft.backend==='transformers'?'Official Qwen3 implementation, randomly initialized; standalone dense training. Dimensions and tokenizer are editable.':archStudio.draft.backend==='tns-native'?'Execution is enabled only when the server confirms strategy compatibility.':'External-backend specifications can be inspected and saved. They will be rejected for training until a compatible backend/strategy is registered.';
-  $('arch-expert-details').hidden=archStudio.draft.backend==='transformers';
+  const flex=archStudio.draft.model?.arch_type==='flexolmo';
+  $('flex-top-k-field').hidden=!flex;
+  $('arch-backend-hint').textContent=flex?'FlexOlmo: train one public reference, then one independent expert per shard. Router rows merge without global training. Expert FFN width follows the reference.':archStudio.draft.backend==='transformers'?'Official Qwen3 implementation, randomly initialized; standalone dense training. Dimensions and tokenizer are editable.':archStudio.draft.backend==='tns-native'?'Execution is enabled only when the server confirms strategy compatibility.':'External-backend specifications can be inspected and saved. They will be rejected for training until a compatible backend/strategy is registered.';
+  $('arch-expert-details').hidden=archStudio.draft.backend==='transformers'&&!flex;
   $('arch-component-details').hidden=archStudio.draft.backend==='transformers';
   archRenderExperts();
   archRenderButtons()
@@ -4118,7 +4125,7 @@ function archRenderExperts(){
     }
     const remove=archNode('button','Remove');remove.type='button';remove.setAttribute('aria-label','Remove expert '+(index+1));
     remove.onclick=()=>{
-      try{const draft=archReadDraft();draft.experts.splice(index,1);archWriteDraft(draft);archSetDraftDirty();archStatus('Expert removed from the draft.')}catch(e){archStatus(e.message,true)}
+      try{const draft=archReadDraft();draft.experts.splice(index,1);if(draft.model?.arch_type==='flexolmo')draft.model.flex_top_k=Math.min(draft.model.flex_top_k,draft.experts.length+1);archWriteDraft(draft);archSetDraftDirty();archStatus('Expert removed from the draft.')}catch(e){archStatus(e.message,true)}
     };
     row.append(remove);container.append(row)
   })
@@ -4191,7 +4198,7 @@ function archRenderModelDiagram(result){
   const host=$('arch-model-diagram'),button=$('arch-download-svg'),note=$('arch-diagram-note');
   host.replaceChildren();host.classList.remove('is-updating');host.setAttribute('aria-busy','false');button.disabled=true;
   const manifest=result?.manifest,m=manifest?.spec?.model;
-  const q=manifest?.implementation?.config,c=manifest?.resolved_components;
+  const q=manifest?.implementation?.config,c=manifest?.resolved_components,flex=m?.arch_type==='flexolmo';
   if(!m || (!q&&!c) || !manifest?.plan?.trainable){
     note.textContent=result?'Only validated executable graphs have structural diagrams. Preview metadata is not an implemented model.':'Live diagram updates when architecture parameters change.';
     return;
@@ -4200,7 +4207,7 @@ function archRenderModelDiagram(result){
   const el=(name,attrs={},label)=>{const n=document.createElementNS(ns,name);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(label!=null)n.textContent=String(label);return n};
   svg.setAttribute('xmlns',ns);svg.setAttribute('role','img');svg.setAttribute('aria-label','Resolved model architecture');
   svg.setAttribute('font-family','system-ui,sans-serif');
-  svg.append(el('title',{},'Resolved '+(q?'Qwen3':'TNS '+m.arch_type)+' model architecture'));
+  svg.append(el('title',{},'Resolved '+(flex?'FlexOlmo':q?'Qwen3':'TNS '+m.arch_type)+' model architecture'));
   const defs=el('defs');const mk=el('marker',{id:'tns-model-arrow',markerWidth:6,markerHeight:6,refX:5,refY:3,orient:'auto'});mk.append(el('path',{d:'M0 0 L6 3 L0 6 Z',fill:'#52645e'}));defs.append(mk);svg.append(defs);
   const bg=el('rect',{x:0,y:0,width:W,rx:14,fill:'#f7faf8'});svg.append(bg);
   let y=18;
@@ -4211,7 +4218,7 @@ function archRenderModelDiagram(result){
   function residual(start){const yy=y+11;svg.append(el('path',{d:`M ${X} ${start} H 26 V ${yy} H ${X-11}`,fill:'none',stroke:'#60736c','stroke-width':1.4,'marker-end':'url(#tns-model-arrow)'}));line(X,y,X,yy-9,false);svg.append(el('circle',{cx:X,cy:yy,r:9,fill:'#ffffff',stroke:'#60736c'}));label(X,yy+4,'+',12,700);y=yy+9}
   const human=n=>Number(n).toLocaleString('en-US');
   const normName=v=>v==='rmsnorm'?'RMSNorm':'LayerNorm';
-  box(q?'Qwen3 Dense · official':'TNS '+m.arch_type+' · '+manifest.spec.topology,null,'#d9ebdf',310);arrow();
+  box(flex?'FlexOlmo · coordinated layer MoE':q?'Qwen3 Dense · official':'TNS '+m.arch_type+' · '+manifest.spec.topology,null,'#d9ebdf',310);arrow();
   box('Input token IDs','Context ≤ '+human(m.ctx_len));arrow();
   box('Token embeddings',human(m.vocab_size)+' × '+human(m.d_model),'#e1e9fa');arrow();
   if(c?.position_encoding==='learned'){box('Learned position embeddings','Add '+human(m.ctx_len)+' × '+human(m.d_model),'#f8ead2');arrow()}
@@ -4224,19 +4231,19 @@ function archRenderModelDiagram(result){
   for(const g of groups){
     const l=g.layer,top=y,frame=el('rect',{x:12,y:top,width:W-24,rx:10,fill:'none',stroke:'#789188','stroke-dasharray':'5 4'});
     svg.append(frame);y+=21;label(X,y,'Layer '+g.first+(g.count>1?'–'+(g.first+g.count-1)+'  × '+g.count:''),12,700);y+=10;
-    const skip1=y;box(normName(l.normalization),null,'#f8ead2');arrow();
+    const skip1=y;if(!flex){box(normName(l.normalization),null,'#f8ead2');arrow()}
     const kv=q?q.num_key_value_heads:l.attention==='fused_qkv'?m.n_heads:m.n_kv_heads||m.n_heads;
     box(l.attention==='fused_qkv'?'Fused QKV projection':'Q / K / V projections','Q '+m.n_heads+' heads · K/V '+kv+' · head '+(m.d_model/m.n_heads),'#e1e9fa');arrow();
-    if(q){box('Q/K headwise RMSNorm',null,'#f8ead2');arrow()}
+    if(q){box(flex?'Q/K projection RMSNorm':'Q/K headwise RMSNorm',null,'#f8ead2');arrow()}
     if(q||c?.position_encoding==='rope'){box('RoPE on Q and K',q?'θ '+human(q.rope_parameters.rope_theta):'θ '+human(c.rope_theta)+' · scale '+c.rope_scale,'#f8ead2');arrow()}
-    box(kv===m.n_heads?'Causal self-attention':'Grouped-query causal attention','SDPA · output projection','#f5eecf');residual(skip1);arrow();
-    const skip2=y;box(normName(l.normalization),null,'#f8ead2');arrow();
-    box(l.activation==='swiglu'?'SwiGLU gated MLP':String(l.activation).toUpperCase()+' MLP',human(m.d_model)+' → '+human(l.ffn_hidden)+' → '+human(m.d_model),'#e5e3fa');residual(skip2);
+    box(kv===m.n_heads?'Causal self-attention':'Grouped-query causal attention','SDPA · output projection','#f5eecf');if(flex){arrow();box('Post-attention RMSNorm',null,'#f8ead2')}residual(skip1);arrow();
+    const skip2=y;if(!flex){box(normName(l.normalization),null,'#f8ead2');arrow()}else{box('Token router','Frozen public row + specialist rows','#f5eecf');arrow()}
+    box(flex?'Public FFN + '+manifest.spec.experts.length+' specialist FFNs':l.activation==='swiglu'?'SwiGLU gated MLP':String(l.activation).toUpperCase()+' MLP',human(m.d_model)+' → '+human(l.ffn_hidden)+' → '+human(m.d_model),'#e5e3fa');if(flex){arrow();box('Top-'+m.flex_top_k+' weighted experts','Post-feedforward RMSNorm','#f8ead2')}residual(skip2);
     y+=12;frame.setAttribute('height',y-top);arrow();
   }
   box(q?'Final RMSNorm':normName(c.normalization),null,'#f8ead2');arrow();
   const experts=manifest.spec.experts||[];
-  if(experts.length){
+  if(experts.length&&!flex){
     const widths=experts.map(e=>e.width);
     box('Residual expert branches',experts.length+' × MLP · width '+(widths.length>4?Math.min(...widths)+'–'+Math.max(...widths):widths.join(', ')),'#e5e3fa');arrow();
     box(experts.length>1?'Softmax router + residual sum':'Expert residual addition','All accepted experts evaluated','#f5eecf');arrow();
@@ -4347,6 +4354,10 @@ function archUpdateNumberDraft(el){
   if(archGet(draft,path)===value)return;
   archSet(draft,path,value);
   if(path==='tokenizer.vocab_size')archSet(draft,'model.vocab_size',value);
+  if(draft.model?.arch_type==='flexolmo'&&['model.d_model','model.ffn_mult'].includes(path)){
+    for(const expert of draft.experts)expert.width=draft.model.d_model*draft.model.ffn_mult;
+    for(const cell of $('arch-studio-experts').querySelectorAll('input[type="number"]'))cell.value=draft.model.d_model*draft.model.ffn_mult;
+  }
   archWriteDraft(draft,false);
   archSetDraftDirty();archStatus('Specification changed. Analyze to validate.');
 }
@@ -4364,9 +4375,9 @@ $('page-training').addEventListener('change',e=>{
     if(path.startsWith('model.components.')&&value==='')value=undefined;
     else if(path.startsWith('model.components.')&&['true','false'].includes(value))value=value==='true';
     if(path==='backend'&&value==='transformers'){
-      draft.topology='dense';draft.experts=[];draft.model.arch_type='qwen3';delete draft.model.components;
-    }else if(path==='backend'&&value==='tns-native'&&draft.model.arch_type==='qwen3'){
-      draft.model.arch_type='modern';
+      draft.topology='dense';draft.experts=[];draft.model.arch_type='qwen3';delete draft.model.components;delete draft.model.flex_top_k;
+    }else if(path==='backend'&&value==='tns-native'&&['qwen3','flexolmo'].includes(draft.model.arch_type)){
+      draft.model.arch_type='modern';draft.topology=draft.experts.length?'trunk-expert':'dense';delete draft.model.flex_top_k;
     }else if(path==='model.arch_type'&&value==='qwen3'){
       draft.backend='transformers';draft.topology='dense';draft.experts=[];delete draft.model.components;
     }
@@ -4416,7 +4427,7 @@ $('arch-import-file').onchange=async e=>{
   }catch(err){archStatus(err.message,true)}
 };
 $('arch-add-expert').onclick=()=>{
-  try{const draft=archReadDraft();if(!Array.isArray(draft.experts))draft.experts=[];draft.experts.push({name:'expert'+draft.experts.length,width:128});archWriteDraft(draft);archSetDraftDirty();archStatus('Added an expert to the draft.')}catch(e){archStatus(e.message,true)}
+  try{const draft=archReadDraft();if(!Array.isArray(draft.experts))draft.experts=[];draft.experts.push({name:'expert'+draft.experts.length,width:draft.model?.arch_type==='flexolmo'?draft.model.d_model*draft.model.ffn_mult:128});archWriteDraft(draft);archSetDraftDirty();archStatus('Added an expert to the draft.')}catch(e){archStatus(e.message,true)}
 };
 $('arch-save-id').addEventListener('input',archRenderButtons);
 $('arch-load-active').onclick=()=>archLoadProfile(null);

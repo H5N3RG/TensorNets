@@ -92,7 +92,7 @@ def test_unbounded_persisted_file_cursor(tmp_path,monkeypatch):
     assert config.validate_training(t)["corpus"]["token_budget"]==20_000_000_000
 
 
-@pytest.mark.parametrize("dense",[False,True,"qwen3"])
+@pytest.mark.parametrize("dense",[False,True,"qwen3","flexolmo"])
 def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch,dense):
     import time
     import os
@@ -105,8 +105,11 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     import corpus_tokens
     import tokenizer
     import node
+    import architecture
     qwen=dense=="qwen3"
-    proto=8 if qwen else 7 if dense else 6
+    flex=dense=="flexolmo"
+    dense=bool(dense) and not flex
+    proto=9 if flex else 8 if qwen else 7 if dense else 6
     caps={"protocol":proto,"transformers_version":core.model_backends.transformers_version()}
     coord=tmp_path/"coord";coord.mkdir()
     run=coord/"run";run.mkdir()
@@ -120,6 +123,9 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     if dense:
         cfg["training"]["experts"]=[]
         cfg["training"]["model"]["arch_type"]="qwen3" if qwen else "modern"
+    if flex:
+        cfg["training"]["model"].update(arch_type="flexolmo",flex_top_k=2)
+        for exp in cfg["training"]["experts"]:exp["width"]=128
     cfg["workers"]={"worker":{"enabled":True,"slot":None if dense else 0}}
     cfg["roles"]["coordinator"]=True
     cfg["training"]=config.validate_training(cfg["training"])
@@ -134,6 +140,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     monkeypatch.setattr(server_state,"merge_running",False)
     monkeypatch.setattr(server_state,"pipeline",None)
     origin,spec,raw=make_origin(monkeypatch)
+    if flex:spec=cb.validate_spec({**spec,"target_bytes":2_500_000})
     import prepared_peer, corpus_worker
     real_plan=server_corpus.discover_plan
     monkeypatch.setattr(server_corpus,"discover_plan",lambda spec,**kw:real_plan(spec,fetcher_factory=factory(origin),**kw))
@@ -174,7 +181,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     assert abs(training["hyperparameters"]["train_val_split"]-.9)<1e-8 and training["hyperparameters"]["seed"]==27
     assert training["corpus"]["source"]=="prepared"
     token=tokenizer.ByteTokenizer()
-    manifest=corpus_tokens.build_manifest(training,token.sha256(),0,1 if dense else 2)
+    manifest=corpus_tokens.build_manifest(training,token.sha256(),0,architecture.data_shard_count(training))
     # Start/dispatch creates the canonical run manifest authorizing internal tile requests.
     if dense:
         if qwen:
@@ -250,6 +257,39 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
         resumed=client.post("/api/poll",headers=headers,json={"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu"}).json["job"]
         assert resumed["resume"] and resumed["slot"] is None
         node.run(resumed)
+    if flex:
+        import inference,torch
+        assert job["dataset_manifest"]["shard_index"]==0 and job["dataset_manifest"]["shard_count"]==3
+        done=client.post("/api/job-done",headers=headers,json={"name":"worker","job_id":job["job_id"],"event_id":job["event_id"]})
+        assert done.status_code==200,done.data
+        anchor=run/rid/"trunk.pt"
+        original=anchor.read_bytes()
+        for slot in (0,1):
+            result,code=server_training.enqueue_training_job({"type":"expert","node":"worker","slot":slot,"steps":3})
+            assert code==200,result
+            exp_job=client.post("/api/poll",json={"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu"},headers=headers).json["job"]
+            assert exp_job["dataset_manifest"]["shard_index"]==slot+1 and exp_job["dataset_manifest"]["shard_count"]==3
+            node.run(exp_job)
+            done=client.post("/api/job-done",headers=headers,json={"name":"worker","job_id":exp_job["job_id"],"event_id":exp_job["event_id"]})
+            assert done.status_code==200,done.data
+            assert anchor.read_bytes()==original
+            assert (run/rid/f"expert{slot}.pt").is_file()
+        # Merge via real coordinator, including Safetensors + evaluation.
+        def forbidden_train(*args,**kwargs):raise AssertionError("FlexOlmo merge attempted post-training")
+        monkeypatch.setattr(core,"train",forbidden_train)
+        res=client.post("/api/start",headers=headers,json={"type":"merge"})
+        assert res.status_code==200,res.data
+        until=time.monotonic()+30
+        while time.monotonic()<until and server_state.merge_running:time.sleep(.03)
+        assert not server_state.merge_running
+        assert (run/rid/"merged.safetensors").is_file(),server_state.result
+        assert server_training.load_run_eval(rid)["val_losses"]["merged"]>0
+        tr,ex,router,slots=inference.load_variant(run/rid,"merged")
+        assert router is None
+        assert core.logits(tr,torch.tensor([[1,2,3]]),ex).shape==(1,3,512)
+        assert inference.generate(run/rid,"merged","Test",max_bytes=4,temperature=0)["generated_tokens"]>0
+        assert client.post("/api/start",headers=headers,json={"type":"baseline","node":"worker","steps":1}).status_code==400
+        assert client.post("/api/start",headers=headers,json={"type":"trunk","node":"worker","resume_run_id":rid,"steps":1}).status_code==400
     peer.close()
     checkpoint=run/rid/"trunk.pt"
     assert checkpoint.is_file()

@@ -57,8 +57,11 @@ def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=
     n_experts = len(t["experts"])
     if len(slots) != len(experts) or len(set(slots)) != len(slots) or any(type(s) is not int or not 0 <= s < n_experts for s in slots):
         raise ValueError("Invalid expert slots")
-    if bool(router is not None) != (len(slots) > 1):
+    if bool(router is not None) != (len(slots) > 1 and t["model"]["arch_type"]!="flexolmo"):
         raise ValueError("Router does not match the number of experts")
+    if t["model"]["arch_type"]=="flexolmo":
+        trunk.verify_identity()
+        for exp in experts:trunk.verify_specialist(exp)
     tensors = {}
     for prefix, module in [("trunk", trunk), *((f"experts.{s}", e) for s, e in zip(slots, experts)), *([("router", router)] if router is not None else [])]:
         tensors.update({f"{prefix}.{k}": v.detach().cpu().contiguous() for k, v in module.state_dict().items()})
@@ -87,7 +90,7 @@ def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=
             os.unlink(temp)
     return {
         "expert_slots": slots,
-        "parameters": sum(v.numel() for v in tensors.values()),
+        "parameters": sum(p.numel() for module in [trunk,*experts,*([router] if router is not None else [])] for p in module.parameters()),
         "bytes": path.stat().st_size,
         "arch_hash": ah,
         "run_id": run_id or "",
@@ -124,7 +127,7 @@ def load_merged_with_meta(path, expected_training=None):
             or any(type(s) is not int or not 0 <= s < n_experts for s in slots)
             or len(set(slots)) != len(slots)
             or type(has_router) is not bool
-            or has_router != (len(slots) > 1)
+            or has_router != (len(slots) > 1 and snap_training["model"]["arch_type"]!="flexolmo")
         ):
             raise ValueError("Invalid snapshot metadata")
         expected = set()
@@ -139,11 +142,14 @@ def load_merged_with_meta(path, expected_training=None):
             return module.eval().requires_grad_(False)
 
         pinned=json.loads(meta["architecture_manifest"]) if "architecture_manifest" in meta else None
-        if snap_training["model"]["arch_type"]=="qwen3" and pinned is None:raise ValueError("Qwen3 snapshot requires a pinned architecture manifest")
+        if snap_training["model"]["arch_type"] in ("qwen3","flexolmo") and pinned is None:raise ValueError("Reference snapshot requires a pinned architecture manifest")
         factory=core.ModelFactory(snap_training,pinned)
         trunk=restore("trunk",factory.create("trunk"))
         experts=[restore(f"experts.{s}",factory.create("expert",s)) for s in slots]
         router=restore("router",factory.create("router",accepted=len(slots))) if has_router else None
+        if snap_training["model"]["arch_type"]=="flexolmo":
+            trunk.verify_identity()
+            for exp in experts:trunk.verify_specialist(exp)
         if set(f.keys()) != expected:
             raise ValueError("Snapshot contains unexpected weights")
     return trunk, experts, router, slots, snap_training, meta

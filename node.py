@@ -28,7 +28,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 8
+PROTOCOL = 9
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -274,10 +274,10 @@ def run(job):
     training = config.validate_training(job["training"]) if job.get("training") else config.default_training()
     run_id = job.get("run_id")
     pinned=job.get("architecture_manifest")
-    if (training["model"]["arch_type"]=="custom" or not training["experts"]) and pinned is None:
+    if (training["model"]["arch_type"] in ("custom","flexolmo") or not training["experts"]) and pinned is None:
         raise ValueError("Custom or dense architecture requires a pinned architecture manifest")
-    if training["model"]["arch_type"]=="qwen3" and str(dev).startswith("vulkan"):
-        raise ValueError("Qwen3 reference has no verified Vulkan path; use CPU or standard Torch accelerator")
+    if training["model"]["arch_type"] in ("qwen3","flexolmo") and str(dev).startswith("vulkan"):
+        raise ValueError("Reference model has no verified Vulkan path; use CPU or standard Torch accelerator")
     factory=core.ModelFactory(training,manifest=pinned)
     stage_id=f"expert{slot}" if t=="expert" else t
     stage=next((x for x in factory.plan["stages"] if x["id"]==stage_id and x["type"]==t),None)
@@ -317,8 +317,11 @@ def run(job):
     warmup = hp.get("warmup_steps", 0)
     min_lr_ratio = hp.get("min_lr_ratio", 1.0)
 
+    import flexolmo_backend
+    flex=mcfg["arch_type"]=="flexolmo"
+    betas=(.9,.95) if flex else (.9,.999)
     shard = job.get("shard")
-    shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else max(1,n_experts)
+    shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else architecture.data_shard_count(training)
     dataset_manifest = job.get("dataset_manifest")
     if isinstance(dataset_manifest, dict) and dataset_manifest.get("schema")==1:
         if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
@@ -371,7 +374,7 @@ def run(job):
                 bulk_cache_dir=Path(config.ROOT)/".tensornets"/"dataset_cache",
                 bulk_fetch=acquire_bulk,prepared_fetch=fetch_prepared)
             return streamer.materialize_tokens(ctx_len=ctx_len)
-        if t in ("trunk", "baseline"):
+        if t in ("trunk", "baseline") and not flex:
             sh = [materialize(i) for i in range(int(dataset_manifest["shard_count"]))]
             all_train = core.join_shards(x for x, _ in sh)
         else:
@@ -398,7 +401,7 @@ def run(job):
                 corpus_data = raw_corpus
 
         sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
-        all_train = core.join_shards(x for x, _ in sh)
+        all_train = sh[0 if t=="trunk" else architecture.specialist_shard(training,slot)][0] if flex else core.join_shards(x for x, _ in sh)
 
     training_started = time.monotonic()
     batch_size = hp["batch_size"][t]
@@ -426,30 +429,35 @@ def run(job):
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
+            if flex:m.verify_identity()
         core.train(
             m.parameters(), lambda x: factory.forward(m,x), all_train, job["steps"], dev, report,
             lr=hp["lr"]["trunk"], size=hp["batch_size"]["trunk"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
-            resume_meta=resume_meta, state_out=train_state,
+            resume_meta=resume_meta, state_out=train_state, betas=betas,
         )
+        if flex:m.seal(flexolmo_backend.calibration_batches(all_train,ctx_len,dev,seed))
     elif t == "expert":
         trunk_raw = fetch_artifact('trunk', trunk_path)
         trunk = core.unpack(factory.create("trunk"), trunk_raw, expected_training=training, label="trunk.pt").to(dev).eval().requires_grad_(False)
-        shard_index = shard["index"] if isinstance(shard, dict) and shard.get("index") is not None else slot
+        shard_index = shard["index"] if isinstance(shard, dict) and shard.get("index") is not None else architecture.specialist_shard(training,slot)
         core.seed_all(seed + slot + 1)
         m = factory.create("expert",slot).to(dev)
+        if flex:
+            m.initialize(trunk,flexolmo_backend.calibration_batches(sh[shard_index][0],ctx_len,dev,seed+slot+1))
         if job.get("resume") and resume_path:
             raw_ckpt = fetch_artifact('resume', resume_path)
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
             m.load_state_dict(state)
+        if flex:trunk.verify_specialist(m)
         core.train(
-            m.parameters(), lambda x: factory.forward(trunk,x,[m]), sh[shard_index][0], job["steps"], dev, report,
+            m.parameters(), (lambda x: trunk(x,[m],train_pair=True)) if flex else (lambda x: factory.forward(trunk,x,[m])), sh[shard_index][0], job["steps"], dev, report,
             lr=hp["lr"]["expert"], size=hp["batch_size"]["expert"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed + slot + 1, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
-            resume_meta=resume_meta, state_out=train_state,
+            resume_meta=resume_meta, state_out=train_state, betas=betas,
         )
     else:
         core.seed_all(seed)

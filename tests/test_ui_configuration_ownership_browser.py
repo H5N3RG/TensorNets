@@ -60,11 +60,13 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     original_model = copy.deepcopy(cfg["training"]["model"])
 
     def snapshot():
+        # Browser mock represents a continuously heartbeating worker.
+        server_state.nodes["test-worker"]["seen"]=time.time()
         t = server_state.settings["training"]
         return {
             "run_id": server_state.active_run_id, "roles": {"coordinator": True},
             "training": t, "arch_hash": config.arch_hash(t), "result": {"status": "Ready"},
-            "nodes": {"test-worker": {"online": True, "enabled": True, "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":8,"capabilities":{"protocol":8,"transformers_version":"5.27.1"}}},
+            "nodes": {"test-worker": {"online": True, "enabled": server_state.settings["workers"]["test-worker"]["enabled"], "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":8,"capabilities":{"protocol":8,"transformers_version":"5.27.1"}}},
             "queued": server_state.jobs, "curves": {}, "files": [], "inference_models": [],
             "runs": [], "corpus_ready": t["corpus"]["source"] != "prepared", "merge_running": False,
         }
@@ -209,6 +211,24 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             dense_job=server_state.jobs["test-worker"]
             assert dense_job["slot"] is None and dense_job["training"]["experts"]==[]
             assert dense_job["architecture_manifest"]["plan"]["strategy"]=="tns-native-dense-v1"
+            # New reference profile: real API, live FlexOlmo diagram, no
+            # extra router/baseline training controls.
+            server_state.jobs.clear()
+            page.locator('[data-arch-profile="flexolmo-coordinated"]').click()
+            page.wait_for_function("archStudio.analysis?.plan?.strategy === 'tns-flexolmo-coordinated-v1' && !archStudio.busy")
+            assert page.locator("#arch-topology").input_value()=="layer-moe"
+            assert page.locator("#arch-add-expert").is_enabled()
+            assert page.locator("#training-stage-fields fieldset").count()==2
+            assert "FlexOlmo · coordinated layer MoE" in page.locator("#arch-model-diagram svg").text_content()
+            page.locator("#arch-add-expert").click()
+            page.wait_for_function("document.querySelector('#arch-model-diagram svg')?.textContent.includes('3 specialist FFNs')")
+            assert page.locator("#arch-use").is_disabled()
+            page.locator("#arch-analyze").click()
+            page.wait_for_function("archStudio.analysis?.spec?.experts?.length===3 && !archStudio.busy")
+            page.locator("#arch-use").click()
+            page.wait_for_function("lastState?.training?.model?.arch_type==='flexolmo' && !archStudio.busy")
+            assert len(server_state.settings["training"]["experts"])==3
+            assert page.locator('[data-training-stage="baseline"]').is_hidden()
             # Switch to an actual upstream Qwen profile through the same editor.
             server_state.jobs.clear()
             page.locator('[data-arch-profile="qwen3-dense-20m"]').click()
@@ -289,8 +309,13 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("#arch-use").click()
             page.wait_for_function("lastState?.training?.model?.arch_type === 'qwen3' && !archStudio.busy")
             assert server_state.settings["training"]["experts"]==[]
-            assert page.locator("#run-worker").input_value()=="test-worker"
-            page.locator('[data-training-stage="trunk"]').click()
+            # Switching to the expert shape clears incompatible dense slots.
+            # Explicitly release the worker for the new Qwen run.
+            assert client.post("/api/worker",headers=hdr,json={"name":"test-worker","slot":None,"enabled":True}).status_code==200
+            page.wait_for_function("document.getElementById('run-worker').value==='test-worker'")
+            with page.expect_response("**/api/start") as submitted:
+                page.locator('[data-training-stage="trunk"]').click()
+            assert submitted.value.status==200,submitted.value.text()
             page.wait_for_function("document.getElementById('run-status').textContent.includes('Submitted dense')")
             assert server_state.jobs["test-worker"]["architecture_manifest"]["implementation"]["class"]=="transformers.Qwen3ForCausalLM"
 

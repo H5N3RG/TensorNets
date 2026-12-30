@@ -334,7 +334,7 @@ def _resolve_worker_id(worker_id):
     raise ValueError(f"Unknown worker '{wid}'. Registered workers: {names or 'none'}")
 
 
-def _parse_slot_request(slots, n_exp):
+def _parse_slot_request(slots, n_exp, *, flex=False):
     """Translate agent slot names into one expert slot index.
 
     Returns (mode, slot) where mode is 'keep', 'auto' or 'set'.
@@ -351,7 +351,7 @@ def _parse_slot_request(slots, n_exp):
         items = [slots]
     else:
         raise ValueError("slots must be a list of slot names, a slot name, or 'all'.")
-    valid = ", ".join(["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)]) if n_exp else "dense"
+    valid = ", ".join((["trunk"] if flex else ["trunk", "baseline"]) + [f"expert{i}" for i in range(n_exp)]) if n_exp else "dense"
     expert_idx = []
     saw_all = False
     saw_pipeline = False
@@ -365,7 +365,7 @@ def _parse_slot_request(slots, n_exp):
             if name == "all":
                 saw_all = True
                 continue
-            if name in (("trunk", "baseline", "stamm") if n_exp else ("dense","trunk")):
+            if name in (("trunk","stamm") if flex else ("trunk", "baseline", "stamm") if n_exp else ("dense","trunk")):
                 saw_pipeline = True
                 continue
             m = re.fullmatch(r"(?:expert|slot)?(\d+)", name)
@@ -405,6 +405,7 @@ def _agent_tool_set_worker_enabled(args):
     slots = a.get("slots", a.get("slot"))
     with server_state.lock:
         n_exp = len(server_state.settings["training"]["experts"])
+        flex=server_state.settings["training"]["model"]["arch_type"]=="flexolmo"
         if name not in server_state.settings["workers"]:
             raise ValueError(f"Worker not registered: {name}")
         if name in server_state.active:
@@ -412,7 +413,7 @@ def _agent_tool_set_worker_enabled(args):
         pref = dict(server_state.settings["workers"][name])
         if enabled is None:
             enabled = True
-        mode, slot = _parse_slot_request(slots, n_exp)
+        mode, slot = _parse_slot_request(slots, n_exp, flex=flex)
         current = pref.get("slot")
         if current is not None and not (isinstance(current, int) and 0 <= current < n_exp):
             current = None
@@ -446,7 +447,7 @@ def _agent_tool_set_worker_enabled(args):
     elif new_slot is None:
         assigned = []
     elif enabled:
-        assigned = ["trunk", "baseline", f"expert{new_slot}"]
+        assigned = ["trunk", f"expert{new_slot}"] if flex else ["trunk", "baseline", f"expert{new_slot}"]
     else:
         assigned = []
     others = []
@@ -518,12 +519,13 @@ def _agent_tool_training_preflight(args):
         busy = {n: bool(server_state.active.get(n) or n in server_state.jobs) for n in workers_cfg}
         rid = server_state.active_run_id
     n_exp = len(training["experts"])
-    required = ["trunk", "baseline"] + [f"expert{i}" for i in range(n_exp)] if n_exp else ["dense"]
+    flex=training["model"]["arch_type"]=="flexolmo"
+    required = (["trunk"] if flex else ["trunk","baseline"]) + [f"expert{i}" for i in range(n_exp)] if n_exp else ["dense"]
     now = time.time()
     enabled_workers, disabled_workers, worker_infos = [], [], []
     slot_owner = {}
     blockers, warnings = [], []
-    if training["model"]["arch_type"]=="qwen3" and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
+    if training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
         blockers.append(f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}")
     for n, pref in workers_cfg.items():
         v = node_state.get(n, {})
@@ -544,10 +546,10 @@ def _agent_tool_training_preflight(args):
         worker_infos.append(info)
         if pref.get("enabled"):
             enabled_workers.append(n)
+            reference_error=core.model_backends.worker_error(training,v)
+            if reference_error: blockers.append(f"Worker {n}: {reference_error}")
             if n_exp==0:
-                reference_error=core.model_backends.worker_error(training,v)
-                if reference_error: blockers.append(f"Worker {n}: {reference_error}")
-                elif v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
+                if not reference_error and v.get("protocol",1)<7: blockers.append(f"Worker '{n}' needs updated protocol 7 for native dense")
             elif slot is None:
                 blockers.append(f"Worker '{n}' is enabled but has no expert slot assigned")
             elif not 0 <= slot < n_exp:
@@ -574,7 +576,7 @@ def _agent_tool_training_preflight(args):
         pref.get("enabled") and (not n_exp or (pref.get("slot") is not None and 0 <= pref.get("slot") < n_exp))
         for pref in workers_cfg.values()
     )
-    for part in (("trunk", "baseline") if n_exp else ("dense",)):
+    for part in (("trunk",) if flex else ("trunk", "baseline") if n_exp else ("dense",)):
         (assigned if pipeline_ok else missing).append(part)
     for i in range(n_exp):
         if slot_owner.get(i):
@@ -596,7 +598,7 @@ def _agent_tool_training_preflight(args):
     elif corpus.get("kind")=="prepared":
         try:
             tok_hash = server_training.tokenizer_sha256_for_run(training)
-            corpus_tokens.build_manifest(training, tok_hash, shard_index=0, shard_count=max(1, n_exp))
+            corpus_tokens.build_manifest(training, tok_hash, shard_index=0, shard_count=architecture.data_shard_count(training))
             tokenizer_auto_train = server_training.prepared_bpe_auto_train_pending(training)
             if corpus.get("kind")=="prepared":
                 warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; local token cache can be reused.")

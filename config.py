@@ -97,7 +97,7 @@ def default_agent():
 
 SCHEMA_VERSION = 2
 
-ARCH_TYPES = ('classic', 'modern', 'custom', 'qwen3')
+ARCH_TYPES = ('classic', 'modern', 'custom', 'qwen3', 'flexolmo')
 TOKENIZER_TYPES = ('byte', 'bpe')
 
 _DEFAULT_TRAINING = {
@@ -357,7 +357,7 @@ def validate_training(raw):
     if d_model % n_heads != 0:
         raise ValueError(f'model.d_model ({d_model}) must be divisible by model.n_heads ({n_heads}).')
     head_dim = d_model // n_heads
-    if arch_type in ('modern','qwen3') and head_dim % 2 != 0:
+    if arch_type in ('modern','qwen3','flexolmo') and head_dim % 2 != 0:
         raise ValueError(f'model head_dim (d_model/n_heads = {head_dim}) must be even for RoPE architecture.')
     n_kv_heads = model.get('n_kv_heads')
     if n_kv_heads is not None:
@@ -436,6 +436,16 @@ def validate_training(raw):
             raise ValueError(f'training.experts[{idx}].name must be a printable string (1-40 chars).')
         width = _require_pos_int(exp.get('width'), f'experts[{idx}].width', 4, 65536)
         clean_experts.append({'name': name.strip(), 'width': width})
+
+    if arch_type == 'flexolmo':
+        if not experts:
+            raise ValueError("FlexOlmo requires at least one independent specialist.")
+        if any(e["width"] != d_model * ffn_mult for e in clean_experts):
+            raise ValueError("FlexOlmo specialists must have the reference FFN width (d_model × ffn_mult).")
+        if grad_checkpointing:
+            raise ValueError("FlexOlmo gradient checkpointing is not supported by this coordinated dispatch.")
+        clean_model["flex_top_k"] = _require_pos_int(model.get("flex_top_k", min(4,len(experts)+1)),
+                                                   "model.flex_top_k",1,len(experts)+1)
 
     hp = merged.get('hyperparameters')
     if not isinstance(hp, dict):
@@ -542,7 +552,7 @@ def resolve_training(base=None, *, preset=None, cli_overrides=None, api_override
     if api_overrides:
         resolved = _deep_merge(resolved, api_overrides)
         override_model=api_overrides.get('model',{}) if isinstance(api_overrides,dict) else {}
-        if isinstance(override_model,dict) and override_model.get('arch_type') in ('classic','modern','qwen3') and 'components' not in override_model:
+        if isinstance(override_model,dict) and override_model.get('arch_type') in ('classic','modern','qwen3','flexolmo') and 'components' not in override_model:
             resolved['model'].pop('components',None)
     return validate_training(resolved)
 
@@ -560,6 +570,8 @@ def arch_spec(training):
     }
     if m['arch_type'] != 'classic':
         model_spec['arch_type'] = m['arch_type']
+    if m['arch_type'] == 'flexolmo':
+        model_spec['flex_top_k'] = m['flex_top_k']
     if m['arch_type'] == 'custom':
         model_spec['components'] = m['components']
     if m['n_kv_heads'] is not None and m['n_kv_heads'] != m['n_heads']:
@@ -1297,7 +1309,7 @@ def schema_fields():
     jobs = ('trunk', 'expert', 'baseline', 'router')
     fields = [
         _field('training.preset', 'preset', 'Preset', 'Named starting point for the training configuration.', 'beginner', d['preset'], 'preset'),
-        _field('training.model.arch_type', 'choice', 'Architecture', 'Native profiles or Qwen3 reference; edit structure in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
+        _field('training.model.arch_type', 'choice', 'Architecture', 'Qwen3 and FlexOlmo references; native profiles are legacy. Edit structure in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
         _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the trunk. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
         _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the trunk.', 'advanced', m['n_layers'], 'model', min=1, max=128),
         _field('training.model.n_heads', 'integer', 'Attention heads', 'Number of attention heads; must divide d_model.', 'advanced', m['n_heads'], 'model', min=1, max=256),
