@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Overview',training:'Pretraining Configuration',posttraining:'Posttraining Configuration',network:'Network',data:'Training data',inference:'Inference',agent:'Agent'};
+const titles={overview:'Overview',training:'Pretraining Configuration',posttraining:'Posttraining Configuration',network:'Network',data:'Training data',inference:'Inference',settings:'Settings',graph:'NodeTorch Graph'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
@@ -316,6 +316,8 @@ function setNetTab(target){
   else if(target==='address'||target==='security'||target==='bind')openNetDialog('address');
 }
 function page(p) {
+  if(p==='agent')p='settings'; // Agent configuration now lives in Settings.
+  if(p==='graph'&&!window.NodeTorch?.enabled())p='settings';
   if(p==='architecture')p='training'; // Legacy navigation alias, not a second editor.
   if(['federation','instance','workers'].includes(p))p='network'; // Legacy navigation aliases.
   if(!titles[p])return;
@@ -331,7 +333,8 @@ function page(p) {
     if(brokerIndexVisible())loadBrokerIndex().catch(()=>{});
   }
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
-if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
+if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='settings'){loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);window.NodeTorch?.refresh(true).catch(()=>{});}
+  if(p==='graph')window.NodeTorch?.open().catch(e=>$('graph-status').textContent=e.message);
   if(p==='inference'){loadInferenceCatalog(true).catch(()=>{});loadModelImports().catch(()=>{});loadAdapters().catch(()=>{});}
   if(p==='posttraining')loadPosttraining().catch(e=>$('post-status').textContent=e.message);
   requestAnimationFrame(refreshVisibleTileGrids)
@@ -1929,6 +1932,7 @@ async function tick() {
     const s=await api('/api/state?include_curves=0');
     lastState=s;
     render(s);
+    window.NodeTorch?.refresh().catch(()=>{});
     if(!configLoaded||!$('page-network').hidden)await loadConfig(false);
     await loadRoles(false);
     await loadRadar(false).catch(()=>{});
@@ -2399,7 +2403,7 @@ function renderAgentSession(sess){
     const noProv=!hasEnabledProv;
     stream.innerHTML='<div class="card" style="margin:0"><h3 style="margin-bottom:6px">TensorNets Training Agent</h3>'
       +'<p class="small muted">Inspect workers, logs, presets, federation, and orchestrate runs with live tool traces. Write actions ask for approval in <b>Ask</b> mode.</p>'
-      +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="agent" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
+      +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="settings" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
       +'<div class="agent-chips">'
       +'<button type="button" class="agent-chip" data-quick-prompt="Check node and training status">Check node &amp; training status</button>'
       +'<button type="button" class="agent-chip" data-quick-prompt="Recommend a training preset for my current hardware">Recommend preset for my hardware</button>'

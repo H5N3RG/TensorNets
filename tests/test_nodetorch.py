@@ -1,0 +1,242 @@
+"""Experimental graph: an authenticated shared draft, never an execution engine."""
+import copy
+import json
+import os
+import shlex
+import threading
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pytest
+
+import nodetorch
+import config
+import server
+import server_state
+import server_agent
+import server_nodetorch
+import agent_tns
+
+from test_network_rework import isolated_net_server  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[1]
+BROWSER = os.environ.get("TNS_UI_BROWSER")
+
+
+@pytest.fixture
+def workspace(isolated_net_server, tmp_path, monkeypatch):
+    state, *_ = isolated_net_server
+    monkeypatch.setattr(server_state, "ROOT", tmp_path)
+    monkeypatch.setattr(server_state, "RUN", tmp_path / "run")
+    server_state.RUN.mkdir()
+    monkeypatch.setattr(server_state, "TOKEN", "isolated-graph-admin")
+    monkeypatch.setattr(config, "AGENT_AUTH_FILE", state / "agent_auth.json")
+    monkeypatch.setattr(server_state, "active", {})
+    monkeypatch.setattr(server_state, "jobs", {})
+    monkeypatch.setattr(server_state, "nodes", {})
+    server_state.settings["setup_completed"] = True
+    return server.app.test_client(), {"X-Token": server_state.TOKEN}
+
+
+def node(nid, kind, **kw):
+    return {"id": nid, "kind": kind, "x": 20, "y": 20, **kw}
+
+
+def edge(eid, a, ap, b, bp):
+    return {"id": eid, "from": {"node": a, "port": ap}, "to": {"node": b, "port": bp}}
+
+
+def test_graph_schema_and_diagnostics(tmp_path):
+    g = nodetorch.empty()
+    code = "open(" + repr(str(tmp_path / "DO_NOT_RUN")) + ", 'w').write('bad')"
+    g["nodes"] = [node("src", "dataset"), node("prep", "tokenizer"),
+                  node("py", "python", inputs={"x": "token_dataset"}, outputs={"y": "metrics"}, code=code)]
+    g["edges"] = [edge("first", "src", "data", "prep", "data"), edge("second", "prep", "tokens", "py", "x")]
+    norm, order = nodetorch.validate(g)
+    assert order == ["src", "prep", "py"]
+    assert nodetorch.diagnostics(norm) == []
+    assert not (tmp_path / "DO_NOT_RUN").exists()
+    assert nodetorch.revision(norm) == nodetorch.revision(copy.deepcopy(norm))
+    bad = copy.deepcopy(norm)
+    bad["edges"][1]["from"]["port"] = "tokenizer"
+    with pytest.raises(ValueError, match="Incompatible"):
+        nodetorch.validate(bad)
+    bad = copy.deepcopy(norm)
+    bad["edges"].append(edge("extra", "prep", "tokens", "py", "x"))
+    with pytest.raises(ValueError, match="one incoming"):
+        nodetorch.validate(bad)
+    bad = copy.deepcopy(norm)
+    bad["edges"][0]["from"]["node"] = "missing"
+    with pytest.raises(ValueError, match="unknown node"):
+        nodetorch.validate(bad)
+    cyc = nodetorch.empty()
+    cyc["nodes"] = [node("aa", "python"), node("bb", "python")]
+    cyc["edges"] = [edge("ab", "aa", "output", "bb", "input"), edge("ba", "bb", "output", "aa", "input")]
+    with pytest.raises(ValueError, match="acyclic"):
+        nodetorch.validate(cyc)
+    bad = copy.deepcopy(norm);bad["nodes"][2]["code"] = "if:"
+    norm2, _ = nodetorch.validate(bad)
+    assert "Python syntax" in nodetorch.diagnostics(norm2)[0]["message"]
+    bad = copy.deepcopy(norm);bad["nodes"][0]["params"] = {"x": float("nan")}
+    with pytest.raises(ValueError, match="JSON"):
+        nodetorch.validate(bad)
+
+
+def test_authenticated_api_revision_and_agent(workspace, tmp_path):
+    client, headers = workspace
+    get = lambda **kw: client.get("/api/graph", headers=headers, **kw).json
+    def post(**d): return client.post("/api/graph", headers=headers, json=d)
+    assert client.get("/api/graph").status_code == 403
+    before = copy.deepcopy(server_state.settings)
+    start = get()
+    assert not start["enabled"] and not start["execution_supported"] and start["graph"] == nodetorch.empty()
+    assert not server_nodetorch.path().exists()
+    assert post(action="apply", revision=start["revision"], operations=[{"op":"rename","name":"blocked"}]).status_code == 409
+    call = lambda cmd: server_agent._agent_tool_tns({"command": cmd})
+    assert call("tns graph mode on")["enabled"]
+    r = call("tns graph get")
+    code = "import torch\nmodel = torch.nn.Linear(8, 2)\n"
+    ops = [{"op":"put_node","node":node("custom", "python", code=code, params={"custom_hyperparameter":12345}, inputs={},outputs={"model":"model"})},
+           {"op":"put_node","node":node("export", "export")},
+           {"op":"put_edge","edge":edge("conn","custom","model","export","model")}]
+    saved = call("tns graph apply --revision "+r["revision"]+" --json "+shlex.quote(json.dumps(ops)))
+    assert saved["node_count"] == 2 and saved["edge_count"] == 1
+    assert call("tns graph get --node custom")["node"]["code"] == code
+    assert get()["graph"]["nodes"][0]["params"]["custom_hyperparameter"] == 12345
+    assert post(action="apply",revision=r["revision"],operations=[{"op":"rename","name":"stale"}]).status_code == 409
+    rev = get()["revision"]
+    badview=client.post("/api/graph?view=invalid",headers=headers,json={"action":"apply","revision":rev,"operations":[{"op":"rename","name":"not saved"}]})
+    assert badview.status_code==400 and get()["revision"]==rev
+    assert post(action="apply",revision=rev,operations=[{"op":"rename","name":"must not persist"},{"op":"put_edge","edge":edge("bad","no","p","export","model")}]).status_code == 400
+    assert get()["revision"] == rev and get()["graph"]["name"] == "Untitled workflow"
+    preview = copy.deepcopy(get()["graph"]);preview["name"]="preview"
+    v = post(action="validate",graph=preview)
+    assert v.status_code==200 and v.json["graph"]["name"]=="preview"
+    assert get()["revision"]==rev
+    assert post(action="mode",enabled=False).json["enabled"] is False
+    assert get()["revision"] == rev and get()["graph"]["edges"]
+    assert json.loads(server_nodetorch.path().read_text())["enabled"] is False
+    assert post(action="mode",enabled=True).json["revision"] == rev
+    assert post(action="apply",revision=rev,operations=[{"op":"remove_node","id":"custom"}]).json["edge_count"] == 0
+    assert server_state.settings == before and not server_state.jobs and not server_state.active
+    assert agent_tns.classify_tns_command("tns graph get")["mode"] == "read"
+    assert agent_tns.classify_tns_command("tns graph mode on")["mode"] == "write"
+    assert agent_tns.classify_tns_command("tns graph apply --revision "+rev+" --json '[]'")["valid"] is False
+
+
+def test_shell_cli_and_http(workspace, monkeypatch, capsys):
+    import cli
+    from werkzeug.serving import make_server
+    _, headers = workspace
+    http = make_server("127.0.0.1", 0, server.app, threaded=True)
+    thread = threading.Thread(target=http.serve_forever, daemon=True);thread.start()
+    original = copy.deepcopy(server_state.settings)
+    monkeypatch.setattr(config, "load", lambda: {**original, "network":{**original["network"],"port":http.server_port}})
+    monkeypatch.setattr(config, "token", lambda: headers["X-Token"])
+    try:
+        assert cli.main(["graph","mode","on"]) == 0
+        assert cli.main(["graph","get","--summary"]) == 0
+        content = capsys.readouterr().out
+        assert '"enabled": true' in content and '"node_count": 0' in content
+    finally:
+        http.shutdown();thread.join(timeout=3)
+
+
+@pytest.mark.skipif(not BROWSER, reason="Set TNS_UI_BROWSER to Chromium")
+def test_settings_graph_browser(workspace, tmp_path):
+    from playwright.sync_api import sync_playwright, expect
+    client, headers = workspace
+    errors = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=BROWSER, headless=True,
+                args=["--no-sandbox","--disable-dev-shm-usage","--disable-gpu"])
+        try:
+            page = browser.new_page(viewport={"width":1700,"height":1000},accept_downloads=True)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("dialog", lambda d: d.accept())
+            page.add_init_script("localStorage.setItem('tn','isolated-graph-admin')")
+            def serve(route):
+                u=urlparse(route.request.url)
+                if u.path=="/":return route.fulfill(status=200,content_type="text/html",body=(ROOT/"ui.html").read_bytes())
+                if u.path.startswith("/assets/") and (ROOT/u.path.lstrip("/")).is_file():
+                    mime="text/css" if u.path.endswith(".css") else "application/javascript"
+                    return route.fulfill(status=200,content_type=mime,body=(ROOT/u.path.lstrip("/")).read_bytes())
+                payload=route.request.post_data_json if route.request.method=="POST" else None
+                r=client.open(u.path+("?"+u.query if u.query else ""),method=route.request.method,headers=headers,json=payload)
+                return route.fulfill(status=r.status_code,content_type="application/json",body=r.get_data())
+            page.route("http://tns.test/**",serve)
+            page.goto("http://tns.test/")
+            expect(page.locator("#graph-nav")).to_be_hidden()
+            assert page.locator("nav button[data-page]:visible").count()==7
+            page.locator("nav [data-page=settings]").click()
+            expect(page.locator("#page-settings")).to_be_visible()
+            expect(page.locator("#agent-provider-list")).to_be_visible()
+            expect(page.locator("#graph-mode-enabled")).to_be_enabled()
+            page.locator("#graph-mode-enabled").check()
+            expect(page.locator("#graph-nav")).to_be_visible()
+            assert page.locator("nav button[data-page]:visible").count()==8
+            page.locator("#graph-nav").click()
+            expect(page.locator("#graph-palette-list button")).to_have_count(len(nodetorch.CATALOG))
+            page.locator("#graph-example").click()
+            expect(page.locator(".graph-node")).to_have_count(6)
+            expect(page.locator(".graph-edge")).to_have_count(8)
+            assert int(page.locator("#graph-zoom-label").inner_text().strip("%")) < 100
+            # Drag a visible node, then add a custom editable operation.
+            first=page.locator(".graph-node").first
+            old=first.evaluate("n=>parseInt(n.style.left)")
+            head=first.locator(".graph-node-head").bounding_box()
+            page.mouse.move(head["x"]+50,head["y"]+20);page.mouse.down()
+            page.mouse.move(head["x"]+85,head["y"]+50,steps=6);page.mouse.up()
+            assert first.evaluate("n=>parseInt(n.style.left)")>old
+            page.locator('#graph-palette-list button[data-kind=python]').click()
+            expect(page.locator(".graph-node")).to_have_count(7)
+            page.locator("#graph-zoom-fit").click()
+            page.locator(".graph-node").nth(3).locator('[data-direction=out][data-port=model]').click()
+            page.locator(".graph-node").last.locator('[data-direction=in][data-port=input]').click()
+            expect(page.locator(".graph-edge")).to_have_count(9)
+            page.locator(".graph-node").last.locator(".graph-node-head").click()
+            page.locator("textarea.graph-code").fill("import torch\n# draft only\n")
+            params = page.locator("#graph-inspector-content textarea").first
+            params.fill("{broken")
+            page.locator("#graph-name").fill("User workflow")
+            expect(page.locator("#graph-save")).to_be_disabled()
+            page.locator(".graph-node").first.locator(".graph-node-head").click()
+            page.locator(".graph-node").last.locator(".graph-node-head").click()
+            expect(page.locator("#graph-inspector-content textarea").first).to_have_value("{broken")
+            page.locator("#graph-inspector-content textarea").first.fill('{"custom":2}')
+            expect(page.locator("#graph-save")).to_be_enabled()
+            page.locator("#graph-save").click()
+            expect(page.locator("#graph-status")).to_contain_text("Saved revision")
+            current=client.get("/api/graph",headers=headers).json
+            assert current["graph"]["name"]=="User workflow"
+            assert current["node_count"]==7 and current["edge_count"]==9
+            assert any(n.get("code")=="import torch\n# draft only\n" for n in current["graph"]["nodes"])
+            # Agent applies a change to the same graph. Clean canvas refreshes it.
+            cmd="tns graph apply --revision "+current["revision"]+" --json "+shlex.quote(json.dumps([{"op":"rename","name":"Agent workflow"}]))
+            server_agent._agent_tool_tns({"command":cmd})
+            expect(page.locator("#graph-name")).to_have_value("Agent workflow",timeout=12000)
+            # Dirty human draft cannot overwrite a concurrently saved edit.
+            page.locator("#graph-name").fill("Unsaved user draft")
+            newer=client.get("/api/graph",headers=headers).json
+            client.post("/api/graph",headers=headers,json={"action":"apply","revision":newer["revision"],"operations":[{"op":"rename","name":"Agent revision 2"}]})
+            page.locator("#graph-save").click()
+            expect(page.locator("#graph-status")).to_contain_text("Workflow changed",timeout=8000)
+            assert client.get("/api/graph",headers=headers).json["name"]=="Agent revision 2"
+            page.locator("#graph-reload").click()
+            expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
+            with page.expect_download() as downloaded:page.locator("#graph-export").click()
+            assert downloaded.value.suggested_filename=="nodetorch-workflow.json"
+            page.screenshot(path=str(tmp_path/"graph.png"))
+            page.locator("nav [data-page=settings]").click()
+            page.locator("#graph-mode-enabled").uncheck()
+            expect(page.locator("#graph-nav")).to_be_hidden()
+            page.reload()
+            expect(page.locator("#graph-nav")).to_be_hidden()
+            page.locator("nav [data-page=settings]").click()
+            expect(page.locator("#graph-mode-enabled")).to_be_enabled()
+            page.locator("#graph-mode-enabled").check()
+            page.locator("#graph-nav").click()
+            expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
+            expect(page.locator(".graph-node")).to_have_count(7)
+            assert not errors,errors
+        finally:browser.close()

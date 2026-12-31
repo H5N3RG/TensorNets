@@ -1,6 +1,6 @@
 # Agent harness inventory
 
-Current executable registry: 56 canonical commands (27 READ, 29 WRITE),
+Current executable registry: 59 canonical commands (28 READ, 31 WRITE),
 with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
@@ -46,3 +46,5 @@ Remaining design concerns:
 - Avoid duplicate configuration ownership or non-atomic cross-domain edits.
 - Keep remote calls and state-changing operations approval-aware.
 - Avoid expanding discovery or training features before successful native runs.
+
+NodeTorch graph get/mode/apply share the authenticated revisioned graph API with Settings and the experimental canvas. The graph contract stores typed declarations and inert Python source only; it is not an execution escape hatch.

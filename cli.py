@@ -2085,8 +2085,8 @@ def build_parser():
     except ModuleNotFoundError as ex:
         if ex.name!="agent_tns":raise
     else:
-        for group in ("sources","web","posttrain","model"):
-            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Separate posttraining configuration and jobs","model":"Local model import and LoRA adapters"}[group])
+        for group in ("sources","web","posttrain","model","graph"):
+            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Separate posttraining configuration and jobs","model":"Local model import and LoRA adapters","graph":"Experimental shared NodeTorch workflow editor"}[group])
             actions=group_parser.add_subparsers(dest="action",required=True)
             for entry in research_cli.list_commands(group):
                 action=entry["id"].split(" ",1)[1]

@@ -114,7 +114,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
 
             page.route("http://tns.test/**", serve)
             page.goto("http://tns.test/")
-            assert page.locator("nav button[data-page]").count() == 7
+            assert page.locator("nav button[data-page]:visible").count() == 7
             assert page.locator("#steps-override").count() == 1
             assert page.locator("#page-overview #merge, #page-network [data-training-stage], #steps-override-workers").count() == 0
             assert page.locator("#page-training #merge").count() == 1

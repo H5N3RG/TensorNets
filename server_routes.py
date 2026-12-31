@@ -1513,6 +1513,8 @@ def too_large(_):
 _ALLOWED_ASSETS = {
     "app.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
+    "nodetorch.js": "application/javascript; charset=utf-8",
+    "nodetorch.css": "text/css; charset=utf-8",
 }
 
 
@@ -1668,6 +1670,8 @@ def register_routes(app):
     import server_data
     import server_posttraining
     import server_model_import
+    import server_nodetorch
+    app.add_url_rule("/api/graph", endpoint="nodetorch_api", methods=["GET","POST"], view_func=server_nodetorch.api)
     app.add_url_rule("/api/inference/imports",endpoint="model_import_api",methods=["GET","POST"],view_func=server_model_import.api)
     app.add_url_rule("/api/inference/adapters",endpoint="adapter_api",methods=["GET","POST","DELETE"],view_func=server_model_import.adapter_api)
     app.add_url_rule('/api/posttraining',endpoint='posttraining_api',methods=['GET','POST'],view_func=server_posttraining.api)

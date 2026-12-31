@@ -70,7 +70,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model.",
+        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model, graph.",
     },
     {
         "id": "status",
@@ -228,6 +228,9 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"posttrain cancel","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain cancel","summary":"Cancel the selected posttraining preparation; training stop uses the shared job controls."},
     {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Verify base, matching prepared data and compatible idle worker."},
     {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Fine-tune a new child model using the saved configuration and prepared data; never overwrite the base."},
+    {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id>]","summary":"Inspect the shared NodeTorch draft, revision, types and code; --summary lists nodes and edges, --node fetches one operation. Source code is inert data."},
+    {"id":"graph mode","mode":"write","topic":"graph","aliases":(),"usage":"tns graph mode on|off","summary":"Enable or hide the experimental graph workspace. Saved graphs and classic training are retained."},
+    {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: put_node, remove_node, put_edge, remove_edge, rename, replace. No execution.","details":"put_node: {op:put_node,node:{id,kind,label,x,y,params,inputs,outputs,code}} (ports/code only for python); put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:1,name,nodes,edges}}. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
     {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
     {"id":"sources delete","mode":"write","topic":"sources","aliases":(),"usage":"tns sources delete <id> --revision <sha>","summary":"Remove only the saved endpoint; data, manifests and jobs are retained."},
@@ -409,8 +412,8 @@ def list_commands(topic: str = "") -> List[Dict[str, Any]]:
 def build_tns_index() -> str:
     """Small capability map for every model call; resolve flag grammar on demand."""
     lines = ["=== TensorNets `tns` CLI Manual ===",
-             "One command only, no shell. READ automatic; writes/external calls require Ask-mode approval.",
-             "Use tns help <topic> or tns help <command> for exact options."]
+             "One command, no shell. READ automatic; writes need Ask-mode approval.",
+             "tns help <topic|command> shows exact options."]
     for topic in TOPICS:
         names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
         lines.append(f"{topic}: {names}")
@@ -494,7 +497,7 @@ def _is_strictly_local_infer_model(model: str) -> bool:
 def _check_shell_safety(raw: str) -> None:
     if not isinstance(raw, str):
         raise TnsParseError("Command must be a string. Run 'tns help' for usage.")
-    limit = _MAX_ARCH_COMMAND_LEN if re.match(r"^\s*(?:tns[ \t]+)?arch[ \t]+", raw, re.I) else _MAX_COMMAND_LEN
+    limit = _MAX_ARCH_COMMAND_LEN if re.match(r"^\s*(?:tns[ \t]+)?(?:arch|graph)[ \t]+", raw, re.I) else _MAX_COMMAND_LEN
     if len(raw) > limit:
         raise TnsParseError(f"Command exceeds maximum length ({limit} chars).")
     if "\x00" in raw:
@@ -643,7 +646,16 @@ def arch_payload(action: str, args: dict, *, allow_file=False) -> dict:
 
 def add_operator_arguments(p, cmd_id):
     """Reusable argument grammar for standalone CLI and in-process Harness."""
-    if cmd_id=="model import":p.add_argument("folder")
+    if cmd_id=="graph get":
+        g=p.add_mutually_exclusive_group()
+        g.add_argument("--summary",action="store_true")
+        g.add_argument("--node",default=None)
+    elif cmd_id=="graph mode":
+        p.add_argument("setting",choices=("on","off"))
+    elif cmd_id=="graph apply":
+        p.add_argument("--revision",required=True)
+        p.add_argument("--json",dest="operations_json",required=True)
+    elif cmd_id=="model import":p.add_argument("folder")
     elif cmd_id in ("model compose","model adapter-delete"):
         p.add_argument("run_id")
         if cmd_id=="model adapter-delete":p.add_argument("--revision",required=True)
@@ -672,6 +684,18 @@ def add_operator_arguments(p, cmd_id):
 
 def operator_request(cmd_id, args):
     group, action=cmd_id.split()
+    if group=="graph":
+        if action=="get":
+            from urllib.parse import quote
+            suffix="?node="+quote(args["node"],safe="") if args.get("node") else "?view=summary" if args.get("summary") else ""
+            return "GET","/api/graph"+suffix,None
+        if action=="mode":return "POST","/api/graph",{"action":"mode","enabled":args["setting"]=="on"}
+        if action=="apply":
+            try:ops=json.loads(args["operations_json"])
+            except (ValueError,TypeError) as ex:raise TnsParseError("Invalid graph operations JSON") from ex
+            if not isinstance(ops,list) or not ops:raise TnsParseError("Graph operations must be a nonempty JSON list")
+            if not re.fullmatch(r"[a-f0-9]{64}",args["revision"]):raise TnsParseError("Graph revision must be a SHA-256")
+            return "POST","/api/graph",{"action":"apply","revision":args["revision"],"operations":ops}
     if group=="model":
         if action=="imports":return "GET","/api/inference/imports",None
         if action=="import":return "POST","/api/inference/imports",{"folder":args["folder"]}
@@ -727,7 +751,7 @@ def corpus_build_request(a):
 
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
-    if cmd_id.startswith(("sources ","web ","posttrain ","model ")):
+    if cmd_id.startswith(("sources ","web ","posttrain ","model ","graph ")):
         add_operator_arguments(p,cmd_id)
     elif cmd_id.startswith("arch "):
         add_arch_arguments(p, cmd_id.split(" ", 1)[1])
@@ -921,7 +945,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     # Command-specific argument normalization & validation
     if cmd_id.startswith("arch "):
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
-    elif cmd_id=="posttrain config":
+    elif cmd_id in ("posttrain config","graph apply"):
         operator_request(cmd_id,parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}

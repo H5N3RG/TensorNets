@@ -210,7 +210,7 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text or JSONL datasets, or acquire a known Common Pile subset/custom HTTPS file list. The separate curation/preprocessing card prepares the selected pretraining or posttraining recipe on a worker. Job progress is shown in Overview, not duplicated here.
 - **Network:** One two-column workspace replaces the former Instance, Workers and Network tabs. **This instance** holds independent role switches, role-specific compute/precision settings, federation configuration, hardware audit, and advanced network controls. **Network nodes** holds a single IP:port connection form, registered workers (including the local worker when enabled), expert slots, device capabilities, peer approvals, LAN radar, and Broker networks/index. Coordinator-only controls appear only for an active Coordinator; worker-only and broker-only instances open Network automatically.
 - **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download, protected local model deletion, external model import and LoRA adapter management). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
-- **Agent:** Configure providers, auth, behavior, tools and MCP. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
+- **Settings:** Interface preferences plus agent providers, auth, behavior, tools and MCP. Enable experimental **NodeTorch Graph Mode** here; classic pages remain the default. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
 
 The architecture and training recipe share one draft and one **Apply Configuration**
 action. Data settings are saved separately as a scoped patch. Selecting a training
@@ -740,10 +740,56 @@ implicitly triggered. Both model and tokenizer need to travel together.
 Update workers before dispatching posttraining (protocol 13); existing
 pretraining and acquisition protocols remain compatible.
 
+### NodeTorch Graph Mode (experimental)
+
+Settings → Interface & experimental features → **NodeTorch Graph Mode**
+reveals a separate Graph workspace. It is off by default; toggling it does not
+disable or alter pretraining, posttraining, inference, data or the Agent drawer.
+Agent configuration now lives in Settings. The saved graph and enabled flag
+persist in the instance's `.tensornets/nodetorch.json`; disabling hides the tab,
+not the workflow.
+
+NodeTorch v0 is a **design-only** shared intermediate representation (IR).
+Add, drag and label pipeline-level nodes, connect typed output/input ports,
+edit JSON parameters, pan/zoom/fit the canvas, create Python operation nodes with
+custom typed ports and source, import/export a workflow JSON, and explicitly Apply
+to save. Import validates into a draft without replacing the saved workflow. Python code
+is inert text, never executed. Cycles, incompatible ports, input fan-in and
+dangling edges are rejected; loops belong inside a future operation. Missing
+connections and Python syntax issues are draft diagnostics. No graph launches
+training yet; existing validated training controls remain the only execution
+paths.
+
+The GUI and agent both use the same authenticated `/api/graph` revisioned
+transaction. Clean views refresh when another client saves; a dirty view must
+resolve revision conflicts without overwriting the newer revision. A stale
+revision cannot modify the stored graph. The agent can inspect a single node or
+submit incremental operations, including unrestricted JSON parameters and
+inert Python source; no new parallel training backend or shell is exposed.
+
+```bash
+tns graph mode on
+tns graph get
+tns graph get --summary
+tns graph get --node my-node
+tns graph apply --revision <sha-from-get> --json '[{"op":"rename","name":"Experiment"}]'
+tns graph mode off
+```
+
+The versioned workflow schema is `{schema:1,name,nodes,edges}`. Node kinds and
+port definitions come from the server catalog. `put_node`, `remove_node`,
+`put_edge`, `remove_edge`, `rename` and `replace` operate transactionally;
+`tns help graph apply` documents argument shapes. A Python node declares its
+input/output name-to-type mappings and code. Do not put credentials in the workflow;
+its source is data, not an executable permission grant. A future executor must compile a pinned workflow revision
+into isolated, capability-checked tasks using the existing worker scheduler,
+CAS and checkpoint contracts. Multiple workflows and execution are deliberately
+not faked in this first release.
+
 ### Agent command surface
 
-The built-in agent exposes one in-process `tns(command)` tool, with 56 canonical
-commands (27 READ, 29 WRITE/EXTERNAL at registry level) plus 12 compatibility
+The built-in agent exposes one in-process `tns(command)` tool, with 59 canonical
+commands (28 READ, 31 WRITE/EXTERNAL at registry level) plus 12 compatibility
 aliases. Its compact capability index is loaded automatically. Use
 `tns help <topic>` for actual argument grammar, or `tns help <command>` for a
 specific operation. For example, inside the agent:
