@@ -102,6 +102,13 @@ def test_programmatic_definitions_are_generated_and_instances_pinned(tmp_path):
     older={"schema":1,"name":"old","nodes":[node("old","model")],"edges":[]}
     migrated,_=nodetorch.validate(older)
     assert migrated["library"]==[] and migrated["nodes"][0]["kind"]=="model"
+    signed = copy.deepcopy(g)
+    signed["nodes"][0].update(x=-145.5, y=-73)
+    normalized, _ = nodetorch.validate(signed)
+    assert (normalized["nodes"][0]["x"], normalized["nodes"][0]["y"]) == (-145.5, -73)
+    signed["nodes"][0]["x"] = -100001
+    with pytest.raises(ValueError, match="Invalid node position"):
+        nodetorch.validate(signed)
 
 
 def test_authenticated_api_revision_and_agent(workspace, tmp_path):
@@ -222,6 +229,38 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator(".graph-node").first.locator('[data-direction=out][data-port=result]').click()
             page.locator(".graph-node").last.locator('[data-direction=in][data-port=model]').click()
             expect(page.locator(".graph-edge")).to_have_count(1)
+            # Free camera movement in both axes, including a graph smaller than
+            # the viewport (the original scroll-based implementation could not).
+            viewport=page.locator("#graph-scroll").bounding_box()
+            first=page.locator(".graph-node").first
+            surface=page.locator("#graph-surface")
+            camera=lambda: surface.evaluate("n=>{const m=new DOMMatrix(getComputedStyle(n).transform);return [m.e,m.f,m.a]}")
+            world=lambda: first.evaluate("n=>[n.offsetLeft,n.offsetTop]")
+            def pan(dx,dy,button="left"):
+                x=viewport["x"]+viewport["width"]*.53
+                y=viewport["y"]+viewport["height"]*.63
+                before=camera();coords=world();before_box=first.bounding_box()
+                page.mouse.move(x,y);page.mouse.down(button=button)
+                page.mouse.move(x+dx,y+dy,steps=8);page.mouse.up(button=button)
+                after=camera()
+                assert after[0]-before[0]==pytest.approx(dx,abs=1)
+                assert after[1]-before[1]==pytest.approx(dy,abs=1)
+                assert world()==coords
+                after_box=first.bounding_box()
+                assert after_box["x"]-before_box["x"]==pytest.approx(dx,abs=1)
+                assert after_box["y"]-before_box["y"]==pytest.approx(dy,abs=1)
+            pan(100,0);pan(0,-75);pan(-100,75);pan(-70,-50,"middle");pan(70,50,"middle")
+            # Pointer-centred zoom has the same world location before/after.
+            x=viewport["width"]*.5;y=viewport["height"]*.55
+            before=camera()
+            page.mouse.move(viewport["x"]+x,viewport["y"]+y)
+            page.mouse.wheel(0,-120)
+            page.wait_for_function("(old)=>Math.abs(new DOMMatrix(getComputedStyle(document.getElementById('graph-surface')).transform).a-old)>.01",arg=before[2])
+            after=camera()
+            assert (x-after[0])/after[2]==pytest.approx((x-before[0])/before[2],abs=0.1)
+            assert (y-after[1])/after[2]==pytest.approx((y-before[1])/before[2],abs=0.1)
+            page.mouse.wheel(0,120)
+            page.wait_for_function("(old)=>Math.abs(new DOMMatrix(getComputedStyle(document.getElementById('graph-surface')).transform).a-old)<.01",arg=before[2])
             # Drag a visible node and verify its actual saved position changes.
             first=page.locator(".graph-node").first
             old=first.evaluate("n=>parseInt(n.style.left)")
@@ -281,5 +320,28 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator(".graph-actions > summary").click()
             expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
             expect(page.locator(".graph-node")).to_have_count(3)
+            # Generate additional types through the agent, not a canned catalog.
+            current=client.get("/api/graph",headers=headers).json
+            new_defs=[{"op":"define_python","definition":{"id":f"operation_{i}","code":f"def operation_{i}(model: Model, steps={i}) -> Model:\n    return model"}} for i in range(8)]
+            cmd="tns graph apply --revision "+current["revision"]+" --json "+shlex.quote(json.dumps(new_defs))
+            server_agent._agent_tool_tns({"command":cmd})
+            expect(page.locator("#graph-palette-list button[data-kind]")).to_have_count(11,timeout=12000)
+            # Insert more than the former 3x4 placement pattern without overlaps.
+            for i in range(15):
+                if not page.locator("#graph-palette").is_visible():page.locator("#graph-plus").click()
+                page.locator('#graph-palette-list button[data-kind=make_model]').click()
+            expect(page.locator(".graph-node")).to_have_count(18)
+            coords=page.locator(".graph-node").evaluate_all("ns=>ns.map(n=>[n.offsetLeft,n.offsetTop])")
+            assert len({tuple(c) for c in coords})==18
+            # Verify distinct node rectangles, not merely distinct origins.
+            rects=page.locator(".graph-node").evaluate_all("ns=>ns.map(n=>[n.offsetLeft,n.offsetTop,n.offsetWidth,n.offsetHeight])")
+            for i,(x,y,w,h) in enumerate(rects):
+                assert all(x+w<=a or a+bw<=x or y+h<=b or b+bh<=y for a,b,bw,bh in rects[i+1:])
+            page.keyboard.press("Control+s")
+            expect(page.locator("#graph-status")).to_contain_text("18 nodes")
+            final=client.get("/api/graph",headers=headers).json
+            assert final["node_count"]==18 and final["definition_count"]==11
+            page.locator("#graph-zoom-fit").click()
+            page.screenshot(path=str(tmp_path/"graph-many.png"))
             assert not errors,errors
         finally:browser.close()

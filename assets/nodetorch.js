@@ -2,7 +2,7 @@
 window.NodeTorch=(()=>{
   const el=id=>document.getElementById(id);
   const copy=x=>JSON.parse(JSON.stringify(x));
-  let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0;
+  let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
   const invalidFields=new Map();
   const openNow=()=>!el('page-graph').hidden;
   function msg(text){el('graph-status').textContent=text}
@@ -56,15 +56,15 @@ window.NodeTorch=(()=>{
     try{accept(await api('/api/graph'));}finally{fetching=false;lockEditor(false)}
   }
   async function refresh(force=false){
-    if(busy||fetching||(!force&&Date.now()-lastCheck<(openNow()?3000:8000)))return;
+    if(busy||fetching||gesture||(!force&&Date.now()-lastCheck<(openNow()?3000:8000)))return;
     lastCheck=Date.now();
-    const epoch=modeEpoch,r=await api('/api/graph?view=status');if(busy||epoch!==modeEpoch)return;mode(r.enabled);
+    const epoch=modeEpoch,r=await api('/api/graph?view=status');if(busy||gesture||epoch!==modeEpoch)return;mode(r.enabled);
     if(openNow()&&r.revision!==revision){
       if(dirty){remoteRevision=r.revision;msg('Conflict: the agent or another browser saved a newer revision. Export your draft or reload.')}
       else await load();
     }
   }
-  async function open(){if(!graph)await load();else{await refresh(true);render();inspector()}}
+  async function open(){if(!graph){await load();if(graph?.nodes.length)fit()}else{await refresh(true);render();inspector()}}
   async function setMode(){
     const want=el('graph-mode-enabled').checked;modeEpoch++;el('graph-mode-enabled').disabled=true;busy=true;
     try{const r=await api('/api/graph',{action:'mode',enabled:want});mode(r.enabled);el('graph-mode-status').textContent=want?'Graph workspace enabled.':'Graph workspace hidden; saved workflow retained.'}
@@ -81,8 +81,24 @@ window.NodeTorch=(()=>{
   }
   function add(kind){
     if(!graph||busy)return;
-    const scroll=el('graph-scroll'),x=scroll.scrollLeft/zoom+75+(graph.nodes.length%3)*214,y=scroll.scrollTop/zoom+60+(Math.floor(graph.nodes.length/3)%4)*240;
+    const viewport=el('graph-scroll'),spec=catalog[kind];if(!spec)return;
+    const w=196,h=90+35*(Object.keys(spec.inputs||{}).length+Object.keys(spec.outputs||{}).length);
+    const origin={x:Math.round((70-panX)/zoom),y:Math.round((75-panY)/zoom)};
+    const taken=graph.nodes.map(n=>nodeRect(n));
+    const cols=Math.max(1,Math.floor((viewport.clientWidth/zoom-90)/240));
+    const clamp=v=>Math.max(-100000,Math.min(100000,v));
+    let x,y,found=false;
+    // Search successive rows, never wrap back onto existing nodes.
+    for(let i=0;i<=graph.nodes.length+cols&&!found;i++){
+      x=clamp(origin.x+(i%cols)*240);y=clamp(origin.y+Math.floor(i/cols)*(h+45));
+      found=!taken.some(r=>x<r.x+r.w+20&&x+w+20>r.x&&y<r.y+r.h+20&&y+h+20>r.y);
+    }
+    if(!found){const b=bounds();x=clamp(b.right+45);y=clamp(b.top)}
     const n=newNode(kind,x,y);if(!n)return;
+    // Keep an inserted node reachable even when every visible slot is occupied.
+    if(x*zoom+panX<0||y*zoom+panY<0|| (x+w)*zoom+panX>viewport.clientWidth|| (y+h)*zoom+panY>viewport.clientHeight){
+      panX=viewport.clientWidth/2-(x+w/2)*zoom;panY=viewport.clientHeight/2-(y+h/2)*zoom;
+    }
     graph.nodes.push(n);selected={kind:'node',id:n.id};pending=null;setPalette(false);mark();render();inspector();
   }
   function palette(){
@@ -114,27 +130,39 @@ window.NodeTorch=(()=>{
     }catch(e){status.textContent=e.message}
     finally{el('graph-definition-generate').disabled=false}
   }
+  function nodeRect(n){
+    const box=document.getElementById('graph-node-'+n.id);
+    return {x:n.x,y:n.y,w:box?.offsetWidth||196,h:box?.offsetHeight||220};
+  }
   function bounds(){
-    let w=300,h=240;
-    for(const n of graph?.nodes||[]){const node=document.getElementById('graph-node-'+n.id);w=Math.max(w,n.x+230);h=Math.max(h,n.y+(node?.offsetHeight||220)+35)}
-    return {w,h}
+    if(!graph?.nodes.length)return {left:0,top:0,right:300,bottom:240};
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    for(const n of graph.nodes){const r=nodeRect(n);left=Math.min(left,r.x);top=Math.min(top,r.y);right=Math.max(right,r.x+r.w);bottom=Math.max(bottom,r.y+r.h)}
+    return {left,top,right,bottom};
   }
   function canvasSize(){
-    const surface=el('graph-surface'),scroll=el('graph-scroll'),stage=el('graph-stage'),b=bounds();
-    const w=Math.max(scroll.clientWidth/zoom,1200,b.w),h=Math.max(scroll.clientHeight/zoom,800,b.h);
-    surface.style.width=w+'px';surface.style.height=h+'px';surface.style.transform='scale('+zoom+')';
-    stage.style.width=Math.ceil(w*zoom)+'px';stage.style.height=Math.ceil(h*zoom)+'px';
+    const surface=el('graph-surface'),viewport=el('graph-scroll');
+    // Camera translation lives in viewport pixels, independently of world
+    // coordinates. No scroll extent or minimum graph coordinate limits panning.
+    surface.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+')';
+    const spacing=18*zoom;
+    viewport.style.backgroundSize=spacing+'px '+spacing+'px';
+    viewport.style.backgroundPosition=panX+'px '+panY+'px';
     el('graph-zoom-label').textContent=Math.round(zoom*100)+'%';
   }
-  function changeZoom(next,fit=false){
-    if(!graph)return;
-    const scroll=el('graph-scroll'),cx=(scroll.scrollLeft+scroll.clientWidth/2)/zoom,cy=(scroll.scrollTop+scroll.clientHeight/2)/zoom;
-    zoom=Math.max(.15,Math.min(2,next));canvasSize();drawEdges();
-    scroll.scrollLeft=fit?0:Math.max(0,cx*zoom-scroll.clientWidth/2);scroll.scrollTop=fit?0:Math.max(0,cy*zoom-scroll.clientHeight/2)
+  function changeZoom(next,anchorX,anchorY){
+    if(!graph||gesture)return;
+    const viewport=el('graph-scroll'),cx=anchorX??viewport.clientWidth/2,cy=anchorY??viewport.clientHeight/2;
+    const x=(cx-panX)/zoom,y=(cy-panY)/zoom;
+    zoom=Math.max(.15,Math.min(2,next));panX=cx-x*zoom;panY=cy-y*zoom;
+    canvasSize();
   }
   function fit(){
-    const b=bounds(),scroll=el('graph-scroll');
-    changeZoom(Math.min(1,scroll.clientWidth/b.w,scroll.clientHeight/b.h),true)
+    if(!graph||gesture)return;
+    const b=bounds(),viewport=el('graph-scroll'),w=b.right-b.left,h=b.bottom-b.top,padding=55;
+    zoom=Math.max(.15,Math.min(1,(viewport.clientWidth-2*padding)/w,(viewport.clientHeight-2*padding)/h));
+    panX=viewport.clientWidth/2-(b.left+b.right)/2*zoom;panY=viewport.clientHeight/2-(b.top+b.bottom)/2*zoom;
+    canvasSize();
   }
   function outputClick(n,port){
     if(busy)return;
@@ -153,23 +181,33 @@ window.NodeTorch=(()=>{
     if(reachable.has(from.id)){msg('This connection would create a cycle.');return}
     const e={id:id('edge'),from:copy(pending),to:{node:n.id,port}};graph.edges.push(e);pending=null;selected={kind:'edge',id:e.id};mark();render();inspector()
   }
+  function pointerGesture(target,e,kind,move,end){
+    if(gesture)return;
+    const pid=e.pointerId;gesture=kind;
+    target.setPointerCapture(pid);
+    function onMove(ev){if(ev.pointerId===pid)move(ev)}
+    function finish(ev){
+      if(ev.pointerId!==pid)return;
+      target.removeEventListener('pointermove',onMove);target.removeEventListener('pointerup',finish);
+      target.removeEventListener('pointercancel',finish);target.removeEventListener('lostpointercapture',finish);
+      if(target.hasPointerCapture(pid))target.releasePointerCapture(pid);
+      gesture=null;end(ev);
+    }
+    target.addEventListener('pointermove',onMove);target.addEventListener('pointerup',finish);
+    target.addEventListener('pointercancel',finish);target.addEventListener('lostpointercapture',finish);
+  }
   function drag(e,n,box){
-    if(e.button!==0||busy)return;
+    if(e.button!==0||busy||gesture)return;
     e.preventDefault();e.stopPropagation();
     selected={kind:'node',id:n.id};pending=null;
     el('graph-nodes').querySelectorAll('.graph-node').forEach(x=>x.classList.toggle('selected',x===box));
-    inspector();const head=e.currentTarget,scroll=el('graph-scroll'),ox=n.x,oy=n.y,sx=e.clientX,sy=e.clientY,sl=scroll.scrollLeft,st=scroll.scrollTop;
-    head.setPointerCapture(e.pointerId);let moved=false;
-    function move(ev){
-      const x=Math.max(0,Math.min(100000,ox+(ev.clientX-sx+scroll.scrollLeft-sl)/zoom)),y=Math.max(0,Math.min(100000,oy+(ev.clientY-sy+scroll.scrollTop-st)/zoom));
+    inspector();const head=e.currentTarget,ox=n.x,oy=n.y,sx=e.clientX,sy=e.clientY;
+    let moved=false;
+    pointerGesture(head,e,'node',ev=>{
+      const x=Math.max(-100000,Math.min(100000,ox+(ev.clientX-sx)/zoom)),y=Math.max(-100000,Math.min(100000,oy+(ev.clientY-sy)/zoom));
       if(Math.abs(x-ox)+Math.abs(y-oy)>2)moved=true;
-      if(moved){n.x=Math.round(x);n.y=Math.round(y);box.style.left=n.x+'px';box.style.top=n.y+'px';canvasSize();drawEdges()}
-    }
-    function end(){
-      head.removeEventListener('pointermove',move);head.removeEventListener('pointerup',end);head.removeEventListener('pointercancel',end);
-      if(moved)mark();render();inspector()
-    }
-    head.addEventListener('pointermove',move);head.addEventListener('pointerup',end);head.addEventListener('pointercancel',end)
+      if(moved){n.x=Math.round(x);n.y=Math.round(y);box.style.left=n.x+'px';box.style.top=n.y+'px';drawEdges()}
+    },()=>{if(moved)mark();render();inspector()});
   }
   function render(){
     if(!graph)return;
@@ -271,15 +309,26 @@ window.NodeTorch=(()=>{
   el('graph-zoom-in').onclick=()=>changeZoom(zoom*1.25);
   el('graph-zoom-out').onclick=()=>changeZoom(zoom/1.25);
   el('graph-zoom-fit').onclick=fit;
-  el('graph-scroll').addEventListener('wheel',e=>{e.preventDefault();changeZoom(zoom*(e.deltaY<0?1.12:1/1.12))},{passive:false});
-  el('graph-surface').onpointerdown=e=>{
-    if(e.target!==el('graph-surface')||e.button!==0)return;
-    const surface=el('graph-surface'),scroll=el('graph-scroll'),sx=e.clientX,sy=e.clientY,sl=scroll.scrollLeft,st=scroll.scrollTop;
-    surface.setPointerCapture(e.pointerId);surface.classList.add('panning');
-    function move(ev){scroll.scrollLeft=sl-(ev.clientX-sx);scroll.scrollTop=st-(ev.clientY-sy)}
-    function end(){surface.classList.remove('panning');surface.removeEventListener('pointermove',move);surface.removeEventListener('pointerup',end);surface.removeEventListener('pointercancel',end)}
-    surface.addEventListener('pointermove',move);surface.addEventListener('pointerup',end);surface.addEventListener('pointercancel',end)
-  };
+  const viewport=el('graph-scroll');
+  viewport.addEventListener('wheel',e=>{
+    e.preventDefault();const rect=viewport.getBoundingClientRect();
+    changeZoom(zoom*(e.deltaY<0?1.12:1/1.12),e.clientX-rect.left,e.clientY-rect.top)
+  },{passive:false});
+  viewport.addEventListener('pointerdown',e=>{
+    if(!graph||busy||gesture||!(e.button===1||(e.button===0&&!e.target.closest('.graph-node,.graph-edge-hit'))))return;
+    e.preventDefault();
+    const sx=e.clientX,sy=e.clientY,px=panX,py=panY,button=e.button;
+    let moved=false;
+    viewport.classList.add('panning');
+    pointerGesture(viewport,e,'pan',ev=>{
+      const dx=ev.clientX-sx,dy=ev.clientY-sy;
+      if(Math.abs(dx)+Math.abs(dy)>2)moved=true;
+      if(moved){panX=px+dx;panY=py+dy;canvasSize()}
+    },ev=>{
+      viewport.classList.remove('panning');
+      if(!moved&&button===0&&ev.type==='pointerup'){selected=null;pending=null;render();inspector()}
+    });
+  });
   el('graph-mode-enabled').onchange=setMode;
   el('graph-name').oninput=e=>{if(graph){graph.name=e.target.value;mark()}};
   el('graph-save').onclick=save;
@@ -306,7 +355,6 @@ window.NodeTorch=(()=>{
     }catch(err){msg(err.message)}
   };
   el('graph-export').onclick=()=>{if(!graph)return;if(invalidFields.size){msg('Fix invalid fields before exporting; invalid JSON cannot be represented in a workflow.');return}const u=URL.createObjectURL(new Blob([JSON.stringify(graph,null,2)],{type:'application/json'})),a=make('a');a.href=u;a.download='nodetorch-workflow.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
-  el('graph-scroll').onclick=e=>{if(e.target===el('graph-surface')||e.target===el('graph-scroll')){selected=null;pending=null;render();inspector()}};
   window.addEventListener('resize',()=>{if(openNow()&&graph){canvasSize();drawEdges()}});
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
   refresh(true).catch(e=>{el('graph-mode-status').textContent=e.message});

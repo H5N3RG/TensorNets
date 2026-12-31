@@ -185,7 +185,7 @@ def _node(raw):
          "label": short_text(raw.get("label", spec["label"]), "node label", 120)}
     for k in ("x", "y"):
         v = raw.get(k, 40)
-        if type(v) not in (int, float) or not 0 <= v <= 100_000 or not math.isfinite(v):
+        if type(v) not in (int, float) or not -100_000 <= v <= 100_000 or not math.isfinite(v):
             raise ValueError("Invalid node position")
         n[k] = round(v, 2)
     params = raw.get("params", copy.deepcopy(spec["params"]))

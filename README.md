@@ -751,7 +751,7 @@ not the workflow.
 
 The internal node core uses a **design-only** shared intermediate representation (IR).
 The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. No predefined node types are offered. Add, drag and label generated nodes, connect typed output/input ports,
-edit JSON parameters, pan/zoom/fit the canvas, create Python operation nodes with
+edit JSON parameters, drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
 custom typed ports and source, import/export a workflow JSON, and explicitly Apply
 to save. Import validates into a draft without replacing the saved workflow. Python code
 is inert text, never executed. Cycles, incompatible ports, input fan-in and

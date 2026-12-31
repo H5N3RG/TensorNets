@@ -8,7 +8,8 @@
 .workspace-body:has(#page-graph:not([hidden])){padding:0!important;gap:0;min-height:0}
 #page-graph{min-height:calc(100dvh - 65px);width:100%;flex:1}
 .graph-editor{position:relative;flex:1;min-width:0;min-height:calc(100dvh - 65px);overflow:hidden;background:var(--surface2)}
-.graph-scroll{position:absolute;inset:0;overflow:auto;background:var(--surface2);overscroll-behavior:contain}
+.graph-scroll{position:absolute;inset:0;overflow:clip;background:var(--surface2);background-image:radial-gradient(var(--line) 1px, transparent 1px);background-size:18px 18px;overscroll-behavior:contain;touch-action:none;user-select:none;cursor:grab}
+.graph-scroll.panning,.graph-scroll.panning *{cursor:grabbing!important}
 #graph-plus{position:absolute;top:17px;left:17px;width:42px;height:42px;font-size:26px;line-height:1;padding:0;border-radius:12px;background:var(--surface);color:var(--accent);box-shadow:0 3px 14px #00000014;z-index:5}
 .graph-popover{position:absolute;z-index:6;background:var(--surface);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow);padding:12px;max-height:calc(100% - 85px);overflow:auto}
 .graph-popover[hidden],#graph-definition-form[hidden]{display:none!important}
@@ -34,7 +35,7 @@
 .graph-zoom button:hover{background:var(--accent-soft)}
 .graph-zoom span{min-width:42px;text-align:center}
 #graph-status{position:absolute;bottom:16px;right:18px;max-width:65%;text-align:right;pointer-events:none;z-index:4;text-shadow:0 0 6px var(--surface2)}
-.graph-stage{position:relative;overflow:hidden}.graph-surface{position:absolute;inset:0 auto auto 0;transform-origin:top left;cursor:grab;background-image:radial-gradient(var(--line) 1px, transparent 1px);background-size:18px 18px}
+.graph-stage{position:absolute;inset:0;overflow:visible}.graph-surface{position:absolute;top:0;left:0;width:1px;height:1px;overflow:visible;transform-origin:top left}
 #graph-edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 #graph-nodes{position:absolute;inset:0;pointer-events:none}
 .graph-node{position:absolute;width:196px;border-radius:11px;border:1px solid var(--line);background:var(--surface);box-shadow:0 3px 14px #00000014;pointer-events:auto;font-size:12px;z-index:2;overflow:hidden}
