@@ -76,6 +76,8 @@ def _agent_tool_get_status(args):
     return {
         "run_id": st.get("run_id"),
         "corpus_ready": st.get("corpus_ready"),
+        "training_data_ready":st.get("training_data_ready",st.get("corpus_ready")),
+        "preprocessing_required":st.get("preprocessing_required",False),
         "merge_running": st.get("merge_running"),
         "workers_total": len(nodes_map),
         "workers_online": online,
@@ -925,6 +927,9 @@ _TNS_HANDLERS = {
     "stop": _agent_tool_stop_training,
     "files list": _tns_files_list,
     "corpus use": _tns_corpus_use,
+    "corpus prepare":lambda a:_internal_api("POST","/api/data/preprocessing",{"action":"prepare","worker":a.get("worker"),"deduplicate":a.get("deduplicate",False)}),
+    "corpus preparation":lambda a:_internal_api("GET","/api/data/preprocessing"),
+    "corpus prepstop":lambda a:_internal_api("POST","/api/data/preprocessing",{"action":"cancel"}),
     "corpus status": _tns_corpus_status,
     "corpus build": _tns_corpus_build,
     "corpus inspect": _tns_corpus_inspect,

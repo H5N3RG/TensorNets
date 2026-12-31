@@ -240,6 +240,9 @@ def _removal_contexts():
     """Snapshot dependencies under the coordinator lock, once per inventory."""
     contexts=[(state.settings["training"],None,"Dataset is selected in Training Configuration; select another dataset first.",True)]
     unverifiable=[]
+    import server_preprocessing
+    for t,pid in server_preprocessing.active_training():
+        contexts.append((t,None,"Active data preparation "+pid[:12]+".",True))
     for name,job in [*state.jobs.items(),*state.active.items(),*((j["node"],j) for j in state.preparing_jobs.values())]:
         if isinstance(job.get("training"),dict):
             contexts.append((job["training"],None,f"Preparing, queued or running job on {name} ({job.get('run_id') or job.get('type','training')}).",True))

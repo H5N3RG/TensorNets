@@ -106,6 +106,42 @@ class H:
             except ValueError as ex:
                 return s.send({"error":str(ex)},code=404)
 
+        if u.path=="/api/data/preprocessing":
+            if not server_auth.is_admin_token():return s.send({"error":"Invalid token"},code=403)
+            import server_preprocessing as sp
+            try:
+                if request.method=="GET":return s.send(sp.status())
+                if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
+                d=request.get_json(force=True)
+                if d.get("action")=="cancel":return s.send(sp.cancel())
+                if d.get("action")=="prepare":return s.send(sp.start(d.get("worker"),d.get("deduplicate",False)))
+                raise ValueError("Unknown preparation action")
+            except (ValueError,TypeError,KeyError,OSError) as ex:return s.send({"error":str(ex)},code=400)
+
+        if u.path=="/api/data/preprocessing/worker":
+            if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
+            import server_preprocessing as sp
+            try:
+                reply=sp.action(request.get_json(force=True),request.headers.get("X-Peer-Id",""),request.remote_addr)
+                with server_state.lock:
+                    if reply["worker"] in server_state.nodes:server_state.nodes[reply["worker"]]["seen"]=time.time()
+                return s.send(reply)
+            except (ValueError,TypeError,KeyError,OSError) as ex:return s.send({"error":str(ex)},code=400)
+
+        pm=re.fullmatch(r"/api/data/preprocessing/([0-9a-f]{64})/source/([0-9a-f]{64})(/locations)?",u.path)
+        if pm:
+            if request.method!="GET":return s.send({"error":"Method not allowed"},code=405)
+            import server_preprocessing as sp
+            import server_corpus,corpus_store
+            try:
+                tile,local=sp.source(pm[1],pm[2],request.headers.get("X-Peer-Id",""),q.get("lease"))
+                if pm[3]:return s.send({"locations":[] if local else server_corpus.locations(tile)})
+                if local:
+                    if not corpus_store._verify_file(local,tile):raise ValueError("Pinned local source changed")
+                    return send_file(local,mimetype="application/octet-stream",conditional=False)
+                return send_file(corpus_store.fetch_tile(tile,server_corpus.cache_dir(),prepared_fetch=server_corpus.fetch_prepared),mimetype="application/octet-stream",conditional=False)
+            except (ValueError,TypeError,KeyError,OSError) as ex:return s.send({"error":str(ex)},code=404)
+
         if u.path=="/api/data/builder/worker":
             if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
             if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
@@ -585,6 +621,7 @@ class H:
                         if loaded_curves:
                             state_curves = loaded_curves
                             curves_run_id = fallback_rid
+                import server_preprocessing
                 return s.send({
                     "nodes": roster,
                     "curves": state_curves,
@@ -592,7 +629,9 @@ class H:
                     "result": snap_result,
                     "queued": snap_jobs,
                     "files": files,
-                    "corpus_ready": server_training.corpus_ready(),
+                    "corpus_ready": server_training.corpus_ready(snap_training),
+                    "preprocessing_required": server_training.requires_preparation(snap_training),
+                    "training_data_ready": server_preprocessing.ready_hint(snap_training) if server_training.requires_preparation(snap_training) else server_training.corpus_ready(snap_training),
                     "merge_running": snap_merge_running,
                     "roles": snap_roles,
                     "inference_models": inf_models,
@@ -818,8 +857,10 @@ class H:
                         server_state.event(name, f"Job started: {job['type']} · Slot {job['slot']} · {job['steps']} steps", category="worker", code="job_started", run_id=job.get("run_id"), job_id=job.get("job_id"))
                         if proto >= 2:
                             server_state.active[name] = job
-                    corpus_job = server_corpus.poll(name,req_peer_id) if can_take and not job and name not in server_state.jobs and proto>=6 else None
-                    return s.send({"job": job, "corpus_job": corpus_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
+                    import server_preprocessing
+                    prep_job=server_preprocessing.poll(name,req_peer_id) if can_take and not job and name not in server_state.jobs else None
+                    corpus_job = server_corpus.poll(name,req_peer_id) if can_take and not job and not prep_job and name not in server_state.jobs and proto>=6 else None
+                    return s.send({"job": job, "corpus_job": corpus_job,"preprocessing_job":prep_job, "assignment": pref, "hardware": dict(server_state.settings["hardware"])})
             if u.path == "/api/heartbeat":
                 d = json.loads(raw)
                 name = server_training.valid_name(d["name"])

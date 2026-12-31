@@ -331,7 +331,7 @@ function page(p) {
     if(brokerIndexVisible())loadBrokerIndex().catch(()=>{});
   }
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
-if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});}if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
+if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
   if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
   requestAnimationFrame(refreshVisibleTileGrids)
 }
@@ -557,7 +557,8 @@ function renderRunControls(s){
   const available=workers.filter(([n])=>!s.queued[n]);
   setHtmlIfChanged(select,available.length?available.map(([n,v])=>`<option value="${esc(n)}">${esc(workerLabel(n))}${dense?' · Dense':' · slot '+esc(v.slot)}</option>`).join(''):'<option value="">No eligible worker</option>');
   if(available.some(([n])=>n===previous))select.value=previous;
-  const active=!!(s.roles?.coordinator&&s.corpus_ready&&!s.merge_running&&s.pipeline?.status!=='running');
+  const ready=s.training_data_ready??s.corpus_ready;
+  const active=!!(s.roles?.coordinator&&ready&&!s.merge_running&&s.pipeline?.status!=='running');
   for(const btn of document.querySelectorAll('[data-training-stage]')){
     const stage=btn.dataset.trainingStage;
     btn.hidden=(dense&&stage!=='trunk')||(flex&&stage==='baseline');
@@ -566,7 +567,7 @@ function renderRunControls(s){
   }
   $('merge').textContent=dense?'Evaluate & export Safetensors':'Evaluate & merge experts';
   $('merge').disabled=!active||!s.files.includes('trunk')||Object.keys(s.queued).length>0||Object.values(s.nodes).some(v=>v.busy);
-  $('run-context').textContent=(s.run_id?'Active run: '+s.run_id:'No active run')+(s.corpus_ready?' · Data ready':' · Configure training data first')+(s.run_id&&recipeAppliesToNextRun?' · Updated recipe applies to the next new run.':'');
+  $('run-context').textContent=(s.run_id?'Active run: '+s.run_id:'No active run')+(ready?' · Data ready':s.preprocessing_required?' · Prepare token shards in Training Data':' · Configure training data first')+(s.run_id&&recipeAppliesToNextRun?' · Updated recipe applies to the next new run.':'');
 }
 async function start(type,node) {
   if(lastState?.training?.experts?.length===0){if(type==='trunk')type='dense';else if(type==='merge')type='export'}
@@ -1334,6 +1335,7 @@ let jobBoard={selected:null,listing:null,cursors:[null],page:0,listGeneration:0,
 const jobTerminal=j=>!['queued','running','pending'].includes(j.status);
 function jobTitle(j){
   if(j.kind==='corpus')return 'Corpus acquisition';
+  if(j.kind==='preprocessing')return 'Data preparation';
   if(j.kind==='pipeline')return j.experts_only?'Expert pipeline':'Training pipeline';
   if(j.kind==='merge')return j.dense?'Evaluate & export':'Evaluate & merge';
   if(j.type==='expert')return 'Expert '+j.slot;
@@ -1353,6 +1355,7 @@ function jobProgress(j){
   if(j.kind==='training'&&jobNumber(p.step)&&jobNumber(p.total))return jobFmt(p.step,0)+' / '+jobFmt(p.total,0)+' steps'+(j.status==='running'&&j.phase&&j.phase!=='train_start'?' · '+workerPhase({busy:j}):'');
   if(j.kind==='training'&&j.steps!=null)return jobFmt(j.steps,0)+' requested steps';
   if(j.kind==='pipeline'&&jobNumber(j.completed_stages)&&jobNumber(j.total_stages))return j.completed_stages+' / '+j.total_stages+' stages';
+  if(j.kind==='preprocessing'&&j.shards_total!=null)return (j.shards_done||0)+' / '+j.shards_total+' token shards';
   if(j.kind==='corpus'&&jobNumber(j.stored_bytes??j.clean_bytes))return jobBytes(j.stored_bytes??j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):j.text_mode==='original-v1'?' original files':' text');
   return j.phase?String(j.phase).replaceAll('_',' '):'';
 }
@@ -1587,7 +1590,7 @@ function render(s) {
     }
     if(wasHidden!==roleBanner.hidden) requestAnimationFrame(refreshVisibleTileGrids);
   }
-  $('job-overview-meta').textContent=list.filter(([,v])=>v.online).length+'/'+list.length+' workers online · '+(s.corpus_ready?'Data ready':'Data missing');
+  $('job-overview-meta').textContent=list.filter(([,v])=>v.online).length+'/'+list.length+' workers online · '+((s.training_data_ready??s.corpus_ready)?'Data ready':s.preprocessing_required?'Data preparation required':'Data missing');
   if(s.roles)renderNetworkRoles(s.roles);
   $('worker-count').textContent=list.length+' workers';
   renderRunControls(s);
@@ -1596,7 +1599,7 @@ if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName=
   refreshOverview();
 }
 function workerPhase(v){
-  if(v.corpus_busy){const c=v.corpus_busy;return 'Corpus · '+(c.phase||'assigned').replaceAll('_',' ')+(c.download_total?' · '+Math.min(100,Math.round(100*(c.downloaded_bytes||0)/c.download_total))+'%':'')}
+  if(v.corpus_busy){const c=v.corpus_busy;return (c.preparation_id?'Preprocessing · ':'Corpus · ')+(c.phase||'assigned').replaceAll('_',' ')+(c.download_total?' · '+Math.min(100,Math.round(100*(c.downloaded_bytes||0)/c.download_total))+'%':'')}
   const job=v.busy;
   if(!job||!job.phase)return 'Busy';
   const labels={train_start:'Training',optimizer_cpu_start:'Copying optimizer',optimizer_cpu_done:'Optimizer ready',weights_cpu_start:'Copying weights',weights_cpu_done:'Weights ready',serialize_start:'Serializing checkpoint',serialize_done:'Checkpoint ready',upload_start:'Uploading checkpoint',upload_sent:'Uploading checkpoint',upload_ack:'Checkpoint accepted',shard_start:'Preparing dataset',shard_ready:'Dataset ready',http_download_start:'Downloading artifact',peer_download_start:'Peer download',peer_progress:'Peer download'};
@@ -1631,7 +1634,7 @@ function renderTrainingSavedSummary(){
   $('training-saved-hash').textContent=trainingSaved?.arch_hash?.slice(0,12)||'–';
   const binding=t?.tokenizer?.path?' · Tokenizer file selected':' · Automatic tokenizer';
   const activeDataset=datasetLibrary.files.find(x=>x.ref===datasetLibrary.active_ref);
-  $('training-data-summary').textContent=t?('Data: '+((activeDataset?datasetLabel(activeDataset):null)||t.corpus?.source||'Local')+binding+(lastState?(lastState.corpus_ready?' · Ready':' · Not ready'):'')):'Loading data binding…';
+  $('training-data-summary').textContent=t?('Data: '+((activeDataset?datasetLabel(activeDataset):null)||t.corpus?.source||'Local')+binding+(lastState?((lastState.training_data_ready??lastState.corpus_ready)?' · Ready':lastState.preprocessing_required?' · Preparation required':' · Not ready'):'')):'Loading data binding…';
   $('training-dirty').hidden=!trainingDirty;
 }
 function trainingFromState(s){
@@ -3007,6 +3010,11 @@ function renderCorpusBuilds(rows){
   if(JSON.stringify([...worker.options].map(o=>o.value))!==JSON.stringify(['',...names])){
     worker.replaceChildren(new Option('Automatic · enabled workers',''),...names.map(n=>new Option(n,n)));
     if(names.includes(selected))worker.value=selected;
+  }
+  const prepWorker=$('prep-worker'),prepSelected=prepWorker.value;
+  if(JSON.stringify([...prepWorker.options].map(o=>o.value))!==JSON.stringify(['',...names])){
+    prepWorker.replaceChildren(new Option('Automatic · enabled workers',''),...names.map(n=>new Option(n,n)));
+    if(names.includes(prepSelected))prepWorker.value=prepSelected;
   }
   const opts=rows.length?rows.map(r=>new Option(r.id+' · '+r.status,r.id)):[new Option('No builds','')];
   if(JSON.stringify([...job.options].map(o=>[o.value,o.text]))!==JSON.stringify(opts.map(o=>[o.value,o.text]))){
@@ -4538,3 +4546,24 @@ $('arch-use').onclick=()=>{
   })
 };
 archRenderButtons();
+
+async function loadPreparation(){
+  const output=$('prep-status');
+  try{
+    const r=await api('/api/data/preprocessing');
+    output.textContent=[r.status,r.source_curation,r.curation,r.message,r.worker,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
+    const busy=['queued','running'].includes(r.status);
+    $('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
+  }catch(e){output.textContent=e.message;$('prep-start').disabled=false;$('prep-cancel').disabled=true}
+}
+$('prep-refresh').onclick=loadPreparation;
+$('prep-start').onclick=async()=>{
+  $('prep-start').disabled=true;
+  try{await api('/api/data/preprocessing',{action:'prepare',worker:$('prep-worker').value||null,deduplicate:$('prep-dedup').checked});await loadPreparation()}
+  catch(e){$('prep-status').textContent=e.message;$('prep-start').disabled=false}
+};
+$('prep-cancel').onclick=async()=>{
+  try{await api('/api/data/preprocessing',{action:'cancel'});await loadPreparation()}
+  catch(e){$('prep-status').textContent=e.message}
+};
+setInterval(()=>{if(!$('page-data').hidden){loadPreparation().catch(()=>{});}},5000);

@@ -211,6 +211,9 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "usage": "tns files list",
         "summary": "List the dataset library, including uploads, samples, local files, shard directories and prepared manifests, without absolute host paths.",
     },
+    {"id":"corpus prepare","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepare [--worker <name>] [--deduplicate]","summary":"Prepare the selected dataset with its current tokenizer and data settings as a separate worker job. Deduplication is opt-in; known filtered sources skip redundant dedup. Does not train a model."},
+    {"id":"corpus preparation","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus preparation","summary":"Inspect current data recipe preparation readiness and progress."},
+    {"id":"corpus prepstop","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepstop","summary":"Cancel current data preparation; verified source and token caches retained."},
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
@@ -661,6 +664,11 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--model", default="")
         p.add_argument("--prompts", default="")
         p.add_argument("--max-tokens", dest="max_tokens", type=int, default=48)
+    elif cmd_id == "corpus prepare":
+        p.add_argument("--worker",default=None)
+        p.add_argument("--deduplicate",action="store_true")
+    elif cmd_id in ("corpus preparation","corpus prepstop"):
+        pass
     elif cmd_id == "corpus status":
         p.add_argument("--id",default="")
     elif cmd_id == "corpus inspect":

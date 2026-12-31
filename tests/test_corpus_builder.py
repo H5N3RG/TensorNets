@@ -110,7 +110,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     flex=dense=="flexolmo"
     dense=bool(dense) and not flex
     legacy_proto=9 if flex else 8 if qwen else 7 if dense else 6
-    proto=reg.ORIGINAL_PROTOCOL
+    proto=12
     caps={"protocol":proto,"transformers_version":core.model_backends.transformers_version()}
     coord=tmp_path/"coord";coord.mkdir()
     run=coord/"run";run.mkdir()
@@ -195,8 +195,22 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     server_state.nodes["worker"]["protocol"]=legacy_proto
     assert not server_training.training_preflight()["ready"]
     blocked=client.post("/api/start",headers=headers,json={"type":"dense" if dense else "trunk","node":"worker","steps":1})
-    assert blocked.status_code==409 and "protocol 11" in blocked.json["error"]
+    assert blocked.status_code==409 and "protocol 12" in blocked.json["error"]
     server_state.nodes["worker"]["protocol"]=proto
+    import preprocessing_worker
+    assert not server_training.training_preflight()["ready"]
+    r=client.post("/api/data/preprocessing",headers=headers,json={"action":"prepare","worker":"worker"})
+    assert r.status_code==200,r.data
+    packet=client.post("/api/poll",headers=headers,json={"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu","corpus_peer":peer.advertise()}).json["preprocessing_job"]
+    def preparation_call(p,body=None):
+        with server.app.test_client() as c:
+            response=c.get(p,headers=headers) if body is None else c.post(p,json=body,headers=headers)
+            assert response.status_code==200,response.data
+            return response.data
+    def download(p,out,size):
+        out.write(preparation_call(p))
+    preprocessing_worker.run(packet,peer,preparation_call,download)
+    assert client.get("/api/data/preprocessing",headers=headers).json["status"]=="complete"
     token=tokenizer.ByteTokenizer()
     manifest=corpus_tokens.build_manifest(training,token.sha256(),0,architecture.data_shard_count(training))
     # Start/dispatch creates the canonical run manifest authorizing internal tile requests.
@@ -205,7 +219,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
             server_state.nodes["worker"]["protocol"]=7
             assert not server_agent._agent_tool_training_preflight({})["ready"]
             blocked=client.post("/api/start",headers=headers,json={"type":"dense","node":"worker","steps":1})
-            assert blocked.status_code==409 and "Qwen3" in blocked.json["error"]
+            assert blocked.status_code==409 and ("Qwen3" in blocked.json["error"] or "protocol 12" in blocked.json["error"])
             server_state.nodes["worker"]["protocol"]=proto
         assert server_agent._agent_tool_training_preflight({})["ready"]
         assert server_agent._agent_tool_training_preflight({})["required_slots"]==["dense"]
@@ -218,7 +232,9 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
         assert code==200,result
     rid=result["run_id"]
     assert (run/rid/"tokenizer.json").is_file()
-    assert json.loads((run/rid/"run.json").read_text())["tokenizer_source"]=="prepared-corpus-sample"
+    assert "tokenizer_json" not in json.loads((run/rid/"token-preparation.json").read_text())
+    assert json.loads((run/rid/"run.json").read_text())["token_preparation_id"]
+    assert json.loads((run/rid/"run.json").read_text())["tokenizer_source"]=="explicit-data-preparation"
     job=client.post("/api/poll",json={"name":"worker","protocol":proto,"capabilities":caps,"device":"cpu"},headers=headers).json["job"]
     if dense:
         assert job["slot"] is None and job["dataset_manifest"]["shard_count"]==1
@@ -249,6 +265,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
         assert res.status_code==200,res.data
         return res.data
     monkeypatch.setattr(node,"call",call)
+    monkeypatch.setattr(corpus_tokens.CorpusTokens,"materialize_tokens",lambda *a,**k:pytest.fail("Training must not tokenize the raw corpus"))
     node.run(job)
     assert all("/prepared/" in p for p in paths)
     if dense:
@@ -313,7 +330,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     core.verify_checkpoint_arch(core.inspect_checkpoint_file(checkpoint)[0],training)
     assert any((worker/".tensornets"/"dataset_cache").iterdir())
     # Prepared provenance contains original publisher record ID/hash.
-    ledgers=list((worker/".tensornets"/"token_cache").rglob("provenance.jsonl"))
+    ledgers=list(((peer.root)/"token_cache").rglob("provenance.jsonl"))
     assert ledgers and "source_sha256" in ledgers[0].read_text()
 
 

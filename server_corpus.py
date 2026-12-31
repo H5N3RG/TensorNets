@@ -277,6 +277,9 @@ def remember_replica(tile,name,peer_id,ip):
 
 
 def worker_status(name):
+    import server_preprocessing
+    prepared=server_preprocessing.worker_status(name)
+    if prepared:return prepared
     with _lock:
         for jid,job in list(_active.items()):
             _expire(jid,job)
@@ -454,8 +457,11 @@ def activate(jid,budget=None,allow_partial=False,*,val_ratio=None,seed=None,toke
 def manifest_tile(rid,digest):
     server_training.valid_run_id(rid)
     path=server_training.run_dir_for(rid)/"dataset-manifest.json"
-    if not path.is_file():raise ValueError("Run has no pinned corpus")
-    tile=next((t for t in _read(path).get("tiles",[]) if t.get("sha256")==digest),None)
+    tile=next((t for t in _read(path).get("tiles",[]) if t.get("sha256")==digest),None) if path.is_file() else None
+    prepared=server_training.run_dir_for(rid)/"token-preparation.json"
+    if tile is None and prepared.is_file():
+        import preprocessing
+        tile=next((x for x in preprocessing.descriptors(_read(prepared)) if x["sha256"]==digest),None)
     if tile is None:raise ValueError("Tile not in this run")
     return store.validate_tile(tile)
 

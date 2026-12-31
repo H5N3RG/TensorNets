@@ -15,7 +15,7 @@ import job_events
 
 MAX_AUTOMATIC_TURNS = 16
 MAX_WATCHES = 64
-LAUNCH_COMMANDS = {"start", "pipeline", "corpus build", "corpus resume"}
+LAUNCH_COMMANDS = {"start", "pipeline", "corpus build", "corpus resume", "corpus prepare"}
 PERSIST_KEYS = ("wake_on_jobs", "wake_suspended", "job_watches", "wake_turns")
 
 

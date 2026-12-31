@@ -1,6 +1,6 @@
 # Agent harness inventory
 
-Current executable registry: 36 canonical commands (21 READ, 15 WRITE),
+Current executable registry: 39 canonical commands (22 READ, 17 WRITE),
 with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
@@ -12,14 +12,13 @@ with argument-dependent approvals for unknown inference selectors and external a
 | Network | index, federation | 2 |
 | Inference | models, infer, eval, compare | 4 |
 | Files | files list/delete | 2 |
-| Corpus | corpus inspect/build/status/resume/cancel/activate/use | 7 |
+| Corpus | corpus inspect/build/status/resume/cancel/activate/use/prepare/preparation/prepstop | 10 |
 | Architecture | arch list/inspect/create/edit/use | 5 |
 
 The model receives one typed function, `tns(command: string)`, with compact
 discovery and scoped help. The corpus acquisition workflow is static,
 file-list-based and shared by the panel, normal service CLI and harness.
-No Hub or legacy catalogue commands remain. Training still requires explicit
-activation and start; job completion events use the existing subscription
+No Hub or legacy catalogue commands remain. Training requires explicit activation, independent preparation for acquired/BPE datasets, and start; job completion events use the existing subscription
 mechanism. The ordinary service CLI and MCP server deliberately expose
 different subsets of capabilities.
 

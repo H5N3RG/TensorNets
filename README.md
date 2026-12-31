@@ -238,7 +238,7 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 ## Training data: prepare once, train from verified shards
 
-**Training data → Get training data** is the acquisition workspace. Choose a
+**Training data → Acquisition** is the acquisition workspace. Choose a
 Common Pile subset or paste any compatible public HTTPS file-list URL, optionally
 filter paths, choose text and raw-download byte budgets or enable
 **Entire file list**, and select a worker or automatic placement. Monitor
@@ -261,13 +261,12 @@ content-addressed tiles or raw caches on workers. Previously
 prepared tiles and manifests remain in the existing distributed cache/store;
 their library entry does not imply a full local copy.
 
-In **Training Configuration → Dataset selection & preprocessing**, select a
+In **Training Configuration → Dataset selection**, select a
 dataset, set validation split, seed, optional tokenizer file and prepared-data
 token budget, then save. Uploading or acquiring alone does not activate anything
 or change a running experiment. Managed files are bound in place, rather than
 overwriting another dataset. An underfilled prepared manifest requires explicit
-consent to use it. The existing worker protocol, file-list manifest format and
-training configuration schema are unchanged. The admin-only
+consent to use it. The file-list manifest format and training configuration schema remain unchanged; explicit preparation requires worker protocol 12. The admin-only
 `GET /api/data/library` lists dataset references; `GET ...?ref=...` returns a
 bounded preview, `POST /api/data/library` binds a local reference using the
 existing training settings transaction. `POST /api/corpus-upload?store_only=yes`
@@ -302,16 +301,49 @@ All **new** acquisitions store the publisher files **byte-for-byte**, in
 their original compression format. Workers download, verify SHA-256/size
 and register the verified file directly in the content-addressed cache.
 There is no cleaner, JSONL repacking, recompression or text processing at
-acquisition time. Decoding, record validation and tokenization are deferred
-to training. The acquisition target now measures stored source bytes
+acquisition time. Decoding, record validation and tokenization happen in a separate, explicitly started data-preparation job, not in model training. The acquisition target now measures stored source bytes
 (`stored_bytes`), not unpacked text; whole files may exceed the target but
 never the separate maximum download budget. Document counts are not known
-until decoding. New plans use `original-v1` and worker protocol 11 for both
-acquisition and training. Existing prepared datasets and pinned runs remain
+until decoding. New acquisition plans use `original-v1` (protocol 11); explicit preparation and training on the resulting token artifacts require protocol 12. Existing prepared datasets and pinned runs remain
 readable; interrupted older repacking plans cannot be resumed as such.
 Start a new acquisition on the same worker to reuse verified
 publisher-pinned raw downloads from the old job. Index revisions after this
 update do not require a software update.
+
+### Independent curation and preprocessing
+
+Training Data has separate **Acquisition** and **Curation & preprocessing**
+cards. Apply the dataset, tokenizer, split, seed and token budget in Training
+Configuration, then explicitly prepare it:
+
+```sh
+tns corpus prepare --worker Mintference
+tns corpus preparation
+# Optional, not a default:
+tns corpus prepare --worker Mintference --deduplicate
+tns corpus prepstop
+```
+
+Preparation runs on an enabled data worker, independently of model training.
+A matching finished product is reused across runs; source content, tokenizer,
+context, partition count, token budget, split and seed identify the recipe.
+The tokenizer and content-addressed train/validation token shards are pinned
+to the run. Workers fetch verified token files directly from their private
+owner peer (optional BitTorrent, HTTP fallback), rather than decoding the
+source or training a tokenizer when the model job starts. The coordinator
+retains a small recipe/result and tokenizer; preparation is currently one
+worker per recipe, not split across multiple workers. It may read full
+original files from acquisition peers if they are not local to that worker.
+Evaluation and merge also consume pinned token artifacts.
+
+Curation is never implicit. Exact record deduplication is an explicit
+opt-in on acquired corpora; known Common Pile filtered provider revisions
+skip redundant deduplication. This recognizes provider claims, not a
+guarantee of corpus quality. Custom sources are treated as unknown. Sources
+are unchanged and originals remain available. Native already-tokenized
+shards and byte-identity local input do not require re-tokenization.
+Historical runs can still be read; new acquired and raw BPE inputs require
+preparation. Workers must update before dispatching protocol-12 jobs.
 
 This is an interchangeable reference list, not a Common Pile-specific core.
 The same importer accepts a

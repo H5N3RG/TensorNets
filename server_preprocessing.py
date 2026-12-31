@@ -1,0 +1,224 @@
+"""Coordinator for explicit, independently scheduled token preparation."""
+import copy
+import json
+import re
+import secrets
+import threading
+from functools import lru_cache
+import time
+from pathlib import Path
+
+import config
+import corpus_builder
+import corpus_store
+import eventlog
+import job_events
+import preprocessing as prep
+import server_state as state
+import tokenizer
+
+_lock=threading.RLock()
+_active={}
+
+def root():
+    return Path(state.ROOT)/".tensornets"/"preprocessing"
+
+def directory(pid):
+    if not isinstance(pid,str) or not re.fullmatch(r"[a-f0-9]{64}",pid):raise ValueError("Invalid preparation ID")
+    return root()/pid
+
+@lru_cache(maxsize=32)
+def _file_identity(path,signature):
+    return corpus_store.hash_file(path)
+
+def snapshot(training):
+    import server_training as st
+    if st.is_prepared_corpus(training):
+        source={"kind":"prepared","tiles":training["corpus"]["tiles"]}
+        local=None
+    else:
+        sd=st.shards_dir_path(training)
+        if sd and (sd/"manifest.json").is_file():raise ValueError("Dataset already contains token shards")
+        local=st.corpus_path(training)
+        if not local.is_file():raise ValueError("Select an acquired or local dataset first")
+        stat=local.stat()
+        sha,n=_file_identity(str(local),(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
+        if not n:raise ValueError("Empty corpus")
+        source={"kind":"local","tile":{"sha256":sha,"size_bytes":n,"url":"tns://prepared/"+sha,"format":"original-v1","origin_url":"https://local.invalid/corpus.txt"}}
+    p=tokenizer.resolve_tokenizer_path(training) if training["tokenizer"]["type"]=="bpe" else None
+    if training["tokenizer"]["type"]=="bpe" and tokenizer.configured_tokenizer_path(training) and p is None:raise ValueError("Configured tokenizer is missing")
+    tok=tokenizer.BPETokenizer.from_file(p) if p else None
+    return prep.recipe(training,source,tok.sha256() if tok else ""),local,(tok.to_json() if tok else None)
+
+def _public(job):
+    return {k:v for k,v in job.items() if k not in ("training","spec","local","tokenizer_json","lease","peer_id","deadline","result")}
+
+def _expire():
+    for pid,j in list(_active.items()):
+        if j.get("deadline",float("inf"))<time.monotonic():
+            _finish(pid,j,"failed","Worker preparation lease expired; restart to reuse cached shards")
+
+def _finish(pid,j,status,message):
+    j.update(status=status,message=message)
+    corpus_builder.atomic_json(directory(pid)/"status.json",_public(j))
+    _active.pop(pid,None)
+    job_events.finish(j["event_id"],"completed" if status=="complete" else status,message=message,preparation_id=pid)
+
+def start(worker=None,deduplicate=False):
+    if type(deduplicate) is not bool:raise ValueError("deduplicate must be boolean")
+    with state.lock:
+        if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
+        t=copy.deepcopy(state.settings["training"])
+        import server_training
+        if not server_training.requires_preparation(t) and server_training.corpus_ready(t):
+            return {"status":"already_tokenized","message":"Selected dataset needs no tokenization"}
+        if worker and not state.settings["workers"].get(worker,{}).get("enabled"):raise ValueError("Select an enabled worker")
+        if not any(p.get("enabled") and state.nodes.get(n,{}).get("protocol",0)>=prep.PROTOCOL
+                   for n,p in state.settings["workers"].items() if not worker or worker==n):
+            raise ValueError("Select an enabled worker updated to protocol 12")
+    spec,local,tok=snapshot(t)
+    pid=prep.identity(spec)
+    with state.lock,_lock:
+        if state.settings["training"]!=t:raise ValueError("Configuration changed; retry")
+        _expire()
+        if pid in _active:
+            if _active[pid]["deduplicate"]!=deduplicate:raise ValueError("Preparation already running with a different curation choice")
+            return _public(_active[pid])
+        old=lookup(t,require=False,spec=spec)
+        if old is not None and old.get("deduplicate_requested")==deduplicate:
+            return {"id":pid,"status":"complete","message":"Compatible verified token preparation already available","curation":old["curation"]}
+        # A previous owner may be unavailable. Reuse its exact tokenizer
+        # rather than silently creating a new vocabulary when moving the job.
+        if tok is None and spec["tokenizer_type"]=="bpe":
+            try:
+                previous=prep.validate_result(json.loads((directory(pid)/"result.json").read_text()),spec)
+                if previous.get("deduplicate_requested")==deduplicate:tok=previous["tokenizer_json"]
+            except (OSError,ValueError,TypeError,KeyError):pass
+        event=job_events.begin("preprocessing",preparation_id=pid,node=worker,type="preprocessing")
+        j={"id":pid,"status":"queued","phase":"waiting_workers","event_id":event,"worker":worker,
+           "training":t,"spec":spec,"local":str(local) if local else None,"tokenizer_json":tok,"deduplicate":deduplicate,
+           "source_curation":"provider-filtered" if spec["source"]["kind"]=="prepared" and all(prep.known_curation(x) for x in spec["source"]["tiles"]) else "unknown-or-partial"}
+        _active[pid]=j
+        corpus_builder.atomic_json(directory(pid)/"status.json",_public(j))
+        return _public(j)
+
+def status(training=None):
+    t=training or state.settings["training"]
+    import server_training
+    if not server_training.requires_preparation(t) and server_training.corpus_ready(t):
+        return {"status":"already_tokenized","message":"Existing token shards or byte-identity input can be used without tokenization"}
+    try:spec,_,_=snapshot(t)
+    except (ValueError,OSError) as ex:return {"status":"not_ready","message":str(ex)}
+    pid=prep.identity(spec)
+    with _lock:
+        _expire()
+        if pid in _active:return _public(_active[pid])
+        path=directory(pid)/"status.json"
+        if path.is_file():
+            ret=json.loads(path.read_text())
+            if ret["status"] in ("queued","running"):ret.update(status="interrupted",message="Restart preparation to reuse verified caches")
+            if ret["status"]=="complete" and lookup(t,require=False,spec=spec) is None:
+                ret.update(status="unavailable",message="Reconnect the preparation worker or prepare on another worker")
+            return ret
+    source=spec["source"]
+    return {"id":pid,"status":"not_prepared","source_curation":"provider-filtered" if source["kind"]=="prepared" and all(prep.known_curation(x) for x in source["tiles"]) else "unknown-or-partial"}
+
+def lookup(training,*,require=True,spec=None):
+    spec=spec or snapshot(training)[0]
+    pid=prep.identity(spec)
+    p=directory(pid)/"result.json"
+    with _lock:
+        if pid in _active:
+            if require:raise ValueError("Selected data preparation is still running; wait for its verified token shards")
+            return None
+    try:
+        result=prep.validate_result(json.loads(p.read_text()),spec)
+        import server_corpus
+        if not all(server_corpus.tile_ready(t) for t in prep.descriptors(result)):raise ValueError("Prepared token worker is offline or token files are missing")
+        return result
+    except (OSError,ValueError,TypeError,KeyError):
+        if require:raise ValueError("No compatible available token preparation. Run 'tns corpus prepare' first.")
+        return None
+
+def worker_status(name):
+    with _lock:
+        _expire()
+        for j in _active.values():
+            if j["status"]=="running" and j["worker"]==name:
+                return {"preparation_id":j["id"],"phase":j["phase"],"shards_done":j.get("shards_done",0),"shards_total":j.get("shards_total")}
+
+def active_training():
+    with _lock:return [(j["training"],j["id"]) for j in _active.values()]
+
+def poll(name,peer_id):
+    import server_corpus
+    with _lock:
+        _expire()
+        if state.nodes.get(name,{}).get("protocol",0)<prep.PROTOCOL or name not in server_corpus._peers:return None
+        for j in _active.values():
+            if j["status"]=="queued" and j["worker"] in (None,name):
+                j.update(status="running",phase="preparing",worker=name,peer_id=peer_id,lease=secrets.token_hex(16),deadline=time.monotonic()+120)
+                corpus_builder.atomic_json(directory(j["id"])/"status.json",_public(j))
+                return {k:j[k] for k in ("id","spec","training","tokenizer_json","deduplicate","lease","worker")}
+    return None
+
+def _authorized(pid,peer_id,lease):
+    j=_active.get(pid)
+    if not j or j["status"]!="running" or j.get("peer_id")!=peer_id or not secrets.compare_digest(j.get("lease",""),str(lease)):
+        raise ValueError("Preparation lease ended")
+    return j
+
+def source(pid,digest,peer_id,lease):
+    import server_corpus
+    with _lock:
+        _expire()
+        j=_authorized(pid,peer_id,lease)
+        src=j["spec"]["source"]
+        tiles=src["tiles"] if src["kind"]=="prepared" else [src["tile"]]
+        tile=next((x for x in tiles if x["sha256"]==digest),None)
+        if tile is None:raise ValueError("File is outside pinned preparation")
+        return tile,j["local"]
+
+def action(body,peer_id,ip):
+    import server_corpus
+    pid=body["id"]
+    with _lock:
+        _expire()
+        j=_authorized(pid,peer_id,body.get("lease"))
+        j["deadline"]=time.monotonic()+120
+        server_corpus.touch_peer(j["worker"],ip,peer_id)
+        if body["action"]=="progress":
+            j.update({k:v for k,v in body.get("progress",{}).items() if k in ("phase","shards_done","shards_total")})
+            corpus_builder.atomic_json(directory(pid)/"status.json",_public(j))
+        elif body["action"]=="finish":
+            if body.get("error"):
+                _finish(pid,j,"failed",eventlog.clean_text(body["error"],500))
+            else:
+                result=prep.validate_result(body["result"],j["spec"])
+                for tile in prep.descriptors(result):
+                    server_corpus.remember_replica(tile,j["worker"],peer_id,ip)
+                result["deduplicate_requested"]=j["deduplicate"]
+                corpus_builder.atomic_json(directory(pid)/"result.json",result)
+                j["curation"]=result["curation"]
+                _finish(pid,j,"complete","Verified token shards are ready; no training was started")
+        elif body["action"]!="heartbeat":raise ValueError("Unknown preparation action")
+        return {"accepted":True,"worker":j["worker"]}
+
+def cancel():
+    spec,_,_=snapshot(state.settings["training"])
+    pid=prep.identity(spec)
+    with _lock:
+        j=_active.get(pid)
+        if j:_finish(pid,j,"cancelled","Preparation cancelled")
+        return {"id":pid,"status":"cancelled"} if j else {"id":pid,"status":"not_running"}
+
+def ready_hint(training):
+    try:
+        spec,_,_=snapshot(training)
+        pid=prep.identity(spec)
+        with _lock:
+            if pid in _active:return False
+        product=json.loads((directory(pid)/"result.json").read_text())
+        import server_corpus
+        return product.get("recipe_id")==pid and bool(product.get("shards")) and all(server_corpus.tile_ready(t) for t in prep.descriptors(product))
+    except (OSError,ValueError,TypeError,KeyError):return False

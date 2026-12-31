@@ -290,7 +290,7 @@
     <p id="data-library-message" class="small status-text" role="status"></p>
   </div>
   <div class="card data-library-card" id="corpus-builder-card">
-    <div class="cardhead"><h2>Get training data</h2><button id="upload-corpus" class="primary" type="button">Upload from device</button></div>
+    <div class="cardhead"><h2>Acquisition</h2><button id="upload-corpus" class="primary" type="button">Upload from device</button></div>
     <input id="corpus-file" type="file" accept=".txt,text/plain" hidden multiple>
     <p id="sample-status" class="small status-text" role="status"></p>
     <h3>Browse online datasets</h3>
@@ -318,7 +318,7 @@
         <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
         <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
       </div>
-      <p class="small muted">Targets count stored source bytes, not decompressed text. Whole source files are verified and retained unchanged; tokenization happens when training starts.</p>
+      <p class="small muted">Targets count stored source bytes, not decompressed text. Whole source files are verified and retained unchanged; prepare tokens separately before training.</p>
       <button type="button" class="primary" id="cb-start">Acquire dataset</button>
     </details>
     <details class="advanced"><summary>Manage acquisition jobs</summary>
@@ -328,6 +328,16 @@
     </details>
     <p id="cb-details" class="small status-text" role="status"></p>
   </div>
+</div>
+<div class="card" id="data-preprocessing-card" style="margin-top:16px">
+  <div class="cardhead"><h2>Curation &amp; preprocessing</h2><button id="prep-refresh" type="button">Refresh</button></div>
+  <p class="small muted">Uses the dataset, tokenizer, token budget, split and seed applied in Training Configuration. No curation runs automatically. Verified token shards are reusable across compatible runs.</p>
+  <div class="grid">
+    <label class="field">Preparation worker<select id="prep-worker"><option value="">Automatic · enabled workers</option></select></label>
+    <label><input id="prep-dedup" type="checkbox"> Optional exact document deduplication (skip if provider already filtered)</label>
+  </div>
+  <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" data-page="training">Training Configuration</button></div>
+  <p class="small status-text" id="prep-status" role="status">No preparation status loaded.</p>
 </div>
 </section>
 <section class="page" id="page-training" hidden>
@@ -431,12 +441,12 @@
     </div>
   </div>
 <div class="card" id="training-data-binding">
-  <div class="cardhead"><h2>Dataset selection &amp; preprocessing</h2><button type="button" class="subtle" data-page="data">Manage datasets</button></div>
+  <div class="cardhead"><h2>Dataset selection</h2><button type="button" class="subtle" data-page="data">Manage datasets</button></div>
   <p class="small muted">Choose a dataset for the next run. Acquisition is independent of training.</p>
   <label class="field">Dataset<select id="data-dataset"><option value="current">Current / custom local source</option></select></label>
   <div class="grid">
     <label class="field">Validation split (fraction)<input id="data-val-ratio" type="number" step="any" min="0.01" max="0.95" value="0.05"></label>
-    <label class="field">Tokenizer file (optional)<input id="data-tokenizer-path" type="text" maxlength="512" placeholder="Auto-train BPE from selected data"></label>
+    <label class="field">Tokenizer file (optional)<input id="data-tokenizer-path" type="text" maxlength="512" placeholder="Train BPE during explicit data preparation"></label>
     <label class="field">Training / dataset seed<input id="data-seed" type="number" min="0" max="2147483647" step="1" value="42"></label>
   </div>
   <div id="data-remote-budget" hidden>

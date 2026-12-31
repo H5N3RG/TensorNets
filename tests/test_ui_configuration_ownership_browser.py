@@ -40,7 +40,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     cfg["setup_completed"] = True
     for key, value in {
         "ROOT": tmp_path, "RUN": run_dir, "settings": cfg, "active": {}, "jobs": {},
-        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 8, "capabilities":{"protocol":8,"transformers_version":"5.27.1"}}},
+        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 12, "capabilities":{"protocol":12,"transformers_version":"5.27.1"}}},
         "pipeline": None, "merge_running": False, "active_run_id": None, "curves": {},
         "result": {"status": "Ready"}, "worker_errors": {}, "event": lambda *a, **kw: None,
     }.items():
@@ -66,7 +66,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
         return {
             "run_id": server_state.active_run_id, "roles": {"coordinator": True},
             "training": t, "arch_hash": config.arch_hash(t), "result": {"status": "Ready"},
-            "nodes": {"test-worker": {"online": True, "enabled": server_state.settings["workers"]["test-worker"]["enabled"], "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":8,"capabilities":{"protocol":8,"transformers_version":"5.27.1"}}},
+            "nodes": {"test-worker": {"online": True, "enabled": server_state.settings["workers"]["test-worker"]["enabled"], "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":12,"capabilities":{"protocol":12,"transformers_version":"5.27.1"}}},
             "queued": server_state.jobs, "curves": {}, "files": [], "inference_models": [],
             "runs": [], "corpus_ready": t["corpus"]["source"] != "prepared", "merge_running": False,
         }
@@ -105,7 +105,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                     r=client.post(route.request.url.split("tns.test",1)[-1],headers={**hdr,"X-Filename":route.request.headers.get("x-filename","")},data=route.request.post_data_buffer)
                     return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
                 if path in {"/api/training", "/api/presets", "/api/schema", "/api/arch",
-                            "/api/start","/api/data/library","/api/runs","/api/jobs"} or path.startswith("/api/runs/"):
+                            "/api/start","/api/data/library","/api/data/preprocessing","/api/runs","/api/jobs"} or path.startswith("/api/runs/"):
                     payload = route.request.post_data_json if route.request.method == "POST" else None
                     requests.append((path, copy.deepcopy(payload)))
                     r = client.open(route.request.url.split("tns.test",1)[-1], headers=hdr, method=route.request.method, json=payload)
@@ -190,6 +190,17 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.wait_for_function("document.getElementById('data-save-status').textContent.includes('Saved data configuration')")
             assert server_state.settings["training"]["corpus"]["source"]=="prepared"
             assert server_state.settings["training"]["corpus"]["token_budget"]==2000000
+            page.locator("nav [data-page=data]").click()
+            page.wait_for_function("document.getElementById('prep-status').textContent.includes('not_prepared')")
+            assert not page.locator("#prep-dedup").is_checked()
+            page.locator("#prep-start").click()
+            page.wait_for_function("document.getElementById('prep-status').textContent.includes('queued')")
+            assert not server_state.jobs
+            page.locator("#prep-cancel").click()
+            page.wait_for_function("document.getElementById('prep-status').textContent.includes('cancelled')")
+            assert [p for path,p in requests if path=="/api/data/preprocessing" and p and p.get("action")=="prepare"][-1]["deduplicate"] is False
+            page.locator("nav [data-page=training]").click()
+            page.wait_for_function("dataPanelState.loaded && !archStudio.busy")
             page.locator("#data-dataset").select_option("file:chapter.txt")
             page.locator("#data-val-ratio").fill("0.15")
             page.locator("#data-seed").fill("1337")
@@ -341,9 +352,31 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             # Explicitly release the worker for the new Qwen run.
             assert client.post("/api/worker",headers=hdr,json={"name":"test-worker","slot":None,"enabled":True}).status_code==200
             page.wait_for_function("document.getElementById('run-worker').value==='test-worker'")
-            with page.expect_response("**/api/start") as submitted:
-                page.locator('[data-training-stage="trunk"]').click()
-            assert submitted.value.status==200,submitted.value.text()
+            # New BPE profile requires a separate data job, including for
+            # local text sources. Run that job on a real private data peer.
+            import prepared_peer,preprocessing_worker
+            peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"prep-worker"/".tensornets")
+            try:
+                page.locator("nav [data-page=data]").click()
+                page.wait_for_function("document.getElementById('prep-status').textContent.includes('not_prepared')")
+                page.locator("#prep-start").click()
+                page.wait_for_function("document.getElementById('prep-status').textContent.includes('queued')")
+                poll=client.post("/api/poll",headers=hdr,json={"name":"test-worker","protocol":12,"device":"cpu","capabilities":{"protocol":12,"transformers_version":"5.27.1"},"corpus_peer":peer.advertise()})
+                assert poll.status_code==200,poll.data
+                def call_data(p,body=None):
+                    r=client.get(p,headers=hdr) if body is None else client.post(p,headers=hdr,json=body)
+                    assert r.status_code==200,r.data
+                    return r.data
+                preprocessing_worker.run(poll.json["preprocessing_job"],peer,call_data,lambda p,out,size:out.write(call_data(p)))
+                page.locator("#prep-refresh").click()
+                page.wait_for_function("document.getElementById('prep-status').textContent.includes('complete')")
+                page.locator("nav [data-page=training]").click()
+                page.wait_for_function("document.getElementById('run-worker').value==='test-worker' && !archStudio.busy")
+                with page.expect_response("**/api/start") as submitted:
+                    page.locator('[data-training-stage="trunk"]').click()
+                assert submitted.value.status==200,submitted.value.text()
+                assert "token_preparation" in server_state.jobs["test-worker"]
+            finally:peer.close()
             page.wait_for_function("document.getElementById('run-status').textContent.includes('Submitted dense')")
             assert server_state.jobs["test-worker"]["architecture_manifest"]["implementation"]["class"]=="transformers.Qwen3ForCausalLM"
 

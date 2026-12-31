@@ -22,7 +22,7 @@ _RESULTS = ("trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "e
 _FIELDS = ("event_id", "job_id", "type", "kind", "status", "created_at", "finished_at", "run_id",
            "node", "slot", "steps", "dense", "resume", "pipeline_id", "corpus_id", "message",
            "total_stages", "completed_stages", "experts", "experts_only", "no_merge",
-           "checkpoint_committed", *_PROGRESS, *_CORPUS, *_RESULTS)
+           "checkpoint_committed", "preparation_id", *_PROGRESS, *_CORPUS, *_RESULTS)
 
 
 def _live():
@@ -89,6 +89,12 @@ def project(receipt, live):
                 pass
     if receipt["status"] == "pending":
         out.update(live.get(receipt["event_id"], {}))
+        if receipt["kind"] == "preprocessing":
+            import server_preprocessing
+            try:
+                current=json.loads((server_preprocessing.directory(receipt["preparation_id"])/"status.json").read_text())
+                if current.get("event_id")==receipt["event_id"]:out.update({k:v for k,v in current.items() if k in ("status","phase","worker","shards_done","shards_total","message")})
+            except (OSError,ValueError,KeyError):pass
         if receipt["kind"] == "corpus":
             current = _corpus(receipt)
             if current:

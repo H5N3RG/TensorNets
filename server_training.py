@@ -47,55 +47,65 @@ def is_prepared_corpus(training=None):
     return t["corpus"]["source"]=="prepared"
 
 
-AUTO_BPE_PENDING_HASH = hashlib.sha256(b"tensornets-auto-bpe-pending-v1").hexdigest()
+def requires_preparation(t):
+    if is_prepared_corpus(t):return True
+    sd=shards_dir_path(t)
+    return t["tokenizer"]["type"]=="bpe" and not (sd and (sd/dataset.MANIFEST_NAME).is_file())
 
 
-def _explicit_tokenizer_missing(training):
-    """Return the configured tokenizer.path if it is set but does not point to a file."""
-    explicit = tokenizer.configured_tokenizer_path(training)
-    if explicit and not Path(explicit).is_file():
-        return explicit
-    return ""
+def token_preparation(t,run_dir=None,*,required=True):
+    import server_preprocessing
+    if run_dir is not None:
+        p=Path(run_dir)/"token-preparation.json"
+        if p.is_file():
+            import preprocessing,server_corpus,corpus_store
+            raw=p.read_bytes()
+            meta_path=Path(run_dir)/"run.json"
+            if meta_path.is_file():
+                expected=json.loads(meta_path.read_text()).get("token_preparation_sha256")
+                if expected and hashlib.sha256(raw).hexdigest()!=expected:raise ValueError("Pinned token preparation manifest changed")
+            product=json.loads(raw)
+            if not all(server_corpus.tile_ready(corpus_store.validate_tile(x)) for x in preprocessing.descriptors(product)):
+                raise ValueError("Pinned token artifacts are unavailable; reconnect their owner or restore the verified cache")
+            return product
+        if t["tokenizer"]["type"]=="bpe" and (Path(run_dir)/"tokenizer.json").is_file():
+            t=copy.deepcopy(t)
+            t["tokenizer"]["path"]=str(Path(run_dir)/"tokenizer.json")
+    if not requires_preparation(t):
+        return None
+    return server_preprocessing.lookup(t,require=required)
 
 
-def prepared_bpe_auto_train_pending(training=None, *, run_dir=None) -> bool:
-    """True if this is an prepared corpus + BPE config whose tokenizer.json will be trained from the prepared corpus."""
-    t = training or server_state.settings["training"]
-    if (t.get("tokenizer") or {}).get("type", "byte") != "bpe":
-        return False
-    if not is_prepared_corpus(t):
-        return False
-    rdir = run_dir if run_dir is not None else active_run_dir()
-    if rdir is not None and (Path(rdir) / "tokenizer.json").is_file():
-        return False
-    if tokenizer.configured_tokenizer_path(t):
-        return False
-    return tokenizer.resolve_tokenizer_path(t) is None
+def pin_token_preparation(t,rdir):
+    product=token_preparation(t,rdir)
+    if product is None:return None
+    from corpus_builder import atomic_json
+    p=Path(rdir)/"token-preparation.json"
+    if t["tokenizer"]["type"]=="bpe":
+        dst=Path(rdir)/"tokenizer.json"
+        if dst.is_file():
+            tok=tokenizer.BPETokenizer.from_file(dst)
+        else:
+            tok=tokenizer.BPETokenizer.from_json(product["tokenizer_json"])
+            tok.save(dst)
+        if tok.sha256()!=product["tokenizer_hash"]:
+            raise ValueError("Preparation tokenizer differs from the saved run; select its original tokenizer")
+        _record_run_tokenizer(rdir,tok,"explicit-data-preparation")
+    # Keep one run-local tokenizer.json, and a separately pinned token manifest.
+    manifest={k:v for k,v in product.items() if k!="tokenizer_json"}
+    if not p.is_file():atomic_json(p,manifest)
+    meta_path=Path(rdir)/"run.json"
+    if meta_path.is_file():
+        meta=json.loads(meta_path.read_text())
+        meta.update(token_preparation_id=manifest["recipe_id"],token_preparation_sha256=hashlib.sha256(p.read_bytes()).hexdigest(),
+                    data_curation=manifest["curation"])
+        atomic_json(meta_path,meta)
+    return manifest
 
 
 def tokenizer_sha256_for_run(training=None, *, run_dir=None):
-    t = training or server_state.settings["training"]
-    tok_type = (t.get("tokenizer") or {}).get("type", "byte")
-    if tok_type == "bpe":
-        rdir = run_dir or active_run_dir()
-        if rdir is not None and (rdir / "tokenizer.json").is_file():
-            return tokenizer.BPETokenizer.from_file(rdir / "tokenizer.json").sha256()
-        missing = _explicit_tokenizer_missing(t)
-        if missing:
-            raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
-        found = tokenizer.resolve_tokenizer_path(t)
-        if found is not None:
-            return tokenizer.BPETokenizer.from_file(found).sha256()
-        cp = corpus_path(t)
-        if not is_prepared_corpus(t) and rdir is not None and cp.is_file():
-            return tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=cp).sha256()
-        if is_prepared_corpus(t):
-            # The tokenizer is trained from a sample of the prepared corpus when the run starts.
-            return AUTO_BPE_PENDING_HASH
-        raise FileNotFoundError(
-            "BPE tokenizer requires a tokenizer.json path when using prepared corpus without a local corpus."
-        )
-    return tokenizer.ByteTokenizer().sha256()
+    t=training or server_state.settings["training"]
+    return tokenizer.load_tokenizer(t,run_dir=run_dir or active_run_dir()).sha256()
 
 
 def _record_run_tokenizer(rdir, tok, source):
@@ -121,55 +131,19 @@ def _record_run_tokenizer(rdir, tok, source):
         server_state.event("Coordinator", f"Could not record tokenizer in run.json: {ex}", "WARN")
 
 
-def _swarm_bulk_fetch(run_dir):
-    import server_swarm
-    import server_corpus
-    import corpus_store
-    def acquire(tile,cache,fetch):
-        if tile["url"].startswith("tns://prepared/"):
-            fetch=lambda t,c:corpus_store.fetch_tile(t,c,prepared_fetch=server_corpus.fetch_prepared)
-        if run_dir is not None and server_state.settings["network"].get("private_swarm",False):
-            return server_swarm.coordinator_bulk_fetch(run_dir,tile,cache,fetch)
-        return fetch(tile,cache)
-    return acquire
-
-
 def prepare_run_tokenizer(training, run_dir):
-    """Ensure run_dir/tokenizer.json exists for BPE runs, auto-training it from the prepared corpus if needed.
-
-    Must be called outside server_state.lock (network sampling and BPE training can be slow).
-    Returns the run tokenizer (ByteTokenizer for byte runs).
-    """
-    t = training or server_state.settings["training"]
-    if (t.get("tokenizer") or {}).get("type", "byte") != "bpe":
-        return tokenizer.ByteTokenizer()
-    rdir = Path(run_dir)
-    dst = rdir / "tokenizer.json"
-    if dst.is_file():
-        tok = tokenizer.BPETokenizer.from_file(dst)
-        _record_run_tokenizer(rdir, tok, None)
-        return tok
-    missing = _explicit_tokenizer_missing(t)
-    if missing:
-        raise FileNotFoundError(f"Configured tokenizer.path does not exist: {missing}")
-    cp = corpus_path(t)
-    if is_prepared_corpus(t) and not tokenizer.configured_tokenizer_path(t) and tokenizer.resolve_tokenizer_path(t) is None:
-        manifest=corpus_tokens.build_manifest(t,AUTO_BPE_PENDING_HASH,shard_index=0,shard_count=architecture.data_shard_count(t))
-        server_state.event("Coordinator",f"Training BPE tokenizer from prepared corpus for {rdir.name}")
-        samples=corpus_tokens.samples(manifest,Path(server_state.ROOT)/".tensornets"/"dataset_cache",acquire=_swarm_bulk_fetch(rdir))
-        if not samples:
-            raise ValueError("Configured dataset sample for BPE tokenizer training was empty.")
-        sample_bytes = sum(len(x.encode("utf-8")) for x in samples)
-        tok = tokenizer.ensure_run_tokenizer(t, rdir, text_samples=samples)
-        _record_run_tokenizer(rdir, tok, "prepared-corpus-sample")
-        server_state.event(
-            "Coordinator",
-            f"Trained BPE tokenizer from {len(samples)} prepared documents ({sample_bytes:,} bytes), "
-            f"vocab_size={tok.vocab_size}; saved {rdir.name}/tokenizer.json",
-        )
-        return tok
-    tok = tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=cp if cp.is_file() else None)
-    _record_run_tokenizer(rdir, tok, "configured" if tokenizer.configured_tokenizer_path(t) else "local-corpus")
+    """Load/copy an existing tokenizer; never train one in a model job."""
+    t=training or server_state.settings["training"]
+    if t["tokenizer"]["type"]=="byte":return tokenizer.ByteTokenizer()
+    rdir=Path(run_dir);dst=rdir/"tokenizer.json"
+    if dst.is_file():return tokenizer.BPETokenizer.from_file(dst)
+    if requires_preparation(t):
+        pin_token_preparation(t,rdir)
+        return tokenizer.BPETokenizer.from_file(dst)
+    found=tokenizer.resolve_tokenizer_path(t)
+    if found is None:raise ValueError("Selected token shards require their existing tokenizer.json")
+    tok=tokenizer.BPETokenizer.from_file(found);tok.save(dst)
+    _record_run_tokenizer(rdir,tok,"existing-tokenizer")
     return tok
 
 
@@ -190,7 +164,7 @@ def corpus_sha256(training=None):
 
 def corpus_worker_protocol(training):
     from corpus_store import required_protocol
-    return required_protocol(training.get("corpus",{}).get("tiles",[])) if is_prepared_corpus(training) else 1
+    return 12 if requires_preparation(training) else 1
 
 
 def corpus_ready(training=None):
@@ -428,33 +402,23 @@ def shards(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
     n = architecture.data_shard_count(t)
     hp = t["hyperparameters"]
-    if is_prepared_corpus(t):
-        rdir = run_dir or active_run_dir()
-        tok = tokenizer.load_tokenizer(t, run_dir=rdir)
-        tok_hash = tok.sha256()
-        cache_dir=Path(server_state.ROOT)/".tensornets"/"token_cache"
-        out=[]
-        for idx in range(n):
-            manifest=corpus_tokens.build_manifest(t,tok_hash,shard_index=idx,shard_count=n)
-            streamer=corpus_tokens.CorpusTokens(manifest,tok,cache_dir=cache_dir,
-                bulk_fetch=_swarm_bulk_fetch(rdir),bulk_cache_dir=Path(server_state.ROOT)/".tensornets"/"dataset_cache")
-            out.append(streamer.materialize_tokens(ctx_len=t["model"]["ctx_len"]))
-        return out
+    rdir=run_dir or active_run_dir()
+    if rdir and (Path(rdir)/"token-preparation.json").is_file():
+        import preprocessing,server_corpus,corpus_store
+        pinned=token_preparation(t,rdir)
+        def acquire(tile,cache):
+            return corpus_store.fetch_tile(tile,cache,prepared_fetch=server_corpus.fetch_prepared)
+        return preprocessing.read_shards(pinned,server_corpus.cache_dir(),acquire)
+    if requires_preparation(t):
+        if rdir is None:raise ValueError("No pinned token preparation; prepare the dataset before training or evaluation")
+        pin_token_preparation(t,rdir)
+        return shards(t,run_dir=rdir)
     sdir = shards_dir_path(t)
     if sdir is not None and (sdir / dataset.MANIFEST_NAME).is_file():
         ds = dataset.ShardDataset(sdir)
         return ds.split(n=n, train_val_split=hp["train_val_split"], ctx_len=t["model"]["ctx_len"])
     raw = corpus_path(t).read_bytes()
-    if (t.get("tokenizer") or {}).get("type", "byte") == "bpe":
-        rdir = run_dir or active_run_dir()
-        if rdir is not None:
-            tok = tokenizer.ensure_run_tokenizer(t, rdir, corpus_path=corpus_path(t))
-        else:
-            found = tokenizer.resolve_tokenizer_path(t)
-            tok = tokenizer.BPETokenizer.from_file(found) if found else tokenizer.BPETokenizer.train([corpus_path(t)], vocab_size=t["tokenizer"]["vocab_size"])
-        data = np.asarray(tok.encode(raw), dtype=np.int64)
-    else:
-        data = raw
+    data=raw # Byte tokenizer is the identity mapping; no corpus transformation.
     return core.split(
         data,
         n=n,
@@ -920,24 +884,17 @@ def training_preflight():
         blockers.append("No enabled worker with a slot is available to train the reference/trunk" if n_exp else "No enabled worker is available to train dense")
     corpus = _corpus_status(training)
     tokenizer_auto_train = False
-    if not corpus["ready"]:
-        if corpus.get("kind")=="prepared":
-            blockers.append("Prepared tiles are missing or their owner workers are offline")
-        else:
-            blockers.append(f"Corpus is missing or too small: {corpus['path']}")
-    elif corpus.get("kind")=="prepared":
+    if requires_preparation(training):
         try:
-            tok_hash = tokenizer_sha256_for_run(training)
-            corpus_tokens.build_manifest(training, tok_hash, shard_index=0, shard_count=architecture.data_shard_count(training))
-            tokenizer_auto_train = prepared_bpe_auto_train_pending(training)
-            if corpus.get("kind")=="prepared":
-                warnings.append("Prepared text tiles are available. The worker verifies/materializes exact token shards before its first training step; local token cache can be reused.")
-            if tokenizer_auto_train:
-                warnings.append(
-                    "BPE tokenizer will be trained automatically from a sample of the configured dataset when the run starts."
-                )
+            prepared=token_preparation(training,required=True)
+            corpus["token_prepared"]=True
+            corpus["ready"]=True
+            corpus["preparation_id"]=prepared["recipe_id"]
         except Exception as ex:
-            blockers.append(f"Prepared corpus manifest invalid: {ex}")
+            corpus["token_prepared"]=False
+            blockers.append(str(ex))
+    elif not corpus["ready"]:
+        blockers.append(f"Corpus is missing or too small: {corpus['path']}")
     else:
         try:
             shards(training)
@@ -1040,20 +997,20 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         raise ValueError("An explicit slot is valid only for expert training")
     if typ not in {"trunk", "expert", "baseline", "merge"}:
         raise ValueError("Unknown job type")
-    if not corpus_ready():
-        if is_prepared_corpus():
-            return {"error": "Acquire and activate a corpus, or restore missing prepared corpus tiles (tns corpus build/status/activate)."}, 409
-        return {"error": "Upload a corpus in the panel first"}, 409
-    if is_prepared_corpus():
-        tok_hash_check = tokenizer_sha256_for_run(server_state.settings["training"])
-        corpus_tokens.build_manifest(
-            server_state.settings["training"],
-            tok_hash_check,
-            shard_index=0,
-            shard_count=architecture.data_shard_count(server_state.settings["training"]),
-        )
+    if requires_preparation(selected_training):
+        try:
+            # Protocol mismatch is reported first; never dispatch preparation
+            # products to older workers that might silently reinterpret them.
+            selected_node=server_state.nodes.get(d.get("node"),{})
+            if selected_node and selected_node.get("protocol",1)<12:
+                return {"error":"Explicit data preparation requires worker protocol 12"},409
+            pinned_dir=run_dir_for(d["resume_run_id"]) if d.get("resume_run_id") else active_run_dir() if d.get("resume") or typ in ("expert","merge") else None
+            candidate=load_run_meta(d["resume_run_id"])["training"] if d.get("resume_run_id") else selected_training
+            token_preparation(candidate,pinned_dir)
+        except (ValueError,OSError) as ex:return {"error":str(ex)},409
     else:
-        shards(server_state.settings["training"])
+        if not corpus_ready():return {"error":"Upload a corpus in the panel first"},409
+        shards(selected_training)
     if typ == "merge":
         with server_state.lock:
             if not server_state.settings["roles"]["coordinator"]:
@@ -1197,7 +1154,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
         if server_state.nodes.get(name,{}).get("protocol",1)<corpus_worker_protocol(run_training_copy):
             return {"error":f"Pinned corpus requires worker protocol {corpus_worker_protocol(run_training_copy)}"},409
-        if (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
+        token_product=pin_token_preparation(run_training_copy,rdir_active)
+        if token_product is None and (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
             prepare_run_tokenizer(run_training_copy, rdir_active)
         run_ah = config.arch_hash(run_training_copy)
         pinned=_pin_run_architecture(rid,run_training_copy)
@@ -1268,6 +1226,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         }
         if dataset_manifest is not None:
             job_payload["dataset_manifest"] = dataset_manifest
+        if token_product is not None:job_payload["token_preparation"]=token_product
         with server_state.lock:
             if not server_state.settings["roles"]["coordinator"]:
                 return {"error": "This instance's coordinator role is disabled"}, 409

@@ -19,7 +19,6 @@ import numpy as np
 import config
 import core
 import architecture
-import corpus_tokens
 import dataset
 import pairing
 import tokenizer
@@ -28,7 +27,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 11
+PROTOCOL = 12
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -323,7 +322,10 @@ def run(job):
     shard = job.get("shard")
     shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else architecture.data_shard_count(training)
     dataset_manifest = job.get("dataset_manifest")
-    if isinstance(dataset_manifest, dict) and dataset_manifest.get("schema")==1:
+    token_preparation=job.get("token_preparation")
+    if dataset_manifest and not token_preparation:
+        raise ValueError("Update the coordinator and explicitly prepare the dataset; model workers no longer tokenize source data")
+    if token_preparation:
         if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
             if tokenizer_path:
                 tok = tokenizer.BPETokenizer.from_json(fetch_artifact('tokenizer', tokenizer_path))
@@ -331,8 +333,7 @@ def run(job):
                 tok = tokenizer.load_tokenizer(training)
         else:
             tok = tokenizer.ByteTokenizer()
-        cache_dir=Path(config.ROOT)/".tensornets"/"token_cache"
-        print(f"Prepared corpus manifest {dataset_manifest['manifest_id']}",flush=True)
+        print("Loading verified prepared token shards",flush=True)
         def fetch_prepared(tile,out):
             digest=tile["sha256"]
             path=f"/api/runs/{run_id}/prepared/{digest}"
@@ -369,16 +370,16 @@ def run(job):
                     eventlog.emit("dataset","prepared_replica_failed","Verified local copy retained; replica announcement failed","WARN",error_type=type(ex).__name__)
             return path
         def materialize(index):
-            manifest={**dataset_manifest,"shard_index":index}
-            streamer=corpus_tokens.CorpusTokens(manifest,tok,cache_dir=cache_dir,
-                bulk_cache_dir=Path(config.ROOT)/".tensornets"/"dataset_cache",
-                bulk_fetch=acquire_bulk,prepared_fetch=fetch_prepared)
-            return streamer.materialize_tokens(ctx_len=ctx_len)
+            import preprocessing,corpus_store
+            if tok.sha256()!=token_preparation["tokenizer_hash"]:raise ValueError("Prepared tokenizer mismatch")
+            def fetch_tokens(tile,cache_dir):
+                return acquire_bulk(tile,cache_dir,lambda t,c:corpus_store.fetch_tile(t,c,prepared_fetch=fetch_prepared))
+            return preprocessing.read_shards(token_preparation,Path(config.ROOT)/".tensornets"/"dataset_cache",fetch_tokens,[index])[0]
         if t in ("trunk", "baseline") and not flex:
-            sh = [materialize(i) for i in range(int(dataset_manifest["shard_count"]))]
+            sh = [materialize(i) for i in range(len(token_preparation["shards"]))]
             all_train = core.join_shards(x for x, _ in sh)
         else:
-            prepared_train, prepared_val = materialize(int(dataset_manifest["shard_index"]))
+            prepared_train, prepared_val = materialize(int(job["shard"]["index"]) if isinstance(job.get("shard"),dict) else 0)
             sh = [(prepared_train, prepared_val) for _ in range(shard_count)]
             all_train = prepared_train
     else:
@@ -390,15 +391,9 @@ def run(job):
         if sdir_path is not None and (sdir_path / dataset.MANIFEST_NAME).is_file():
             corpus_data = dataset.ShardDataset(sdir_path)
         else:
-            raw_corpus = fetch_artifact('corpus', corpus_path)
-            if (training.get("tokenizer") or {}).get("type", "byte") == "bpe":
-                if tokenizer_path:
-                    tok = tokenizer.BPETokenizer.from_json(fetch_artifact('tokenizer', tokenizer_path))
-                else:
-                    tok = tokenizer.load_tokenizer(training)
-                corpus_data = np.asarray(tok.encode(raw_corpus), dtype=np.int64)
-            else:
-                corpus_data = raw_corpus
+            if (training.get("tokenizer") or {}).get("type","byte")!="byte":
+                raise ValueError("BPE input requires explicit token preparation or local token shards")
+            corpus_data = fetch_artifact('corpus', corpus_path)
 
         sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
         all_train = sh[0 if t=="trunk" else architecture.specialist_shard(training,slot)][0] if flex else core.join_shards(x for x, _ in sh)
@@ -531,6 +526,18 @@ def main():
             if assignment != last_assignment:
                 print("Panel assignment:", assignment, flush=True)
                 last_assignment = assignment
+            if data.get("preprocessing_job"):
+                import preprocessing_worker
+                def download_preparation(path,out,size):
+                    req=urllib.request.Request(a.server+path,headers=_auth_headers())
+                    done=0
+                    with opener.open(req,timeout=600) as response:
+                        for chunk in iter(lambda:response.read(1024*1024),b""):
+                            done+=len(chunk)
+                            if done>size:raise ValueError("Preparation file exceeded pinned size")
+                            out.write(chunk)
+                try:preprocessing_worker.run(data["preprocessing_job"],_prepared_peer,call,download_preparation,stop_file=a.stop_file)
+                except Exception as ex:print("Data preparation failed:",eventlog.clean_text(ex,500),flush=True)
             if data.get("corpus_job"):
                 try:
                     corpus_worker.run(data["corpus_job"],_prepared_peer,call,stop_file=a.stop_file)
