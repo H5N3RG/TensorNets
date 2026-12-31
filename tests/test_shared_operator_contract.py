@@ -128,3 +128,24 @@ def test_stale_pipeline_dispatch_is_rejected(shared):
 def test_run_qualified_local_models_remain_read_and_unknown_ids_write():
     assert agent_tns.classify_tns_command("tns infer hello --model 20261230T180000Z-12345678:trunk")["mode"]=="read"
     assert agent_tns.classify_tns_command("tns infer hello --model other-coord:trunk")["mode"]=="write"
+
+
+def test_cli_source_and_web_share_live_harness(shared, capsys, monkeypatch):
+    import web_research
+    http=make_server("127.0.0.1",0,server.app,threaded=True)
+    thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+    try:
+        server_state.settings["network"]["port"]=http.server_port
+        config.save(server_state.settings)
+        assert cli.main(["sources","set","live","https://example.org/corpus.txt","--direct"])==0
+        row=next(r for r in call("tns sources list")["sources"] if r["id"]=="live")
+        assert row["direct_file"]
+        capsys.readouterr()
+        monkeypatch.setattr(web_research,"search",lambda q,p,l:{"query":q,"provider":p,"limit":l})
+        assert cli.main(["web","search","dataset","--limit","2"])==0
+        import json
+        assert json.loads(capsys.readouterr().out)["query"]=="dataset"
+        assert cli.main(["sources","delete","live","--revision",row["revision"]])==0
+        assert not any(r["id"]=="live" for r in call("tns sources list")["sources"])
+    finally:
+        http.shutdown();thread.join(timeout=3)

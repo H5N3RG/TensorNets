@@ -156,6 +156,30 @@ class H:
             except (ValueError,KeyError,TypeError) as ex:
                 return s.send({"error":str(ex)},code=400)
 
+        if u.path in ("/api/data/sources","/api/web"):
+            if not server_auth.is_admin_token():return s.send({"error":"Invalid token"},code=403)
+            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
+            import server_sources as sources
+            import web_research as web
+            try:
+                if u.path=="/api/data/sources" and request.method=="GET":
+                    return s.send(sources.inventory())
+                if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
+                d=request.get_json(force=True)
+                if not isinstance(d,dict):raise ValueError("Expected object")
+                action=d.get("action")
+                if u.path=="/api/data/sources":
+                    if action=="set":return s.send(sources.save(d.get("source"),d.get("revision")))
+                    if action=="delete":return s.send(sources.delete(d.get("id"),d.get("revision")))
+                    if action=="check":return s.send(sources.check(d.get("id")))
+                else:
+                    if action=="search":return s.send(web.search(d.get("query"),d.get("provider","ddgs"),d.get("limit",5)))
+                    if action=="read":return s.send(web.read(d.get("url"),d.get("provider","local")))
+                raise ValueError("Unknown research/source action")
+            except (ValueError,TypeError,KeyError,OSError) as ex:return s.send({"error":str(ex)[:500]},code=400)
+            except Exception:
+                return s.send({"error":"Research provider or source unavailable"},code=502)
+
         if u.path=="/api/data/builder":
             if not server_auth.is_admin_token():return s.send({"error":"Invalid token"},code=403)
             import server_corpus
@@ -167,7 +191,12 @@ class H:
                 action=d.get("action","start")
                 if action=="inspect":
                     return s.send({**corpus_builder.reference_source(),"formats":["jsonl","json.gz","jsonl.gz","jsonl.zst","jsonl.bz2","txt","txt.gz"],"notice":"Static HTTPS URL list. Original files stay unchanged; byte targets count stored source bytes. Publisher SHA256 and size optional; complete downloads always get an observed hash."})
-                if action=="start":return s.send(server_corpus.start(d.get("spec",{})))
+                if action=="start":
+                    spec=d.get("spec",{})
+                    if "source_id" in d:
+                        import server_sources
+                        spec=server_sources.snapshot(d["source_id"],spec,d.get("source_revision"))
+                    return s.send(server_corpus.start(spec))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
                 if action=="resume":return s.send(server_corpus.resume(d["id"]))
                 if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False),val_ratio=d.get("val_ratio"),seed=d.get("seed"),tokenizer_path=d.get("tokenizer_path")))

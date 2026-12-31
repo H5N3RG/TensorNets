@@ -7,3 +7,4 @@ tokenizers>=0.15,<1
 transformers==5.27.1
 
 zstandard>=0.22,<1
+ddgs==9.16.3

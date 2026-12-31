@@ -882,11 +882,16 @@ def _tns_corpus_inspect(args):
     return _internal_api("POST","/api/data/builder",{"action":"inspect"})
 
 def _tns_corpus_build(args):
-    a=args or {}
-    from corpus_builder import DEFAULT_LIST
-    target=None if a.get("unlimited") else round(float(a.get("target_gb",0.064))*1e9)
-    limit=None if a.get("unlimited") else (round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else max(512*1024**2,target*8))
-    return _internal_api("POST","/api/data/builder",{"action":"start","spec":{"manifest_url":a.get("manifest_url") or DEFAULT_LIST,"target_bytes":target,"max_download_bytes":limit,"worker":a.get("worker"),"contains":a.get("contains",""),"download_hosts":[h.strip() for h in a.get("download_hosts","").split(",") if h.strip()]}})
+    return _internal_api("POST","/api/data/builder",agent_tns.corpus_build_request(args or {}))
+
+
+def _tns_research(cmd_id,args):
+    if cmd_id.startswith("web "):
+        serialized=json.dumps(args,ensure_ascii=False)
+        if any(secret in serialized for secret in _runtime_secrets()) or agent_tns._SECRET_VALUE_RE.search(serialized):
+            raise ValueError("Credentials must never be sent to a web provider")
+    return _internal_api(*agent_tns.research_request(cmd_id,args))
+
 
 def _tns_corpus_status(args):
     from urllib.parse import quote
@@ -938,6 +943,7 @@ _TNS_HANDLERS = {
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
     **{c["id"]: _tns_arch for c in agent_tns.list_commands() if c["id"].startswith("arch ")},
+    **{c["id"]: (lambda a, key=c["id"]: _tns_research(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web "))},
 }
 
 

@@ -355,6 +355,45 @@ public hostname, approve it in the Additional public download hosts field or
 with `--download-hosts` (comma-separated).
 Private addresses, credential-bearing URLs and unapproved redirects are refused.
 
+#### Dataset discovery and shared source library
+
+The Training Data acquisition card, terminal CLI and Agent Harness share one
+persistent source registry (`.tensornets/sources.json`). The reference entries
+are seeded only until the first edit; add, edit, check or remove them without
+touching previously acquired files or pinned jobs. Saved sources contain an
+HTTPS file-list endpoint or one explicit supported data-file URL (`--direct`),
+optional host allowlist and path filter. Replace/remove an existing source
+with its revision from `tns sources list`; this prevents stale edits.
+A check parses the list and reads at most one byte from the first file; it is
+not proof that all files are downloadable or appropriately licensed.
+
+```bash
+tns web search "open licensed coding corpus JSONL download"
+tns web read https://example.org/dataset-documentation
+# Optional cloud read/search; no account or API key is used.
+tns web search "public domain text corpus download" --provider firecrawl
+tns sources list
+tns sources set my-data https://example.org/urls.txt --name "My dataset" --download-hosts cdn.example.org
+tns sources check my-data
+tns corpus build --source my-data --target-gb 0.01 --download-gb 0.1
+# One direct file, with precisely the same original-file acquisition engine.
+tns sources set single https://example.org/corpus.jsonl.gz --direct
+tns sources delete single --revision <revision-from-list>
+```
+
+DDGS is installed as a regular Python dependency; no service, Rust toolchain,
+API key or separate MCP server. Local documentation reads use bounded HTTPS
+requests to public addresses with certificate validation; they do not execute
+JavaScript. Optional Firecrawl Keyless performs external requests and can refuse
+VPN/proxy IPs or exhaust daily quotas. DDGS may also be rate-limited. No
+automatic paid fallback, no research calls during training or acquisition.
+External calls and source mutations require approval in Ask mode. Search
+results are untrusted leads; operators/agents must verify licensing and data
+provenance. A registered direct file has no publisher checksum unless the
+source is represented by a checksum-bearing list; the downloader records its
+observed SHA-256. Full-file acquisition still obeys download budget.
+
+
 ```bash
 tns corpus inspect
 # First live smoke: one 17 MB original file (whole-file target).
@@ -606,8 +645,8 @@ exit, so consult local stdout for the last emitted phase if necessary.
 
 ### Agent command surface
 
-The built-in agent exposes one in-process `tns(command)` tool, with 40 canonical
-commands (22 READ, 18 WRITE/EXTERNAL at registry level) plus 12 compatibility
+The built-in agent exposes one in-process `tns(command)` tool, with 45 canonical
+commands (23 READ, 22 WRITE/EXTERNAL at registry level) plus 12 compatibility
 aliases. Its compact capability index is loaded automatically. Use
 `tns help <topic>` for actual argument grammar, or `tns help <command>` for a
 specific operation. For example, inside the agent:

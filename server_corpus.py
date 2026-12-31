@@ -160,17 +160,21 @@ def remove(jid):
 
 
 def discover_plan(spec,*,fetcher_factory=builder.Fetcher):
-    f=fetcher_factory(builder.allowed_hosts(spec));raw=f.index(spec["manifest_url"])
+    if spec.get("direct_file"):
+        raw=(spec["manifest_url"]+"\n").encode()
+    else:
+        f=fetcher_factory(builder.allowed_hosts(spec));raw=f.index(spec["manifest_url"])
     items=builder.decode_list(raw,spec)
     # Large file groups go to different workers. All source URLs are pinned
     # once; no worker repeats live metadata discovery.
     n=min(len(items),16,max(1,spec["max_download_bytes"]//(2*1024**3)) if spec["max_download_bytes"] is not None else 16,max(1,spec["target_bytes"]//(512*1024**2)) if spec["target_bytes"] is not None else 16)
     if spec["worker"]:n=1
     tasks=[]
+    worker_spec={k:v for k,v in spec.items() if k!="direct_file"}  # planner-only flag, protocol unchanged
     for i in range(n):
         target=None if spec["target_bytes"] is None else spec["target_bytes"]*(i+1)//n-spec["target_bytes"]*i//n
         budget=None if spec["max_download_bytes"] is None else spec["max_download_bytes"]*(i+1)//n-spec["max_download_bytes"]*i//n
-        tasks.append({"id":f"part-{i:03d}","items":items[i::n],"spec":{**spec,"target_bytes":target,"max_download_bytes":budget},"state":"pending","attempts":0})
+        tasks.append({"id":f"part-{i:03d}","items":items[i::n],"spec":{**worker_spec,"target_bytes":target,"max_download_bytes":budget},"state":"pending","attempts":0})
     return hashlib.sha256(raw).hexdigest(),tasks
 
 def _launch(jid,spec,old=None):

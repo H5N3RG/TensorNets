@@ -2983,24 +2983,95 @@ setTimeout(()=>{
 
 
 // ---- Corpus Builder ----
-let cbBusy=false,cbReference=null;
-async function loadCorpusReference(){
-  if(cbReference)return;
-  const r=await api('/api/data/builder',{action:'inspect'});
-  cbReference=r;
-  const field=$('cb-manifest');
-  if(!field.value.trim())field.value=r.manifest_url;
-  field.placeholder=r.manifest_url;
-  $('cb-hosts').placeholder='Optional additional hosts (reference hosts already approved)';
+let cbBusy=false,sourceRows=[],sourceSelected=null,sourceLoaded=false,sourceLoading=false;
+function sourceFields(){
+  return {id:$('source-id').value.trim(),name:$('source-name').value.trim()||$('source-id').value.trim(),
+    description:$('source-description').value.trim(),manifest_url:$('cb-manifest').value.trim(),
+    download_hosts:$('cb-hosts').value.split(',').map(h=>h.trim().toLowerCase()).filter(Boolean).sort(),
+    contains:$('cb-contains').value.trim(),direct_file:$('source-direct').checked};
 }
+function sourceDraftMatches(){
+  if(!sourceSelected)return false;
+  const draft=sourceFields();
+  return Object.keys(draft).every(k=>JSON.stringify(draft[k])===JSON.stringify(sourceSelected[k]));
+}
+function renderSources(){
+  setHtmlIfChanged(document.querySelector('.data-source-list'),
+    sourceRows.map(r=>`<button type="button" data-source="${esc(r.id)}" data-filter="${esc(r.contains)}" aria-pressed="${sourceSelected?.id===r.id}"><strong>${esc(r.name)}</strong><span>${esc(r.description||r.manifest_url)}</span></button>`).join('')+
+    `<button type="button" data-source="custom" aria-pressed="${!sourceSelected}"><strong>Custom / new source</strong><span>Public HTTPS URL list or single data file</span></button>`);
+  $('source-check').disabled=!sourceSelected||!sourceDraftMatches();
+  $('source-delete').disabled=!sourceSelected;
+}
+function selectSource(row,open=true){
+  sourceSelected=row||null;
+  $('source-id').value=row?.id||'';$('source-id').readOnly=!!row;
+  $('source-name').value=row?.name||'';$('source-description').value=row?.description||'';
+  $('cb-manifest').value=row?.manifest_url||'';$('cb-hosts').value=(row?.download_hosts||[]).join(', ');
+  $('cb-contains').value=row?.contains||'';$('source-direct').checked=!!row?.direct_file;
+  renderSources();
+  if(open)$('cb-source-settings').open=true;
+}
+async function loadSources(){
+  if(sourceLoading)return;
+  sourceLoading=true;
+  try{
+    const r=await api('/api/data/sources');
+    sourceRows=r.sources||[];
+    if(!sourceLoaded){sourceLoaded=true;selectSource(sourceRows[0],false)}
+    else if(sourceSelected&&!sourceRows.some(x=>x.id===sourceSelected.id&&x.revision===sourceSelected.revision)){
+      $('source-message').textContent='Source changed in another client. Reselect it before saving or acquiring.';
+    }
+    renderSources();
+  }finally{sourceLoading=false}
+}
+$('source-new').onclick=()=>selectSource(null);
+$('source-refresh').onclick=()=>loadSources().catch(e=>$('source-message').textContent=e.message);
+document.querySelector('.data-source-list').onclick=e=>{
+  const button=e.target.closest('[data-source]');if(!button)return;
+  selectSource(button.dataset.source==='custom'?null:sourceRows.find(x=>x.id===button.dataset.source));
+  $('source-message').textContent='';
+};
+for(const id of ['source-id','source-name','source-description','cb-manifest','cb-hosts','cb-contains','source-direct']){
+  $(id).addEventListener('input',renderSources);
+}
+$('source-save').onclick=async()=>{
+  const btn=$('source-save');btn.disabled=true;
+  try{
+    const source=sourceFields();
+    if(source.id==='custom')throw Error('Choose a different source ID.');
+    const saved=await api('/api/data/sources',{action:'set',source,revision:sourceSelected?.revision||null});
+    await loadSources();selectSource(saved);$('source-message').textContent='Source saved.';
+  }catch(e){$('source-message').textContent=e.message}finally{btn.disabled=false}
+};
+$('source-delete').onclick=async()=>{
+  if(!sourceSelected||!confirm('Remove this source endpoint? Existing data and jobs remain.'))return;
+  try{
+    await api('/api/data/sources',{action:'delete',id:sourceSelected.id,revision:sourceSelected.revision});
+    selectSource(null);await loadSources();$('source-message').textContent='Source removed; datasets kept.';
+  }catch(e){$('source-message').textContent=e.message}
+};
+$('source-check').onclick=async()=>{
+  if(!sourceSelected||!sourceDraftMatches())return;
+  $('source-check').disabled=true;$('source-message').textContent='Checking public endpoint…';
+  try{
+    const r=await api('/api/data/sources',{action:'check',id:sourceSelected.id});
+    $('source-message').textContent=`Checked: ${r.files} file(s), first HTTP ${r.first_http_status}. ${r.notice}`;
+  }catch(e){$('source-message').textContent=e.message}finally{renderSources()}
+};
 const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
 function cbSpec(){
-  if(document.querySelector('[data-source="custom"][aria-pressed="true"]')&&!$('cb-manifest').value.trim())throw Error('Enter a public HTTPS file-list URL.');
+  const draft=sourceFields();
+  if(!draft.manifest_url)throw Error('Enter a public HTTPS file-list or data-file URL.');
   const unlimited=$('cb-unlimited').checked;
   const target=unlimited?null:Math.round(Number($('cb-target').value)*1e9);
   const max=unlimited?null:($('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.max(512*1024**2,target*8));
   if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid original-file target or download budget');
-  return {...($('cb-manifest').value.trim()?{manifest_url:$('cb-manifest').value.trim()}:{}),contains:$('cb-contains').value.trim(),download_hosts:$('cb-hosts').value.split(',').map(h=>h.trim()).filter(Boolean),target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
+  const spec={target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
+  if(sourceDraftMatches()){
+    if(!sourceRows.some(r=>r.id===sourceSelected.id&&r.revision===sourceSelected.revision))throw Error('Source changed; reselect before acquiring.');
+    return {source_id:sourceSelected.id,source_revision:sourceSelected.revision,spec};
+  }
+  return {spec:{...spec,manifest_url:draft.manifest_url,contains:draft.contains,download_hosts:draft.download_hosts,direct_file:draft.direct_file}};
 }
 $('cb-unlimited').onchange=()=>{$('cb-target').disabled=$('cb-unlimited').checked;$('cb-download').disabled=$('cb-unlimited').checked};
 function renderCorpusBuilds(rows){
@@ -3031,7 +3102,7 @@ let cbLibrarySignature='';
 async function loadCorpusBuilds(){
   if(cbBusy||!$('cb-jobs'))return;
   cbBusy=true;
-  try{await loadCorpusReference();const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[])}
+  try{await loadSources();const r=await api('/api/data/builder');renderCorpusBuilds(r.builds||[])}
   catch(e){$('cb-details').textContent=e.message}
   finally{cbBusy=false}
 }
@@ -3044,26 +3115,11 @@ async function corpusAction(action,extra={}){
     $('cb-details').textContent=action==='cancel'?'Acquisition cancelled; cached data retained.':'Acquisition scheduled. Progress is in Overview.';
   }catch(e){$('cb-details').textContent=e.message}
 }
-$('cb-start').onclick=()=>{try{corpusAction('start',{spec:cbSpec()})}catch(e){$('cb-details').textContent=e.message}};
+$('cb-start').onclick=()=>{try{corpusAction('start',cbSpec())}catch(e){$('cb-details').textContent=e.message}};
 $('cb-refresh').onclick=loadCorpusBuilds;
 $('cb-jobs').onchange=loadCorpusBuilds;
 $('cb-resume').onclick=()=>corpusAction('resume',{id:$('cb-jobs').value});
 $('cb-cancel').onclick=()=>corpusAction('cancel',{id:$('cb-jobs').value});
-document.querySelector('.data-source-list').onclick=async e=>{
-  const button=e.target.closest('[data-source]');if(!button)return;
-  document.querySelectorAll('[data-source]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-  const sources={reference:'manifest_url',code:'code_manifest_url','full-code':'full_code_manifest_url',dev:'dev_manifest_url'};
-  if(sources[button.dataset.source]){
-    await loadCorpusReference();
-    const url=cbReference[sources[button.dataset.source]];
-    if(!url){$('sample-status').textContent='Update the Coordinator to use this reference source.';return;}
-    $('cb-manifest').value=url;
-    $('cb-hosts').value='';$('cb-contains').value=button.dataset.filter||'';
-  }else if(cbReference&&Object.values(sources).some(key=>$('cb-manifest').value===cbReference[key])){
-    $('cb-manifest').value='';$('cb-hosts').value='';$('cb-contains').value='';
-  }
-  $('cb-source-settings').open=true;$('cb-manifest').focus()
-};
 setInterval(()=>{if(!document.hidden&&!$('page-data')?.hidden)loadCorpusBuilds()},3000);
 
 // ---- Dataset library (acquisition/storage only) ----

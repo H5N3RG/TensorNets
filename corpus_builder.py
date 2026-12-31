@@ -82,7 +82,7 @@ def url_host(url):
 
 def validate_spec(raw):
     if not isinstance(raw,dict):raise ValueError("Corpus request must be an object")
-    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","download_hosts","text_mode"}:
+    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","download_hosts","text_mode","direct_file"}:
         raise ValueError("Use the static URL-list corpus contract; old corpus descriptors are not supported")
     url=raw.get("manifest_url",DEFAULT_LIST)
     url_host(url)
@@ -100,6 +100,13 @@ def validate_spec(raw):
     if worker is not None and (not isinstance(worker,str) or len(worker)>80):raise ValueError("Invalid worker")
     out={"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"contains":contains,"worker":worker,"download_hosts":hosts}
     if raw.get("text_mode",ORIGINAL_MODE)!=ORIGINAL_MODE:raise ValueError("Old acquisition plan: start a new original-file acquisition; completed datasets remain readable")
+    direct=raw.get("direct_file",False)
+    if type(direct) is not bool:raise ValueError("direct_file must be boolean")
+    if direct:
+        if contains:raise ValueError("Path filter is not applicable to a single direct file")
+        if not urllib.parse.urlsplit(url).path.lower().endswith(SOURCE_SUFFIXES):
+            raise ValueError("Direct source must be a supported dataset file")
+        out["direct_file"]=True
     out["text_mode"]=ORIGINAL_MODE
     return out
 

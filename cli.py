@@ -1202,16 +1202,28 @@ def cmd_corpus(args):
     else:
         payload={"action":"start" if act=="build" else act}
         if act=="build":
-            from corpus_builder import DEFAULT_LIST
-            target=None if args.unlimited else round(args.target_gb*1e9)
-            limit=None if args.unlimited else (round(args.download_gb*1e9) if args.download_gb is not None else max(512*1024**2,target*8))
-            payload["spec"]={"manifest_url":args.manifest_url or DEFAULT_LIST,"contains":args.contains,"download_hosts":[h.strip() for h in args.download_hosts.split(",") if h.strip()],"target_bytes":target,"max_download_bytes":limit,"worker":args.worker}
+            from agent_tns import corpus_build_request
+            payload=corpus_build_request(vars(args))
         elif act=="inspect":
             pass
         else:
             payload["id"]=args.id
             if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial)
         out=_cli_coord_request(url,config.token(),"POST","/api/data/builder",payload)
+    print(json.dumps(out,indent=2,ensure_ascii=False))
+    return 0
+
+
+def cmd_research(args):
+    import agent_tns
+    method,path,payload=agent_tns.research_request(args.command+" "+args.action,vars(args))
+    cfg=config.load()
+    try:
+        out=_cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}",config.token(),method,path,payload)
+    except urllib.error.HTTPError as ex:
+        try:message=json.loads(ex.read().decode("utf-8")).get("error") or str(ex)
+        except (ValueError,TypeError,AttributeError):message=str(ex)
+        raise ValueError(message) from ex
     print(json.dumps(out,indent=2,ensure_ascii=False))
     return 0
 
@@ -2040,6 +2052,8 @@ def build_parser():
     corpus_p=sub.add_parser("corpus",help="Discover, build and activate prepared corpora")
     corpus_sub=corpus_p.add_subparsers(dest="action",required=True)
     cb=corpus_sub.add_parser("build")
+    cb.add_argument("--source",default="",help="Saved source ID")
+    cb.add_argument("--direct",action="store_true",help="URL is one supported data file, not a file list")
     cb.add_argument("--manifest-url",default="")
     cb.add_argument("--contains",default="")
     cb.add_argument("--download-hosts",default="",help="Comma-separated additional public origin hosts")
@@ -2065,6 +2079,20 @@ def build_parser():
             ca.add_argument("--budget",type=int,default=None)
             ca.add_argument("--allow-partial",action="store_true")
         ca.set_defaults(func=cmd_corpus)
+
+    try:
+        import agent_tns as research_cli
+    except ModuleNotFoundError as ex:
+        if ex.name!="agent_tns":raise
+    else:
+        for group in ("sources","web"):
+            group_parser=sub.add_parser(group,help="Dataset source library" if group=="sources" else "Public web research")
+            actions=group_parser.add_subparsers(dest="action",required=True)
+            for entry in research_cli.list_commands(group):
+                action=entry["id"].split(" ",1)[1]
+                parser=actions.add_parser(action,help=entry["summary"])
+                research_cli.add_research_arguments(parser,entry["id"])
+                parser.set_defaults(func=cmd_research)
 
     # Generate the architecture CLI from the same command registry used by
     # the in-process agent. Only the ordinary CLI permits local file input.

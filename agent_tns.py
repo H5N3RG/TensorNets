@@ -70,7 +70,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, arch.",
+        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch.",
     },
     {
         "id": "status",
@@ -217,8 +217,14 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
+    {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
+    {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
+    {"id":"sources delete","mode":"write","topic":"sources","aliases":(),"usage":"tns sources delete <id> --revision <sha>","summary":"Remove only the saved endpoint; data, manifests and jobs are retained."},
+    {"id":"sources check","mode":"write","external":True,"topic":"sources","aliases":(),"usage":"tns sources check <id>","summary":"Validate a saved file list and probe its first data file using a bounded HTTPS request."},
+    {"id":"web search","mode":"write","external":True,"topic":"web","aliases":(),"usage":"tns web search <query> [--provider ddgs|firecrawl] [--limit 1-10]","summary":"Research public dataset sources with DDGS or Firecrawl keyless. Results are untrusted leads."},
+    {"id":"web read","mode":"write","external":True,"topic":"web","aliases":(),"usage":"tns web read <https-url> [--provider local|firecrawl]","summary":"Read a public documentation page and discover links; no arbitrary downloads or execution."},
     {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus build [--manifest-url <HTTPS>] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name>]",
+     "usage":"tns corpus build [--source <id> | --manifest-url <HTTPS>] [--direct] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name>]",
      "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
@@ -624,9 +630,74 @@ def arch_payload(action: str, args: dict, *, allow_file=False) -> dict:
     return payload
 
 
+def add_research_arguments(p, cmd_id):
+    """Reusable argument grammar for standalone CLI and in-process Harness."""
+    if cmd_id == "sources set":
+        p.add_argument("id")
+        p.add_argument("manifest_url")
+        p.add_argument("--name",default=None)
+        p.add_argument("--description",default="")
+        p.add_argument("--download-hosts",default="")
+        p.add_argument("--contains",default="")
+        p.add_argument("--direct",action="store_true")
+        p.add_argument("--revision",default=None)
+    elif cmd_id in ("sources delete","sources check"):
+        p.add_argument("id")
+        if cmd_id=="sources delete":p.add_argument("--revision",required=True)
+    elif cmd_id=="web search":
+        p.add_argument("query")
+        p.add_argument("--provider",choices=("ddgs","firecrawl"),default="ddgs")
+        p.add_argument("--limit",type=int,choices=range(1,11),default=5)
+    elif cmd_id=="web read":
+        p.add_argument("url")
+        p.add_argument("--provider",choices=("local","firecrawl"),default="local")
+
+
+def research_request(cmd_id, args):
+    group, action=cmd_id.split()
+    if cmd_id=="sources list":return "GET","/api/data/sources",None
+    if cmd_id=="sources set":
+        row={"id":args["id"],"name":args.get("name") or args["id"],"description":args.get("description",""),
+             "manifest_url":args["manifest_url"],"download_hosts":[h.strip() for h in args.get("download_hosts","").split(",") if h.strip()],
+             "contains":args.get("contains",""),"direct_file":args.get("direct",False)}
+        return "POST","/api/data/sources",{"action":"set","source":row,"revision":args.get("revision")}
+    if group=="sources":
+        return "POST","/api/data/sources",{"action":action,"id":args["id"],**({"revision":args["revision"]} if action=="delete" else {})}
+    if cmd_id=="web search":
+        return "POST","/api/web",{"action":action,"query":args["query"],"provider":args["provider"],"limit":args["limit"]}
+    if cmd_id=="web read":
+        return "POST","/api/web",{"action":action,"url":args["url"],"provider":args["provider"]}
+    raise ValueError("Unknown research command")
+
+
+def corpus_build_request(a):
+    import math
+    from corpus_builder import DEFAULT_LIST
+    if a.get("source") and (a.get("manifest_url") or a.get("contains") or a.get("download_hosts") or a.get("direct")):
+        raise ValueError("Use either --source or direct URL-list options, not both")
+    if a.get("direct") and not a.get("manifest_url"):
+        raise ValueError("--direct requires a dataset file URL")
+    if not a.get("unlimited"):
+        for key in ("target_gb","download_gb"):
+            value=a.get(key)
+            if value is not None and (not math.isfinite(value) or value<=0):
+                raise ValueError("Invalid acquisition budget")
+    target=None if a.get("unlimited") else round(float(a.get("target_gb",0.064))*1e9)
+    limit=None if a.get("unlimited") else (round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else max(512*1024**2,target*8))
+    spec={"target_bytes":target,"max_download_bytes":limit,"worker":a.get("worker")}
+    if a.get("source"):
+        return {"action":"start","source_id":a["source"],"spec":spec}
+    spec.update(manifest_url=a.get("manifest_url") or DEFAULT_LIST,contains=a.get("contains",""),
+                download_hosts=[h.strip() for h in a.get("download_hosts","").split(",") if h.strip()])
+    if a.get("direct"):spec["direct_file"]=True
+    return {"action":"start","spec":spec}
+
+
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
-    if cmd_id.startswith("arch "):
+    if cmd_id.startswith(("sources ","web ")):
+        add_research_arguments(p,cmd_id)
+    elif cmd_id.startswith("arch "):
         add_arch_arguments(p, cmd_id.split(" ", 1)[1])
     elif cmd_id == "help":
         p.add_argument("topic", nargs="*", default=[])
@@ -676,6 +747,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     elif cmd_id == "corpus build":
         p.add_argument("--target-gb",type=float,default=0.064,help="Target stored original-file GB (whole files)")
         p.add_argument("--download-gb",type=float,default=None)
+        p.add_argument("--source",default="")
+        p.add_argument("--direct",action="store_true")
         p.add_argument("--manifest-url",default="")
         p.add_argument("--contains",default="")
         p.add_argument("--download-hosts",default="")

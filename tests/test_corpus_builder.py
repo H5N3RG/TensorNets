@@ -148,7 +148,15 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"builder-worker"/".tensornets")
     client=server.app.test_client();headers={"X-Token":server_state.TOKEN}
     assert client.post("/api/data/builder",json={"action":"start"}).status_code==403
-    response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":spec})
+    if dense and not qwen:
+        import server_sources
+        url=next(u for u in origin.objects if u.endswith(".jsonl.gz"))
+        row=server_sources.save({"id":"discovered","manifest_url":url,"direct_file":True})
+        response=client.post("/api/data/builder",headers=headers,json={"action":"start","source_id":row["id"],"source_revision":row["revision"],"spec":{"target_bytes":len(raw)}})
+        # Registry changes after scheduling cannot affect the pinned acquisition.
+        server_sources.delete(row["id"],row["revision"])
+    else:
+        response=client.post("/api/data/builder",headers=headers,json={"action":"start","spec":spec})
     assert response.status_code==200,response.data
     jid=response.json["id"]
     deadline=time.monotonic()+15

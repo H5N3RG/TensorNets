@@ -105,7 +105,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                     r=client.post(route.request.url.split("tns.test",1)[-1],headers={**hdr,"X-Filename":route.request.headers.get("x-filename","")},data=route.request.post_data_buffer)
                     return route.fulfill(status=r.status_code,content_type="application/json",body=r.data)
                 if path in {"/api/training", "/api/presets", "/api/schema", "/api/arch",
-                            "/api/start","/api/data/library","/api/data/preprocessing","/api/runs","/api/jobs"} or path.startswith("/api/runs/"):
+                            "/api/start","/api/data/library","/api/data/sources","/api/data/preprocessing","/api/runs","/api/jobs"} or path.startswith("/api/runs/"):
                     payload = route.request.post_data_json if route.request.method == "POST" else None
                     requests.append((path, copy.deepcopy(payload)))
                     r = client.open(route.request.url.split("tns.test",1)[-1], headers=hdr, method=route.request.method, json=payload)
@@ -164,14 +164,32 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("#cb-unlimited").check()
             page.locator("#cb-start").click()
             page.wait_for_function("document.getElementById('cb-details').textContent.includes('Acquisition scheduled')")
-            spec=[p["spec"] for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
-            assert spec["contains"]=="/arxiv_abstracts_filtered/" and spec["target_bytes"] is None and spec["max_download_bytes"] is None
+            payload=[p for path,p in requests if path=="/api/data/builder" and p.get("action")=="start"][-1]
+            assert payload["source_id"]=="arxiv" and payload["spec"]["target_bytes"] is None and payload["spec"]["max_download_bytes"] is None
+            from server_sources import snapshot as source_snapshot
+            assert source_snapshot(payload["source_id"],payload["spec"],payload["source_revision"])["contains"]=="/arxiv_abstracts_filtered/"
             for source,filename in (("code","common-pile-code.urls.txt"),("full-code","common-pile-code-full.urls.txt"),("dev","common-pile-dev.urls.txt")):
                 page.locator(f'[data-source="{source}"]').click()
                 assert page.locator("#cb-manifest").input_value().endswith(filename)
                 assert page.locator("#cb-contains").input_value()==""
             page.locator('[data-source="custom"]').click()
             assert page.locator("#cb-manifest").input_value()==""
+            page.locator("#source-id").fill("demo")
+            page.locator("#source-name").fill("Demo source")
+            page.locator("#cb-manifest").fill("https://example.org/data.txt")
+            page.locator("#source-direct").check()
+            page.locator("#source-save").click()
+            page.wait_for_function("document.getElementById('source-message').textContent.includes('Source saved')")
+            import server_sources
+            assert server_sources.get("demo")["direct_file"]
+            page.locator("#source-name").fill("Edited demo")
+            page.locator("#source-save").click()
+            page.wait_for_function("document.querySelector('[data-source=demo]').innerText.includes('Edited demo')")
+            assert server_sources.get("demo")["name"]=="Edited demo"
+            page.locator("#source-delete").click()
+            page.wait_for_function("document.getElementById('source-message').textContent.includes('Source removed')")
+            assert not any(x["id"]=="demo" for x in server_sources.inventory()["sources"])
+
 
             page.locator("nav [data-page=training]").click()
             page.wait_for_function("dataPanelState.loaded && !archStudio.busy")
