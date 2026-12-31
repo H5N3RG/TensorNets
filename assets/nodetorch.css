@@ -70,3 +70,19 @@
 @media(max-width:660px){.graph-inspector{top:68px;max-width:calc(100% - 34px)}#graph-status{max-width:50%;font-size:10px}}
 
 .graph-library-row{display:flex;gap:4px;align-items:center}.graph-library-row button:first-child{flex:1;min-width:0}.graph-library-row button:last-child{width:auto;padding:6px 9px;flex:none}
+
+/* Navigation is text-only unless a graph moves outside the viewport. */
+.graph-breadcrumb{position:absolute;top:21px;left:71px;right:330px;display:flex;align-items:center;gap:4px;z-index:4;font-size:12px;flex-wrap:wrap;color:var(--muted)}
+.graph-breadcrumb[hidden],.graph-map[hidden]{display:none!important}
+.graph-breadcrumb button{border:0;background:transparent;padding:4px 6px;font-size:12px}
+.graph-map{position:absolute;bottom:48px;right:17px;width:170px;max-width:35%;padding:5px;border-radius:8px;background:var(--surface);border:1px solid var(--line);z-index:4;text-align:center;box-shadow:0 2px 8px #00000012}
+.graph-map svg{display:block;width:100%;height:90px;cursor:crosshair;touch-action:none}
+.graph-map button{font-size:11px;width:100%;padding:4px 6px}
+.graph-node.subgraph .graph-node-head{background:var(--accent-soft);border-bottom:1px dashed var(--accent)}
+.graph-node.boundary_in,.graph-node.boundary_out{border-style:dashed}
+.graph-node-open{display:block;width:calc(100% - 12px);margin:2px 6px 6px;font-size:11px;padding:4px}
+#graph-workflows{width:100%;margin-bottom:5px}
+#graph-open-workflow{width:100%;margin-bottom:8px}
+@media(max-width:660px){.graph-breadcrumb{right:12px}.graph-map{bottom:52px}}
+
+@media(min-width:850px){.graph-editor:has(.graph-inspector:not([hidden])) .graph-map{right:320px}}

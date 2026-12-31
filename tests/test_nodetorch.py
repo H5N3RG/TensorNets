@@ -343,5 +343,134 @@ def test_settings_graph_browser(workspace, tmp_path):
             assert final["node_count"]==18 and final["definition_count"]==11
             page.locator("#graph-zoom-fit").click()
             page.screenshot(path=str(tmp_path/"graph-many.png"))
+            # Pan far away; navigator appears and returns the user to the graph.
+            page.keyboard.press("Escape")
+            viewport=page.locator("#graph-scroll").bounding_box()
+            for _ in range(5):
+                x=viewport["x"]+viewport["width"]*.8;y=viewport["y"]+viewport["height"]*.45
+                page.mouse.move(x,y);page.mouse.down(button="middle")
+                page.mouse.move(x-viewport["width"]*.6,y+100,steps=6);page.mouse.up(button="middle")
+            expect(page.locator("#graph-map")).to_be_visible()
+            page.screenshot(path=str(tmp_path/"graph-lost.png"))
+            page.locator("#graph-locate").click()
+            expect(page.locator("#graph-map")).to_be_hidden()
+            # Create an independent workspace and reopen the saved graph.
+            page.locator("#graph-plus").click()
+            if not page.locator(".graph-actions").evaluate("n=>n.open"):
+                page.locator(".graph-actions > summary").click()
+            page.locator("#graph-new-name").fill("Independent workflow")
+            page.locator("#graph-new-workflow").click()
+            expect(page.locator(".graph-node")).to_have_count(0)
+            expect(page.locator("#graph-status")).to_contain_text("Independent workflow")
+            page.locator("#graph-plus").click()
+            page.locator("#graph-workflows").select_option(final["workflow_id"])
+            page.locator("#graph-open-workflow").click()
+            expect(page.locator(".graph-node")).to_have_count(18)
+            # Collapse two real nodes with a crossing edge to the outer graph.
+            # The first two original nodes are linked to each other.
+            page.locator(".graph-node").nth(0).locator(".graph-node-head").click()
+            page.locator(".graph-node").nth(1).locator(".graph-node-head").click(modifiers=["Shift"])
+            expect(page.locator("#graph-inspector-content")).to_contain_text("2 nodes selected")
+            page.get_by_label("Subgraph name").fill("Training block")
+            page.get_by_role("button",name="Group into subgraph").click()
+            expect(page.locator(".graph-node.subgraph")).to_have_count(1)
+            expect(page.locator(".graph-node")).to_have_count(17)
+            page.locator(".graph-node.subgraph .graph-node-open").click()
+            expect(page.locator(".graph-node")).to_have_count(4)
+            expect(page.locator(".graph-node.boundary_in")).to_have_count(1)
+            expect(page.locator("#graph-breadcrumb")).to_be_visible()
+            page.locator(".graph-node").filter(has_text="Make Model").locator(".graph-node-head").click()
+            page.get_by_label("Label",exact=True).fill("Inner renamed operation")
+            page.keyboard.press("Control+s")
+            expect(page.locator("#graph-status")).to_contain_text("Saved revision")
+            expect(page.locator("#graph-breadcrumb")).to_be_visible()
+            page.locator("#graph-breadcrumb button").first.click()
+            expect(page.locator(".graph-node")).to_have_count(17)
+            saved=client.get("/api/graph",headers=headers).json
+            group=next(n for n in saved["graph"]["nodes"] if n["kind"]=="subgraph")
+            assert any(n["label"]=="Inner renamed operation" for n in group["graph"]["nodes"])
+            # Agent-defined types in a nested library appear in that subgraph.
+            op={"op":"edit_subgraph","id":group["id"],"operations":[{"op":"define_python","definition":{"id":"local_operation","code":"def local_operation(v: Model) -> Model:\n    return v"}}]}
+            server_agent._agent_tool_tns({"command":"tns graph apply --revision "+saved["revision"]+" --json "+shlex.quote(json.dumps([op]))})
+            page.locator(".graph-node.subgraph .graph-node-open").click()
+            page.locator("#graph-plus").click()
+            expect(page.locator('#graph-palette-list button[data-kind=local_operation]')).to_be_visible(timeout=12000)
+            page.locator("#graph-palette-close").click()
+            page.screenshot(path=str(tmp_path/"graph-subgraph.png"))
+            page.locator("#graph-breadcrumb button").first.click()
+            page.locator("#graph-plus").click()
+            page.locator("#graph-new-name").fill("Copy with subgraph")
+            page.locator("#graph-save-as").click()
+            expect(page.locator("#graph-status")).to_contain_text("Copy with subgraph")
+            assert len(client.get("/api/graph",headers=headers).json["workflows"])==3
+            page.reload()
+            page.locator("#graph-nav").click()
+            expect(page.locator(".graph-node.subgraph")).to_have_count(1)
             assert not errors,errors
         finally:browser.close()
+
+
+def test_named_workflows_migrate_and_isolate_revisions(workspace):
+    client, headers = workspace
+    get = lambda: client.get("/api/graph", headers=headers).json
+    def post(**d): return client.post("/api/graph?view=full", headers=headers, json=d)
+    original = nodetorch.empty()
+    original["name"] = "Existing singleton"
+    original["nodes"] = [node("src", "dataset")]
+    server_nodetorch.path().parent.mkdir(parents=True, exist_ok=True)
+    server_nodetorch.path().write_text(json.dumps({"enabled": True,"graph":original}))
+    first = get()
+    assert first["workflow_id"] == "default" and first["graph"]["nodes"][0]["id"] == "src"
+    call = lambda cmd: server_agent._agent_tool_tns({"command": cmd})
+    new = call("tns graph new 'Fresh graph'")
+    assert new["workflow_id"] != first["workflow_id"]
+    assert get()["graph"] == {**nodetorch.empty(), "name": "Fresh graph"}
+    assert post(action="apply",revision=first["revision"],operations=[{"op":"rename","name":"wrong"}]).status_code==409
+    assert len(call("tns graph list")["workflows"])==2
+    call("tns graph open default")
+    assert get()["graph"]==first["graph"]
+    clone = call("tns graph save-as 'Existing singleton'")
+    assert clone["revision"]!=first["revision"] and get()["graph"]==first["graph"]
+    assert post(action="apply",revision=first["revision"],operations=[{"op":"rename","name":"wrong"}]).status_code==409
+    draft=copy.deepcopy(get()["graph"]);draft["nodes"]=[]
+    copied=post(action="save_as",name="Draft copy",graph=draft).json
+    assert copied["graph"]["nodes"]==[] and len(copied["workflows"])==4
+    assert post(action="open",id="default").json["graph"]==first["graph"]
+    assert post(action="open",id="does-not-exist").status_code==400
+    assert get()["workflow_id"]=="default"
+
+
+def test_subgraph_preserves_wires_and_nested_edits(workspace):
+    client, headers=workspace
+    def operator(label, ins, outs):
+        return node(label,"python",inputs=ins,outputs=outs,code="def operation(): pass")
+    g=nodetorch.empty()
+    g["nodes"]=[operator("source",{},{"tokens":"Tokens"}),operator("train",{"tokens":"Tokens"},{"model":"Model"}),
+                operator("eval",{"model":"Model"},{"metrics":"Metrics"}),operator("export",{"metrics":"Metrics"},{})]
+    g["edges"]=[edge("a","source","tokens","train","tokens"),edge("b","train","model","eval","model"),edge("c","eval","metrics","export","metrics")]
+    g,_=nodetorch.validate(g)
+    ops=[{"op":"group","ids":["train","eval"],"id":"training","label":"Training and evaluation"}]
+    candidate,_=nodetorch.apply(g,ops)
+    group=next(n for n in candidate["nodes"] if n["id"]=="training")
+    assert nodetorch.ports(group)==({"tokens":"Tokens"},{"metrics":"Metrics"})
+    assert candidate["edges"]==[edge("a","source","tokens","training","tokens"),edge("c","training","metrics","export","metrics")]
+    child=group["graph"]
+    assert len(child["nodes"])==4 and len(child["edges"])==3
+    assert next(n for n in child["nodes"] if n["id"]=="train")==g["nodes"][1]
+    assert not nodetorch.diagnostics(candidate)
+    nested,_=nodetorch.apply(candidate,[{"op":"edit_subgraph","id":"training","operations":[{"op":"group","ids":["train"],"id":"inner","label":"Train"}]}])
+    assert not nodetorch.diagnostics(nested)
+    with pytest.raises(ValueError,match="acyclic"):
+        nodetorch.apply(g,[{"op":"group","ids":["source","eval"],"id":"bad","label":"Bad selection"}])
+    bad=copy.deepcopy(candidate);bad["nodes"][-1]["graph"]["nodes"].pop(0)
+    with pytest.raises(ValueError,match="interface"):
+        nodetorch.validate(bad)
+    assert len(g["nodes"])==4
+    client.post("/api/graph",headers=headers,json={"action":"mode","enabled":True})
+    start=client.get("/api/graph",headers=headers).json
+    preview=client.post("/api/graph",headers=headers,json={"action":"transform","graph":g,"operations":ops})
+    assert preview.status_code==200 and preview.json["graph"]==candidate
+    assert client.get("/api/graph",headers=headers).json["revision"]==start["revision"]
+    saved=client.post("/api/graph?view=full",headers=headers,json={"action":"apply","revision":start["revision"],"operations":[{"op":"replace","graph":nested}]})
+    assert saved.status_code==200 and saved.json["graph"]==nested
+    assert server_agent._agent_tool_tns({"command":"tns graph get --node training"})["node"]["kind"]=="subgraph"

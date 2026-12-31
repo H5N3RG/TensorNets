@@ -1,6 +1,6 @@
 # Agent harness inventory
 
-Current executable registry: 59 canonical commands (28 READ, 31 WRITE),
+Current executable registry: 63 canonical commands (29 READ, 34 WRITE),
 with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
@@ -8,7 +8,7 @@ with argument-dependent approvals for unknown inference selectors and external a
 | Core | help, status, preflight, start, stop | 5 |
 | Configuration | presets, config get/set | 3 |
 | Workers | workers, worker set | 2 |
-| Runs | runs, metrics, logs, wait, pipeline | 5 |
+| Runs | runs, run delete, metrics, logs, wait, pipeline | 6 |
 | Network | index, federation | 2 |
 | Inference | models, infer, eval, compare | 4 |
 | Files | files list/delete | 2 |
@@ -18,6 +18,7 @@ with argument-dependent approvals for unknown inference selectors and external a
 | Web research | web search/read | 2 |
 | Posttraining | posttrain get/config/prepare/cancel/preflight/start | 6 |
 | Model management | model imports/import/adapters/compose/adapter-delete | 5 |
+| Graph | graph get/list/new/open/save-as/mode/apply | 7 |
 
 The model receives one typed function, `tns(command: string)`, with compact
 discovery and scoped help. The corpus acquisition workflow is static,
@@ -47,4 +48,4 @@ Remaining design concerns:
 - Keep remote calls and state-changing operations approval-aware.
 - Avoid expanding discovery or training features before successful native runs.
 
-Graph get/mode/apply share the authenticated revisioned graph API with Settings and the experimental canvas. The graph contract stores programmatically generated Python definitions, typed declarations and inert source only; it is not an execution escape hatch.
+Graph get/list/new/open/save-as/mode/apply share the authenticated revisioned graph API with Settings and the experimental canvas. Named workflows have independent revisions; grouping and nested edits use the same validated operation contract. The graph contract stores programmatically generated Python definitions, typed declarations and inert source only; it is not an execution escape hatch.

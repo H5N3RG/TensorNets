@@ -745,18 +745,28 @@ pretraining and acquisition protocols remain compatible.
 Settings → Interface & experimental features → **Graph Mode**
 reveals a separate Graph workspace. It is off by default; toggling it does not
 disable or alter pretraining, posttraining, inference, data or the Agent drawer.
-Agent configuration now lives in Settings. The saved graph and enabled flag
+Agent configuration now lives in Settings. Saved workflows and the enabled flag
 persist in the instance's `.tensornets/nodetorch.json`; disabling hides the tab,
-not the workflow.
+not the workflows. The original single saved workflow is migrated without loss.
+Use the in-canvas plus → Workflow actions to create a named empty workflow,
+open one of the saved workflows, or save the current draft as a separate copy.
+Each workflow has its own revision and graph; switching retains the others.
+The active workflow is shared with the agent.
 
 The internal node core uses a **design-only** shared intermediate representation (IR).
-The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. No predefined node types are offered. Add, drag and label generated nodes, connect typed output/input ports,
-edit JSON parameters, drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
+The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. No predefined operation types are offered; subgraph interfaces are generated from the grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
+edit JSON parameters, drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
 custom typed ports and source, import/export a workflow JSON, and explicitly Apply
 to save. Import validates into a draft without replacing the saved workflow. Python code
 is inert text, never executed. Cycles, incompatible ports, input fan-in and
 dangling edges are rejected; loops belong inside a future operation. Missing
-connections and Python syntax issues are draft diagnostics. No graph launches
+connections and Python syntax issues are draft diagnostics. Shift-click node headers
+to multi-select, then Group into subgraph. Grouping retains internal and crossing
+connections, deriving typed input and output interface nodes. Open the subgraph
+to edit its contents; the breadcrumb returns to its parent without losing edits.
+Groups can be nested (four levels); a selection that would create a cycle is
+rejected rather than silently altering execution order. Save/export the entire
+workflow, including nested graphs. No graph launches
 training yet; existing validated training controls remain the only execution
 paths.
 
@@ -769,6 +779,8 @@ inert Python source; no new parallel training backend or shell is exposed.
 
 ```bash
 tns graph mode on
+tns graph list
+tns graph new "Experiment A"
 tns graph get
 tns graph get --summary
 tns graph get --node my-node
@@ -776,22 +788,26 @@ tns graph get --definition train_model
 # Generate a type first, then instantiate it in the same graph transaction.
 # See tns help graph apply for define_python and instantiate JSON shapes.
 tns graph apply --revision <sha-from-get> --json '[{"op":"rename","name":"Experiment"}]'
+# Group existing node IDs atomically:
+tns graph apply --revision <sha-from-get> --json '[{"op":"group","ids":["train","evaluate"],"id":"training","label":"Training"}]'
+# edit_subgraph accepts the same operations inside its named group.
+tns graph save-as "Experiment B"
+tns graph open <workflow-id-from-list>
 tns graph mode off
 ```
 
 The versioned workflow schema is `{schema:1,name,nodes,edges,library}`. The server generates node definitions from arbitrary Python source without executing it. `define_python`, `instantiate`, and `remove_definition` manage reusable node definitions; instances pin their source and parameters independently. `put_node`, `remove_node`,
-`put_edge`, `remove_edge`, `rename` and `replace` operate transactionally;
+`put_edge`, `remove_edge`, `rename`, `replace`, `group` and `edit_subgraph` operate transactionally;
 `tns help graph apply` documents argument shapes. A Python node declares its
 input/output name-to-type mappings and code. Do not put credentials in the workflow;
 its source is data, not an executable permission grant. A future executor must compile a pinned workflow revision
 into isolated, capability-checked tasks using the existing worker scheduler,
-CAS and checkpoint contracts. Multiple workflows and execution are deliberately
-not faked in this first release.
+CAS and checkpoint contracts. Named workflows and nested subgraphs are stored and edited now; execution is not yet implemented.
 
 ### Agent command surface
 
-The built-in agent exposes one in-process `tns(command)` tool, with 59 canonical
-commands (28 READ, 31 WRITE/EXTERNAL at registry level) plus 12 compatibility
+The built-in agent exposes one in-process `tns(command)` tool, with 63 canonical
+commands (29 READ, 34 WRITE/EXTERNAL at registry level) plus 12 compatibility
 aliases. Its compact capability index is loaded automatically. Use
 `tns help <topic>` for actual argument grammar, or `tns help <command>` for a
 specific operation. For example, inside the agent:

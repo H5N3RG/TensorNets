@@ -15,6 +15,8 @@ SCHEMA = 1
 MAX_BYTES = 2 * 1024**2
 MAX_NODES = 200
 MAX_EDGES = 500
+MAX_SUBGRAPH_DEPTH = 4
+BOUNDARIES = ("boundary_in", "boundary_out")
 IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 PORT = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 
@@ -50,8 +52,8 @@ def canonical(value):
     stack = [(value, 0)]
     while stack:
         item, depth = stack.pop()
-        if depth > 24:
-            raise ValueError("Workflow JSON nesting exceeds 24 levels")
+        if depth > 48:
+            raise ValueError("Workflow JSON nesting exceeds 48 levels")
         if isinstance(item, dict):
             if any(not isinstance(k, str) for k in item):
                 raise ValueError("JSON object keys must be strings")
@@ -165,22 +167,36 @@ def instantiate(definition, node_id, x=40, y=40):
 def ports(node):
     if node["kind"] == "python":
         return node["inputs"], node["outputs"]
+    if node["kind"] == "boundary_in":
+        return {}, node["ports"]
+    if node["kind"] == "boundary_out":
+        return node["ports"], {}
+    if node["kind"] == "subgraph":
+        child = node["graph"]["nodes"]
+        return (next(n["ports"] for n in child if n["kind"] == "boundary_in"),
+                next(n["ports"] for n in child if n["kind"] == "boundary_out"))
     spec = LEGACY_CATALOG[node["kind"]]
     return spec["inputs"], spec["outputs"]
 
 
-def _node(raw):
+def _node(raw, depth=0):
     if not isinstance(raw, dict):
         raise ValueError("Node must be an object")
     kind = raw.get("kind")
-    if not isinstance(kind, str) or kind not in LEGACY_CATALOG:
+    if not isinstance(kind, str) or kind not in (*LEGACY_CATALOG, "subgraph", *BOUNDARIES):
         raise ValueError("Unknown node kind")
     keys = {"id", "kind", "label", "x", "y", "params"}
     if kind == "python":
         keys |= {"inputs", "outputs", "code", "definition_id", "entrypoint"}
+    elif kind == "subgraph":
+        keys.add("graph")
+    elif kind in BOUNDARIES:
+        keys.add("ports")
+        if depth == 0:
+            raise ValueError("Interface nodes belong inside a subgraph")
     if set(raw) - keys:
         raise ValueError("Unknown node fields")
-    spec = LEGACY_CATALOG[kind]
+    spec = LEGACY_CATALOG.get(kind, {"label": {"subgraph": "Subgraph", "boundary_in": "Inputs", "boundary_out": "Outputs"}.get(kind), "params": {}})
     n = {"id": identifier(raw.get("id"), "node ID"), "kind": kind,
          "label": short_text(raw.get("label", spec["label"]), "node label", 120)}
     for k in ("x", "y"):
@@ -205,6 +221,10 @@ def _node(raw):
             if not isinstance(raw["entrypoint"], str) or not raw["entrypoint"].isidentifier():
                 raise ValueError("Invalid Python entrypoint")
             n["entrypoint"] = raw["entrypoint"]
+    elif kind == "subgraph":
+        n["graph"], _ = validate(raw.get("graph"), depth=depth+1)
+    elif kind in BOUNDARIES:
+        n["ports"] = port_map(raw.get("ports"))
     return n
 
 
@@ -220,7 +240,9 @@ def _edge(raw):
     return e
 
 
-def validate(raw):
+def validate(raw, *, depth=0):
+    if depth > MAX_SUBGRAPH_DEPTH:
+        raise ValueError("Subgraphs may be nested at most four levels")
     canonical(raw)
     if not isinstance(raw, dict) or set(raw) not in ({"schema", "name", "nodes", "edges"}, {"schema", "name", "nodes", "edges", "library"}) or type(raw.get("schema")) is not int or raw["schema"] != SCHEMA:
         raise ValueError("Unsupported workflow schema")
@@ -235,7 +257,9 @@ def validate(raw):
         raise ValueError("Invalid node list")
     if not isinstance(raw["edges"], list) or len(raw["edges"]) > MAX_EDGES:
         raise ValueError("Invalid edge list")
-    ordered = [_node(n) for n in raw["nodes"]]
+    ordered = [_node(n, depth) for n in raw["nodes"]]
+    if depth and any(sum(n["kind"] == k for n in ordered) != 1 for k in BOUNDARIES):
+        raise ValueError("A subgraph requires exactly one input and one output interface")
     nodes = {n["id"]: n for n in ordered}
     if len(nodes) != len(ordered):
         raise ValueError("Duplicate node ID")
@@ -291,6 +315,9 @@ def diagnostics(graph):
         for port in ports(node)[0]:
             if (node["id"], port) not in connected:
                 issues.append({"node": node["id"], "message": f"Input {port} is not connected"})
+        if node["kind"] == "subgraph":
+            for issue in diagnostics(node["graph"]):
+                issues.append({"node": node["id"], "message": f'{node["label"]} / {issue["node"]}: {issue["message"]}'})
         if node["kind"] == "python":
             try:
                 ast.parse(node["code"], mode="exec")
@@ -299,7 +326,77 @@ def diagnostics(graph):
     return issues
 
 
-def apply(graph, operations):
+def _unique(base, used):
+    candidate, i = base[:58], 1
+    while candidate in used:
+        i += 1
+        candidate = f"{base[:58]}-{i}"
+    used.add(candidate)
+    return candidate
+
+
+def group_nodes(graph, ids, group_id, label):
+    """Collapse a selection without dropping code, edges or external ports.
+
+    All unconnected/externally fed inputs and externally consumed/sink outputs
+    become ports of the subgraph; internal boundary nodes carry those ports.
+    The final DAG check rejects non-convex groups that would introduce a cycle.
+    """
+    group_id = identifier(group_id, "subgraph ID")
+    label = short_text(label, "subgraph label", 120)
+    if not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError("Select distinct nodes to group")
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    chosen = set(ids)
+    if group_id in nodes or not chosen <= nodes.keys() or any(nodes[i]["kind"] in BOUNDARIES for i in chosen):
+        raise ValueError("Invalid subgraph selection or duplicate ID")
+    inside = [n for n in graph["nodes"] if n["id"] in chosen]
+    left = min(n["x"] for n in inside)
+    top = min(n["y"] for n in inside)
+    right = max(n["x"] for n in inside)
+    used_nodes = set(nodes)
+    input_id = _unique("group-input", used_nodes)
+    output_id = _unique("group-output", used_nodes)
+    used_edges = {e["id"] for e in graph["edges"]}
+    inner_edges, outer_edges = [], []
+    incoming, outgoing = {}, {}
+    for e in graph["edges"]:
+        a, b = e["from"], e["to"]
+        ak, bk = (a["node"], a["port"]), (b["node"], b["port"])
+        if a["node"] in chosen and b["node"] in chosen:
+            inner_edges.append(e)
+        if b["node"] in chosen: incoming[bk] = a["node"] in chosen
+        if a["node"] in chosen: outgoing.setdefault(ak, []).append(b["node"] in chosen)
+    input_names, output_names = {}, {}
+    ins, outs = {}, {}
+    used_in, used_out = set(), set()
+    for n in inside:
+        nid = n["id"]
+        for port, typ in ports(n)[0].items():
+            if not incoming.get((nid, port), False):
+                name = _unique(port, used_in);ins[name] = typ;input_names[nid, port] = name
+                inner_edges.append({"id": _unique("input-edge", used_edges), "from": {"node": input_id, "port": name}, "to": {"node": nid, "port": port}})
+        for port, typ in ports(n)[1].items():
+            targets = outgoing.get((nid, port), [])
+            if not targets or not all(targets):
+                name = _unique(port, used_out);outs[name] = typ;output_names[nid, port] = name
+                inner_edges.append({"id": _unique("output-edge", used_edges), "from": {"node": nid, "port": port}, "to": {"node": output_id, "port": name}})
+    for e in graph["edges"]:
+        a, b = e["from"], e["to"]
+        ain, bin = a["node"] in chosen, b["node"] in chosen
+        if ain and bin: continue
+        if ain: a = {"node": group_id, "port": output_names[a["node"], a["port"]]}
+        if bin: b = {"node": group_id, "port": input_names[b["node"], b["port"]]}
+        outer_edges.append({"id": e["id"], "from": a, "to": b})
+    # Retain exact coordinates, including when a group is expanded later.
+    boundary = [{"id": input_id, "kind": "boundary_in", "label": "Inputs", "x": max(-100000, left-270), "y": top, "ports": ins},
+                {"id": output_id, "kind": "boundary_out", "label": "Outputs", "x": min(100000, right+270), "y": top, "ports": outs}]
+    child = {"schema": SCHEMA, "name": label, "nodes": boundary[:1]+inside+boundary[1:], "edges": inner_edges, "library": []}
+    graph["nodes"] = [n for n in graph["nodes"] if n["id"] not in chosen] + [{"id": group_id, "kind": "subgraph", "label": label, "x": left, "y": top, "graph": child}]
+    graph["edges"] = outer_edges
+
+
+def apply(graph, operations, *, depth=0, inherited=None):
     if not isinstance(operations, list) or not 1 <= len(operations) <= MAX_NODES + MAX_EDGES:
         raise ValueError("Expected a nonempty list of graph operations")
     canonical(operations)
@@ -309,7 +406,18 @@ def apply(graph, operations):
             raise ValueError("Invalid graph operation")
         kind = op.get("op")
         if kind == "replace" and set(op) == {"op", "graph"}:
-            graph, _ = validate(op["graph"])
+            graph, _ = validate(op["graph"], depth=depth)
+        elif kind == "group" and set(op) == {"op", "ids", "id", "label"}:
+            group_nodes(graph, op["ids"], op["id"], op["label"])
+            graph, _ = validate(graph, depth=depth)
+        elif kind == "edit_subgraph" and set(op) == {"op", "id", "operations"}:
+            target = next((n for n in graph["nodes"] if n["id"] == op["id"] and n["kind"] == "subgraph"), None)
+            if target is None:
+                raise ValueError("Unknown subgraph ID")
+            if depth >= MAX_SUBGRAPH_DEPTH:
+                raise ValueError("Subgraph nesting limit")
+            target["graph"], _ = apply(target["graph"], op["operations"], depth=depth+1,
+                                      inherited={**(inherited or {}), **library_catalog(graph)})
         elif kind == "rename" and set(op) == {"op", "name"}:
             graph["name"] = short_text(op["name"], "workflow name", 120)
         elif kind == "define_python" and set(op) == {"op", "definition"}:
@@ -323,11 +431,13 @@ def apply(graph, operations):
             graph["library"] = [d for d in graph["library"] if d["id"] != did]
         elif kind == "instantiate" and set(op) <= {"op", "definition_id", "id", "x", "y"} and {"definition_id", "id"} <= set(op):
             d = next((d for d in graph.get("library", []) if d["id"] == op["definition_id"]), None)
+            if d is None:
+                d = (inherited or {}).get(op["definition_id"])
             if d is None or any(n["id"] == op["id"] for n in graph["nodes"]):
                 raise ValueError("Unknown definition or duplicate node instance")
             graph["nodes"].append(instantiate(d, op["id"], op.get("x", 40), op.get("y", 40)))
         elif kind == "put_node" and set(op) == {"op", "node"}:
-            n = _node(op["node"])
+            n = _node(op["node"], depth)
             if any(old["id"] == n["id"] for old in graph["nodes"]):
                 graph["nodes"] = [n if old["id"] == n["id"] else old for old in graph["nodes"]]
             else:
@@ -349,4 +459,4 @@ def apply(graph, operations):
             graph["edges"] = [e for e in graph["edges"] if e["id"] != eid]
         else:
             raise ValueError("Unknown graph operation")
-    return validate(graph)
+    return validate(graph, depth=depth)

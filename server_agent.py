@@ -888,7 +888,7 @@ def _tns_corpus_build(args):
 
 
 def _tns_operator(cmd_id,args):
-    if cmd_id.startswith("web ") or cmd_id=="graph apply":
+    if cmd_id.startswith("web ") or cmd_id in ("graph apply","graph new","graph save-as"):
         serialized=json.dumps(args,ensure_ascii=False)
         if any(secret in serialized for secret in _runtime_secrets()) or agent_tns._SECRET_VALUE_RE.search(serialized):
             raise ValueError("Credentials must not be sent to web providers or stored in workflow graphs")

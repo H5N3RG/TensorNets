@@ -1,5 +1,7 @@
-"""One authenticated, atomic workspace contract for UI, CLI and agent."""
+"""Authenticated named workflow storage, shared by UI, CLI and agent."""
+import hashlib
 import json
+import uuid
 from pathlib import Path
 
 from flask import request
@@ -7,6 +9,8 @@ from corpus_builder import atomic_json
 import nodetorch
 import server_auth
 import server_state as state
+
+MAX_WORKSPACE_BYTES = 64 * 1024**2
 
 
 def path():
@@ -16,20 +20,47 @@ def path():
 def _read():
     p = path()
     if not p.exists():
-        return False, nodetorch.empty()
-    if p.stat().st_size > 4 * 1024**2:
+        return {"enabled": False, "active": "default", "workflows": {"default": nodetorch.empty()}}
+    if p.stat().st_size > MAX_WORKSPACE_BYTES:
         raise ValueError("Graph workspace exceeds storage limit")
     doc = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(doc, dict) or set(doc) != {"enabled", "graph"} or type(doc["enabled"]) is not bool:
-        raise ValueError("Invalid NodeTorch workspace")
-    return doc["enabled"], nodetorch.validate(doc["graph"])[0]
+    if not isinstance(doc, dict) or type(doc.get("enabled")) is not bool:
+        raise ValueError("Invalid graph workspace")
+    if set(doc) == {"enabled", "graph"}:
+        # Migrate the original singleton losslessly on the next write.
+        doc = {"enabled": doc["enabled"], "active": "default", "workflows": {"default": nodetorch.validate(doc["graph"])[0]}}
+    if set(doc) != {"enabled", "active", "workflows"} or not isinstance(doc["workflows"], dict) or doc["active"] not in doc["workflows"]:
+        raise ValueError("Invalid named graph workspace")
+    return doc
 
 
-def response(enabled, graph, *, view="full", node=None, definition=None):
-    info = {"enabled": enabled, "revision": nodetorch.revision(graph), "schema": nodetorch.SCHEMA,
+def _revision(workflow_id, graph):
+    # Distinct workflows with identical code must never accept each other's CAS.
+    return hashlib.sha256((workflow_id + ":" + nodetorch.revision(graph)).encode()).hexdigest()
+
+
+def _list(doc):
+    return [{"id": wid, "name": g["name"], "node_count": len(g["nodes"]), "edge_count": len(g["edges"])}
+            for wid, g in doc["workflows"].items()]
+
+
+def _legacy(graph):
+    result = {}
+    for n in graph["nodes"]:
+        if n["kind"] in nodetorch.LEGACY_CATALOG and n["kind"] != "python":
+            result[n["kind"]] = nodetorch.LEGACY_CATALOG[n["kind"]]
+        elif n["kind"] == "subgraph":
+            result.update(_legacy(n["graph"]))
+    return result
+
+
+def response(doc, graph, *, view="full", node=None, definition=None):
+    wid = doc["active"]
+    info = {"enabled": doc["enabled"], "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
+            "workflow_id": wid, "workflows": _list(doc),
             "execution_supported": False, "name": graph["name"],
             "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
-    if view == "status":
+    if view in ("status", "workflows"):
         return info
     if definition is not None:
         d=nodetorch.library_catalog(graph).get(definition)
@@ -47,8 +78,7 @@ def response(enabled, graph, *, view="full", node=None, definition=None):
     if view != "full":
         raise ValueError("Invalid graph view")
     return {**info, "graph": graph, "catalog": nodetorch.library_catalog(graph),
-            "legacy_ports": {n["kind"]: nodetorch.LEGACY_CATALOG[n["kind"]] for n in graph["nodes"] if n["kind"] != "python"},
-            "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
+            "legacy_ports": _legacy(graph), "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
 
 
 def api():
@@ -57,38 +87,53 @@ def api():
         return err
     try:
         with state.lock:
-            enabled, graph = _read()
+            doc = _read()
+            graph = nodetorch.validate(doc["workflows"][doc["active"]])[0]
             if request.method == "GET":
-                return server_auth.json_response(response(enabled, graph, view=request.args.get("view", "full"), node=request.args.get("node"), definition=request.args.get("definition")))
-            if request.content_length is not None and request.content_length > 3 * 1024**2:
+                return server_auth.json_response(response(doc, graph, view=request.args.get("view", "full"), node=request.args.get("node"), definition=request.args.get("definition")))
+            if request.content_length is not None and request.content_length > 5 * 1024**2:
                 return server_auth.json_response({"error": "Graph request too large"}, code=413)
             d = request.get_json(force=True)
             if not isinstance(d, dict):
                 raise ValueError("Graph request must be an object")
-            if d.get("action") == "mode" and set(d) == {"action", "enabled"} and type(d["enabled"]) is bool:
-                enabled = d["enabled"]
-            elif d.get("action") == "generate" and set(d) == {"action", "definition"}:
-                if not enabled:
-                    return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)
+            action = d.get("action")
+            if action == "mode" and set(d) == {"action", "enabled"} and type(d["enabled"]) is bool:
+                doc["enabled"] = d["enabled"]
+            elif not doc["enabled"]:
+                return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)
+            elif action == "generate" and set(d) == {"action", "definition"}:
                 return server_auth.json_response({"definition": nodetorch.generate_definition(d["definition"])})
-            elif d.get("action") == "validate" and set(d) == {"action", "graph"}:
-                if not enabled:
-                    return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)
+            elif action == "validate" and set(d) == {"action", "graph"}:
                 candidate, _ = nodetorch.validate(d["graph"])
-                return server_auth.json_response(response(enabled, candidate))
-            elif d.get("action") == "apply" and set(d) == {"action", "revision", "operations"}:
-                if not enabled:
-                    return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)
-                if d["revision"] != nodetorch.revision(graph):
-                    return server_auth.json_response({"error": "Workflow changed; reload the current revision before applying", "revision": nodetorch.revision(graph)}, code=409)
+                return server_auth.json_response(response(doc, candidate))
+            elif action == "transform" and set(d) == {"action", "graph", "operations"}:
+                candidate, _ = nodetorch.apply(nodetorch.validate(d["graph"])[0], d["operations"])
+                return server_auth.json_response(response(doc, candidate))
+            elif action == "apply" and set(d) == {"action", "revision", "operations"}:
+                expected = _revision(doc["active"], graph)
+                if d["revision"] != expected:
+                    return server_auth.json_response({"error": "Workflow changed; reload the current revision before applying", "revision": expected}, code=409)
                 graph, _ = nodetorch.apply(graph, d["operations"])
+            elif action == "new" and set(d) == {"action", "name"}:
+                graph = nodetorch.empty()
+                graph["name"] = nodetorch.short_text(d["name"], "workflow name", 120)
+                doc["active"] = "workflow-" + uuid.uuid4().hex
+            elif action == "save_as" and {"action", "name"} <= set(d) <= {"action", "name", "graph"}:
+                graph = nodetorch.validate(d.get("graph", graph))[0]
+                graph["name"] = nodetorch.short_text(d["name"], "workflow name", 120)
+                doc["active"] = "workflow-" + uuid.uuid4().hex
+            elif action == "open" and set(d) == {"action", "id"}:
+                if not isinstance(d["id"], str) or d["id"] not in doc["workflows"]:
+                    raise ValueError("Unknown workflow ID")
+                doc["active"] = d["id"]
+                graph = nodetorch.validate(doc["workflows"][d["id"]])[0]
             else:
                 raise ValueError("Invalid graph action")
-            stored = {"enabled": enabled, "graph": graph}
-            if len(json.dumps(stored, ensure_ascii=False, indent=2).encode()) > 4 * 1024**2:
+            doc["workflows"][doc["active"]] = graph
+            if len(json.dumps(doc, ensure_ascii=False, indent=2).encode()) > MAX_WORKSPACE_BYTES:
                 raise ValueError("Graph workspace exceeds storage limit")
-            result = response(enabled, graph, view=request.args.get("view", "status"))
-            atomic_json(path(), stored)
+            result = response(doc, graph, view=request.args.get("view", "status"))
+            atomic_json(path(), doc)
             return server_auth.json_response(result)
     except (ValueError, TypeError, KeyError, OSError, RecursionError, OverflowError) as ex:
         return server_auth.json_response({"error": str(ex)}, code=400)
