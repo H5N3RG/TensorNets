@@ -18,11 +18,11 @@ def _pick(data, names):
 
 _PROGRESS = ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s")
 _CORPUS = ("stored_bytes", "text_mode", "clean_bytes", "target_bytes", "raw_bytes", "documents", "tiles", "files_done", "files_total")
-_RESULTS = ("trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "evaluated_experts")
+_RESULTS = ("before_loss","after_loss","trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "evaluated_experts")
 _FIELDS = ("event_id", "job_id", "type", "kind", "status", "created_at", "finished_at", "run_id",
            "node", "slot", "steps", "dense", "resume", "pipeline_id", "corpus_id", "message",
            "total_stages", "completed_stages", "experts", "experts_only", "no_merge",
-           "checkpoint_committed", "preparation_id", *_PROGRESS, *_CORPUS, *_RESULTS)
+           "checkpoint_committed", "preparation_id", "objective","update", *_PROGRESS, *_CORPUS, *_RESULTS)
 
 
 def _live():

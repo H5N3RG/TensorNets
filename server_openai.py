@@ -351,6 +351,9 @@ def model_details():
             "artifact_bytes": artifact.stat().st_size if artifact.is_file() else None,
             "delete_revision": revision, "delete_blocked": blocked,
             "history": metrics["summary"], "validation_losses": evaluation.get("val_losses", {}),
+            "posttraining": {k:meta["posttraining"].get(k) for k in ("base_run","objective","update","sequence_length")} if meta.get("posttraining") else None,
+            "imported": bool(meta.get("imported")), "before_validation_loss":evaluation.get("before_loss"),
+            "adapter_available":(rdir/"adapter.zip").is_file(),
         })
     except (ValueError, KeyError, OSError) as ex:
         return server_auth.json_response({"error": str(ex)}, code=404)

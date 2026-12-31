@@ -40,9 +40,9 @@ def recipe(training, source, explicit_hash=""):
             "seed":training["hyperparameters"]["seed"],
             "val_ratio":1-training["hyperparameters"]["train_val_split"]}
 
-def token_descriptor(path, cache):
+def token_descriptor(path, cache, *, format=TOKEN_FORMAT):
     digest,n=store.hash_file(path)
-    tile={"sha256":digest,"size_bytes":n,"url":"tns://prepared/"+digest,"format":TOKEN_FORMAT}
+    tile={"sha256":digest,"size_bytes":n,"url":"tns://prepared/"+digest,"format":format}
     tile=store.validate_tile(tile)
     dst=Path(cache)/digest
     dst.parent.mkdir(parents=True,exist_ok=True)
@@ -67,6 +67,19 @@ def validate_result(result, spec):
         raise ValueError("Prepared tokenizer differs from the requested tokenizer")
     rows=result.get("shards")
     if not isinstance(rows,list) or len(rows)!=spec["shard_count"]:raise ValueError("Invalid prepared shard count")
+    if spec.get("post_objective")=="sft":
+        from posttraining_data import FORMAT,TEMPLATE
+        if result.get("objective")!="sft" or result.get("template")!=TEMPLATE or len(rows)!=1:
+            raise ValueError("Invalid SFT preparation")
+        counts=result.get("examples",{})
+        if not isinstance(counts,dict) or set(counts)!={"train","val"}:raise ValueError("Missing SFT split counts")
+        for split in ("train","val"):
+            tile=store.validate_tile(rows[0][split])
+            if type(counts[split]) is not int or counts[split]<1 or tile["format"]!=FORMAT or tile["size_bytes"]!=counts[split]*spec["ctx_len"]*8:
+                raise ValueError("Invalid SFT artifact shape")
+        if type(result.get("tokens")) is not int or not 1<=result["tokens"]<=spec["token_budget"]:
+            raise ValueError("Invalid SFT token budget")
+        return result
     for i,row in enumerate(rows):
         if not isinstance(row,dict):raise ValueError("Invalid prepared shard")
         if spec["source"]["kind"]=="prepared":
@@ -88,6 +101,10 @@ def read_shards(result, cache, acquire, indices=None):
 
 def prepare(spec, training, peer, fetch, *, tokenizer_json=None, deduplicate=False, progress=lambda **kw:None):
     """Run on a data worker; original file bytes are never rewritten."""
+    if spec.get("post_objective")=="sft":
+        import posttraining_data
+        if deduplicate or not tokenizer_json:raise ValueError("SFT requires explicit pinned BPE tokenizer and no implicit curation")
+        return posttraining_data.prepare(spec,peer,fetch,tokenizer.BPETokenizer.from_json(tokenizer_json),progress)
     source=spec["source"]
     root=peer.root/"preprocessing"/(identity(spec)+("-dedup" if deduplicate else "-verbatim"))
     root.mkdir(parents=True,exist_ok=True)
@@ -121,6 +138,14 @@ def prepare(spec, training, peer, fetch, *, tokenizer_json=None, deduplicate=Fal
         # stream by default; optional document dedup on plain text is undefined.
         if deduplicate:raise ValueError("Exact document dedup requires a structured acquired corpus")
         path=acquire(source["tile"],peer.cache)
+        structured=source["tile"].get("origin_url","").endswith(".jsonl")
+        if structured:
+            alias=root/"source.jsonl"
+            if not store._verify_file(alias,source["tile"]):
+                alias.unlink(missing_ok=True)
+                try:os.link(path,alias)
+                except OSError:shutil.copyfile(path,alias)
+            path=alias
         if spec["tokenizer_type"]=="byte":
             tok=tokenizer.ByteTokenizer()
         elif tokenizer_json:
@@ -133,11 +158,13 @@ def prepare(spec, training, peer, fetch, *, tokenizer_json=None, deduplicate=Fal
         # an entire multi-GB corpus in Python lists or RAM.
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             tmp=Path(tmp)
-            if tok.type=="byte":
+            if tok.type=="byte" and not structured:
                 arr=np.memmap(path,dtype=np.uint8,mode="r")
+                if spec.get("post_objective")=="continued":arr=arr[:spec["token_budget"]]
                 splits=core.split(arr,n=spec["shard_count"],train_val_split=1-spec["val_ratio"],ctx_len=spec["ctx_len"])
             else:
-                dataset.tokenize_to_shards(path,tok,tmp/"encoded",append_eos=False)
+                dataset.tokenize_to_shards(path,tok,tmp/"encoded",append_eos=False,
+                    max_tokens=spec["token_budget"] if spec.get("post_objective")=="continued" else None)
                 ds=dataset.ShardDataset(tmp/"encoded")
                 splits=ds.split(n=spec["shard_count"],train_val_split=1-spec["val_ratio"],ctx_len=spec["ctx_len"])
             rows=[]

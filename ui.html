@@ -29,7 +29,7 @@
     <use href="#monogram" fill="currentColor" stroke="none"/>
   </g>
 </svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
-<nav aria-label="Sidebar"><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Training Configuration</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
+<nav aria-label="Sidebar"><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Pretraining Configuration</button><button data-page="posttraining">◈ &nbsp; Posttraining Configuration</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="agent">✧ &nbsp; Agent</button></nav>
 <div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="open-wizard-btn" class="subtle" style="width:100%;margin-top:10px">✦ Setup Wizard</button><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
 </aside><main><div class="workspace-dock" role="region" aria-label="Workspace tools"><div class="workspace-dock-left"><button id="agent-toggle" class="log-toggle dock-btn" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle dock-btn" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div><div class="workspace-dock-meta"><span class="eyebrow dock-eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><span class="muted small" id="status">Connecting …</span><span id="server-pill" class="pill">Coordinator</span></div></div><div class="workspace-body">
 <div id="role-mode-banner" class="role-mode-banner" hidden><div class="role-mode-text"><strong id="role-mode-title"></strong> <span id="role-mode-desc" class="small muted"></span></div><div class="role-mode-actions"><button type="button" class="subtle" id="role-mode-net-btn" data-page="network">Open Network</button></div></div>
@@ -278,7 +278,7 @@
 <div class="data-library-grid">
   <div class="card data-library-card">
     <div class="cardhead"><h2>Local training data</h2><button id="data-library-refresh" type="button" class="subtle">Refresh</button></div>
-    <p class="small muted">Persistent datasets in <code>training_data/</code>, existing uploads, and prepared datasets. Select an entry to browse its contents. Device uploads: UTF-8 text up to 50 MB; place larger files directly in the directory.</p>
+    <p class="small muted">Persistent datasets in <code>training_data/</code>, existing uploads, and prepared datasets. Select an entry to browse its contents. Device uploads: UTF-8 text or JSONL up to 50 MB; place larger files directly in the directory.</p>
     <input id="data-library-filter" type="search" placeholder="Filter datasets…" aria-label="Filter datasets">
     <div id="data-library-list" class="data-library-list" aria-label="Available datasets"></div>
     <div id="data-library-detail" class="data-library-detail" hidden>
@@ -291,7 +291,7 @@
   </div>
   <div class="card data-library-card" id="corpus-builder-card">
     <div class="cardhead"><h2>Acquisition</h2><button id="upload-corpus" class="primary" type="button">Upload from device</button></div>
-    <input id="corpus-file" type="file" accept=".txt,text/plain" hidden multiple>
+    <input id="corpus-file" type="file" accept=".txt,.jsonl,text/plain,application/json" hidden multiple>
     <p id="sample-status" class="small status-text" role="status"></p>
     <div class="cardhead"><h3>Online dataset sources</h3><div class="controls"><button type="button" class="subtle" id="source-refresh">Refresh</button><button type="button" class="subtle" id="source-new">+ New source</button></div></div>
     <div class="data-source-list" aria-label="Registered sources"></div>
@@ -328,12 +328,13 @@
 </div>
 <div class="card" id="data-preprocessing-card" style="margin-top:16px">
   <div class="cardhead"><h2>Curation &amp; preprocessing</h2><button id="prep-refresh" type="button">Refresh</button></div>
-  <p class="small muted">Uses the dataset, tokenizer, token budget, split and seed applied in Training Configuration. No curation runs automatically. Verified token shards are reusable across compatible runs.</p>
-  <div class="grid">
+  <p class="small muted">Uses the selected pipeline’s saved dataset, tokenizer and data recipe. No curation runs automatically. Verified artifacts are reusable across compatible runs.</p>
+  <label class="field">Data recipe<select id="prep-pipeline"><option value="pretraining">Pretraining</option><option value="posttraining">Posttraining</option></select></label>
+  <div class="grid" id="prep-pretraining-options">
     <label class="field">Preparation worker<select id="prep-worker"><option value="">Automatic · enabled workers</option></select></label>
     <label><input id="prep-dedup" type="checkbox"> Optional exact document deduplication (skip if provider already filtered)</label>
   </div>
-  <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" data-page="training">Training Configuration</button></div>
+  <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" id="prep-go-config" data-page="training">Pretraining Configuration</button></div>
   <p class="small status-text" id="prep-status" role="status">No preparation status loaded.</p>
 </div>
 </section>
@@ -477,6 +478,57 @@
   <p id="run-status" role="status" class="status-text"></p>
 </div>
 </section>
+<section class="page" id="page-posttraining" hidden>
+  <div class="arch-intro"><div><h2>Configure posttraining</h2><p class="muted">Create a new model from a saved dense model. The architecture and original tokenizer are pinned; the parent is never overwritten.</p></div><div class="controls"><button id="post-refresh" type="button">Refresh / discard draft</button></div></div>
+  <form id="post-config">
+    <div class="data-library-grid">
+      <div class="card">
+        <h2>Base model &amp; learning objective</h2>
+        <label class="field">Base model<select id="post-base_model" data-post="base_model" required></select></label>
+        <label class="field">Learning objective<select id="post-objective" data-post="objective"><option value="sft">Instruction tuning (SFT)</option><option value="continued">Continued pretraining</option></select></label>
+        <label class="field">Weight update<select id="post-update" data-post="update"><option value="full">Full fine-tuning</option><option value="lora">LoRA (PEFT, Qwen3)</option></select></label>
+        <p id="post-objective-note" class="small muted"></p>
+        <div id="post-lora" hidden>
+          <hr><h3>LoRA adapter</h3><div class="grid">
+            <label class="field">Rank<input id="post-rank" data-post="rank" type="number" min="1" max="1024"></label>
+            <label class="field">Alpha<input id="post-alpha" data-post="alpha" type="number" min="1"></label>
+            <label class="field">Dropout<input id="post-dropout" data-post="dropout" type="number" min="0" max="0.95" step="any"></label>
+            <label class="field">Target modules<input id="post-target_modules" data-post="target_modules" placeholder="q_proj,v_proj"></label>
+          </div><p class="small muted">Exports the adapter and a merged, directly usable model.</p>
+        </div>
+        <hr><h3>Training data</h3>
+        <label class="field">Dataset from Training Data<select id="post-dataset" data-post="dataset" required></select></label>
+        <div class="grid">
+          <label class="field">Token budget<input id="post-token_budget" data-post="token_budget" type="number" min="1024" step="1"></label>
+          <label class="field">Validation fraction<input id="post-val_ratio" data-post="val_ratio" type="number" min="0.01" max="0.95" step="any"></label>
+          <label class="field">Seed<input id="post-seed" data-post="seed" type="number" min="0"></label>
+          <label><input id="post-allow_partial" data-post="allow_partial" type="checkbox"> Use available partial acquisition</label>
+        </div>
+        <p class="small status-text" id="post-prep-status">Select a base and dataset.</p>
+        <button id="post-to-prep" type="button" class="subtle">Open data preparation</button>
+      </div>
+      <div class="card">
+        <h2>Training parameters</h2>
+        <label class="field">Worker<select id="post-worker" data-post="worker"></select></label>
+        <div class="grid">
+          <label class="field">Sequence length (0 = auto ≤256)<input id="post-sequence_length" data-post="sequence_length" type="number" min="0" max="32768"></label>
+          <label class="field">Steps<input id="post-steps" data-post="steps" type="number" min="1"></label>
+          <label class="field">Learning rate<input id="post-lr" data-post="lr" type="number" min="0.000000001" step="any"></label>
+          <label class="field">Batch size<input id="post-batch_size" data-post="batch_size" type="number" min="1"></label>
+          <label class="field">Gradient accumulation<input id="post-grad_accum_steps" data-post="grad_accum_steps" type="number" min="1"></label>
+          <label class="field">Warmup steps<input id="post-warmup_steps" data-post="warmup_steps" type="number" min="0"></label>
+          <label class="field">Minimum LR ratio<input id="post-min_lr_ratio" data-post="min_lr_ratio" type="number" min="0" max="1" step="any"></label>
+          <label class="field">Weight decay<input id="post-weight_decay" data-post="weight_decay" type="number" min="0" step="any"></label>
+          <label class="field">Gradient clipping<input id="post-grad_clip" data-post="grad_clip" type="number" min="0" step="any"></label>
+          <label class="field">Evaluation batches<input id="post-eval_rounds" data-post="eval_rounds" type="number" min="1"></label>
+          <label class="field">Evaluation batch size<input id="post-eval_batch_size" data-post="eval_batch_size" type="number" min="1"></label>
+        </div>
+        <div class="controls" style="margin-top:14px"><button id="post-save" type="submit" class="primary">Save configuration</button><button id="post-preflight" type="button" disabled>Preflight</button><button id="post-start" type="button" disabled>Start posttraining</button></div>
+        <p class="small status-text" id="post-status" role="status"></p>
+      </div>
+    </div>
+  </form>
+</section>
 <section class="page" id="page-inference" hidden>
 <div class="infer-workspace">
   <div class="infer-workspace-grid">
@@ -555,6 +607,20 @@
       <div class="controls"><button id="download-model" type="button" class="subtle">Download selected Safetensors</button><button id="infer-model-delete" type="button" class="subtle danger-action" disabled>Delete selected model</button></div>
       <p id="infer-model-delete-reason" class="small muted"></p>
       <p id="infer-model-delete-status" class="small muted" role="status"></p>
+      <details class="advanced" id="model-import-panel">
+        <summary>Import external base models</summary>
+        <p class="small muted">Place a folder with local Safetensors and tokenizer.json under <code>model_imports/</code> on this Coordinator. A supported Qwen3 Hugging Face folder also includes config.json. No remote model code is executed.</p>
+        <label class="field">Staged folder<select id="model-import-folder"><option value="">No folders</option></select></label>
+        <div class="controls"><button type="button" class="subtle" id="model-import-refresh">Refresh folders</button><button type="button" id="model-import-start" disabled>Import model</button></div>
+        <p id="model-import-status" class="small status-text" role="status"></p>
+      </details>
+      <details class="advanced" id="adapter-panel">
+        <summary>LoRA adapters</summary>
+        <p class="small muted">Each adapter can be exported independently or composed with its exact original base. The existing merged model remains usable if its adapter is removed.</p>
+        <label class="field">Saved adapter<select id="adapter-select"><option value="">No adapters</option></select></label>
+        <div class="controls"><button type="button" id="adapter-download" disabled>Download LoRA</button><button type="button" id="adapter-compose" disabled>Compose model</button><button type="button" id="adapter-delete" class="danger-action" disabled>Remove adapter</button></div>
+        <p id="adapter-status" class="small status-text" role="status"></p>
+      </details>
     </article>
     <article class="card infer-api-bar">
       <div><h2>OpenAI-Compatible API server</h2><p class="small muted" id="infer-api-url">/v1</p><p id="infer-api-note" class="small muted">External clients only. The local chat remains available.</p></div>

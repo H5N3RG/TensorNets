@@ -50,7 +50,7 @@ def validate_tile(raw):
         if not urlsplit(source).path.lower().endswith(SOURCE_SUFFIXES):
             raise ValueError("Unsupported original corpus file format")
         result["origin_url"] = source
-    elif fmt == "tokens-u32-v1":
+    elif fmt in ("tokens-u32-v1","sft-i32-v1"):
         if n % 4:raise ValueError("Invalid token artifact size")
     elif fmt != "jsonl.gz" or n > MAX_TILE_BYTES:
         raise ValueError("Invalid legacy prepared tile format or size")
@@ -61,7 +61,7 @@ def validate_tiles(raw):
     if not isinstance(raw, list):
         raise ValueError("Invalid corpus tile list")
     tiles=[validate_tile(t) for t in raw]
-    if any(t["format"]=="tokens-u32-v1" for t in tiles):raise ValueError("Token artifacts are not source corpus files")
+    if any(t["format"] in ("tokens-u32-v1","sft-i32-v1") for t in tiles):raise ValueError("Token artifacts are not source corpus files")
     if len({t["sha256"] for t in tiles}) != len(tiles):
         raise ValueError("Duplicate tile identities")
     return tiles

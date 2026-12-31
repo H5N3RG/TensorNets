@@ -153,7 +153,7 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
             assert "expert0 + expert1" in page.locator("#arch-topology-graph").inner_text()
             assert page.locator("#arch-use").is_enabled()
             assert page.locator("nav [data-page=architecture]").count() == 0
-            assert page.locator("nav [data-page]").count() == 6
+            assert page.locator("nav [data-page]").count() == 7
             assert page.locator('[data-arch-path="model.vocab_size"]').count() == 0
             assert page.locator('[data-key="training.hyperparameters.train_val_split"]').count() == 0
             assert page.locator('[data-arch-path="tokenizer.path"]').count() == 0

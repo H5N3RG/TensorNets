@@ -27,7 +27,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 12
+PROTOCOL = 13
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -109,6 +109,10 @@ def _init_cli():
         ap.error(str(ex))
     caps = core.collect_capabilities(a.device, resolved_device=dev)
     caps["protocol"] = PROTOCOL
+    try:
+        from importlib.metadata import version
+        caps["peft_version"]=version("peft")
+    except Exception:pass
     if not a.name:
         stored = pairing.load_worker() if a.server is None else None
         a.name = (stored or {}).get("name") or socket.gethostname()
@@ -267,6 +271,28 @@ def call(path, body=None):
 
 
 def run(job):
+    if job["type"]=="posttrain":
+        import posttraining_worker
+        def download(path,out,size):
+            req=urllib.request.Request(a.server+path,headers=_auth_headers())
+            done=0
+            with opener.open(req,timeout=600) as response:
+                for chunk in iter(lambda:response.read(1024*1024),b""):
+                    done+=len(chunk)
+                    if done>size:raise ValueError("Posttraining artifact exceeds pinned size")
+                    out.write(chunk)
+            if done!=size:raise ValueError("Incomplete posttraining artifact")
+        def upload(path,file):
+            # Reuse the same checkpoint uploader and event identity. mmap
+            # exposes bytes without loading a second full model into RAM.
+            import mmap
+            token=_upload_event.set(job["event_id"])
+            try:
+                with file.open("rb") as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as mm:
+                    return call(path,mm)
+            finally:_upload_event.reset(token)
+        return posttraining_worker.run(job,_prepared_peer,call,download,dev,a.name,
+            a.precision or job.get("precision") or local_precision(),upload)
     t = job["type"]
     slot = job.get("slot")
     label = f"expert{slot}" if t == "expert" else t

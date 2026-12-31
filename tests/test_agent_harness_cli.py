@@ -179,7 +179,7 @@ class TestTnsParserAndRegistry(unittest.TestCase):
         # Extract every command line from manual and verify it maps to a registered command
         listed_ids = set()
         for line in manual.splitlines():
-            m = re.match(r"^\s+tns\s+([a-z]+(?:\s+[a-z]+)?)", line)
+            m = re.match(r"^\s+tns\s+([a-z-]+(?:\s+[a-z-]+)?)", line)
             if not m:
                 continue
             cand = m.group(1)
@@ -634,7 +634,7 @@ if __name__ == "__main__":
 
 
 def test_canonical_worker_aliases_and_compact_discovery():
-    assert len(agent_tns.list_commands()) == 45
+    assert len(agent_tns.list_commands()) == 56
     assert len(agent_tns.build_tns_index()) < 1000
     assert agent_tns.parse_tns_command("tns worker set local --enabled --slots 0")["args"] == agent_tns.parse_tns_command("tns worker enable local --slots 0")["args"]
     assert agent_tns.parse_tns_command("tns worker slots local 0")["command_id"] == "worker set"

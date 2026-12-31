@@ -1214,9 +1214,9 @@ def cmd_corpus(args):
     return 0
 
 
-def cmd_research(args):
+def cmd_operator(args):
     import agent_tns
-    method,path,payload=agent_tns.research_request(args.command+" "+args.action,vars(args))
+    method,path,payload=agent_tns.operator_request(args.command+" "+args.action,vars(args))
     cfg=config.load()
     try:
         out=_cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}",config.token(),method,path,payload)
@@ -1225,7 +1225,7 @@ def cmd_research(args):
         except (ValueError,TypeError,AttributeError):message=str(ex)
         raise ValueError(message) from ex
     print(json.dumps(out,indent=2,ensure_ascii=False))
-    return 0
+    return 1 if args.command=="posttrain" and args.action=="preflight" and not out.get("ready") else 0
 
 
 def _cli_library_request(url,token,method,path):
@@ -1352,7 +1352,7 @@ _UPDATE_TOP_FILES = (
 )
 _UPDATE_DIRS = ("docs", "tests", "samples", "assets")
 _UPDATE_EXECUTABLES = ("setup.sh", "tns", "cli.py", "hardware.py")
-_PROTECTED_NAMES = {".tensornets", "run", "training_data", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
+_PROTECTED_NAMES = {".tensornets", "run", "training_data", "model_imports", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
 
 
 def _install_metadata_path() -> Path:
@@ -2085,14 +2085,14 @@ def build_parser():
     except ModuleNotFoundError as ex:
         if ex.name!="agent_tns":raise
     else:
-        for group in ("sources","web"):
-            group_parser=sub.add_parser(group,help="Dataset source library" if group=="sources" else "Public web research")
+        for group in ("sources","web","posttrain","model"):
+            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Separate posttraining configuration and jobs","model":"Local model import and LoRA adapters"}[group])
             actions=group_parser.add_subparsers(dest="action",required=True)
             for entry in research_cli.list_commands(group):
                 action=entry["id"].split(" ",1)[1]
                 parser=actions.add_parser(action,help=entry["summary"])
-                research_cli.add_research_arguments(parser,entry["id"])
-                parser.set_defaults(func=cmd_research)
+                research_cli.add_operator_arguments(parser,entry["id"])
+                parser.set_defaults(func=cmd_operator)
 
     # Generate the architecture CLI from the same command registry used by
     # the in-process agent. Only the ordinary CLI permits local file input.

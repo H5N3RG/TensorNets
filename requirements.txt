@@ -8,3 +8,4 @@ transformers==5.27.1
 
 zstandard>=0.22,<1
 ddgs==9.16.3
+peft==0.22.0

@@ -31,7 +31,7 @@ def directory(pid):
 def _file_identity(path,signature):
     return corpus_store.hash_file(path)
 
-def snapshot(training):
+def snapshot(training,post_objective=None,sequence_length=None):
     import server_training as st
     if st.is_prepared_corpus(training):
         source={"kind":"prepared","tiles":training["corpus"]["tiles"]}
@@ -44,11 +44,19 @@ def snapshot(training):
         stat=local.stat()
         sha,n=_file_identity(str(local),(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
         if not n:raise ValueError("Empty corpus")
-        source={"kind":"local","tile":{"sha256":sha,"size_bytes":n,"url":"tns://prepared/"+sha,"format":"original-v1","origin_url":"https://local.invalid/corpus.txt"}}
+        source={"kind":"local","tile":{"sha256":sha,"size_bytes":n,"url":"tns://prepared/"+sha,"format":"original-v1","origin_url":"https://local.invalid/corpus."+("jsonl" if post_objective=="sft" or local.suffix.lower()==".jsonl" else "txt")}}
     p=tokenizer.resolve_tokenizer_path(training) if training["tokenizer"]["type"]=="bpe" else None
     if training["tokenizer"]["type"]=="bpe" and tokenizer.configured_tokenizer_path(training) and p is None:raise ValueError("Configured tokenizer is missing")
     tok=tokenizer.BPETokenizer.from_file(p) if p else None
-    return prep.recipe(training,source,tok.sha256() if tok else ""),local,(tok.to_json() if tok else None)
+    spec=prep.recipe(training,source,tok.sha256() if tok else "")
+    if post_objective:
+        if post_objective not in ("continued","sft"):raise ValueError("Invalid posttraining objective")
+        if training["tokenizer"]["type"]=="bpe" and tok is None:raise ValueError("Base tokenizer missing")
+        spec["post_objective"]=post_objective
+        if sequence_length is not None:
+            if type(sequence_length) is not int or not 8<=sequence_length<=spec["ctx_len"]:raise ValueError("Invalid posttraining sequence length")
+            spec["ctx_len"]=sequence_length
+    return spec,local,(tok.to_json() if tok else None)
 
 def _public(job):
     return {k:v for k,v in job.items() if k not in ("training","spec","local","tokenizer_json","lease","peer_id","deadline","result")}
@@ -64,22 +72,22 @@ def _finish(pid,j,status,message):
     _active.pop(pid,None)
     job_events.finish(j["event_id"],"completed" if status=="complete" else status,message=message,preparation_id=pid)
 
-def start(worker=None,deduplicate=False):
+def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None):
     if type(deduplicate) is not bool:raise ValueError("deduplicate must be boolean")
     with state.lock:
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
-        t=copy.deepcopy(state.settings["training"])
+        t=copy.deepcopy(training if training is not None else state.settings["training"])
         import server_training
-        if not server_training.requires_preparation(t) and server_training.corpus_ready(t):
+        if not post_objective and not server_training.requires_preparation(t) and server_training.corpus_ready(t):
             return {"status":"already_tokenized","message":"Selected dataset needs no tokenization"}
         if worker and not state.settings["workers"].get(worker,{}).get("enabled"):raise ValueError("Select an enabled worker")
-        if not any(p.get("enabled") and state.nodes.get(n,{}).get("protocol",0)>=prep.PROTOCOL
+        if not any(p.get("enabled") and state.nodes.get(n,{}).get("protocol",0)>=(13 if post_objective else prep.PROTOCOL)
                    for n,p in state.settings["workers"].items() if not worker or worker==n):
-            raise ValueError("Select an enabled worker updated to protocol 12")
-    spec,local,tok=snapshot(t)
+            raise ValueError("Select an enabled worker updated to protocol "+("13" if post_objective else "12"))
+    spec,local,tok=snapshot(t,post_objective,sequence_length)
     pid=prep.identity(spec)
     with state.lock,_lock:
-        if state.settings["training"]!=t:raise ValueError("Configuration changed; retry")
+        if training is None and state.settings["training"]!=t:raise ValueError("Configuration changed; retry")
         _expire()
         if pid in _active:
             if _active[pid]["deduplicate"]!=deduplicate:raise ValueError("Preparation already running with a different curation choice")
@@ -94,20 +102,20 @@ def start(worker=None,deduplicate=False):
                 previous=prep.validate_result(json.loads((directory(pid)/"result.json").read_text()),spec)
                 if previous.get("deduplicate_requested")==deduplicate:tok=previous["tokenizer_json"]
             except (OSError,ValueError,TypeError,KeyError):pass
-        event=job_events.begin("preprocessing",preparation_id=pid,node=worker,type="preprocessing")
+        event=job_events.begin("preprocessing",preparation_id=pid,node=worker,type="posttraining_data" if post_objective else "preprocessing")
         j={"id":pid,"status":"queued","phase":"waiting_workers","event_id":event,"worker":worker,
-           "training":t,"spec":spec,"local":str(local) if local else None,"tokenizer_json":tok,"deduplicate":deduplicate,
+           "training":t,"spec":spec,"local":str(local) if local else None,"tokenizer_json":tok,"deduplicate":deduplicate,"purpose":"posttraining" if post_objective else "pretraining",
            "source_curation":"provider-filtered" if spec["source"]["kind"]=="prepared" and all(prep.known_curation(x) for x in spec["source"]["tiles"]) else "unknown-or-partial"}
         _active[pid]=j
         corpus_builder.atomic_json(directory(pid)/"status.json",_public(j))
         return _public(j)
 
-def status(training=None):
+def status(training=None,post_objective=None,sequence_length=None):
     t=training or state.settings["training"]
     import server_training
-    if not server_training.requires_preparation(t) and server_training.corpus_ready(t):
+    if not post_objective and not server_training.requires_preparation(t) and server_training.corpus_ready(t):
         return {"status":"already_tokenized","message":"Existing token shards or byte-identity input can be used without tokenization"}
-    try:spec,_,_=snapshot(t)
+    try:spec,_,_=snapshot(t,post_objective,sequence_length)
     except (ValueError,OSError) as ex:return {"status":"not_ready","message":str(ex)}
     pid=prep.identity(spec)
     with _lock:
@@ -156,7 +164,7 @@ def poll(name,peer_id):
         _expire()
         if state.nodes.get(name,{}).get("protocol",0)<prep.PROTOCOL or name not in server_corpus._peers:return None
         for j in _active.values():
-            if j["status"]=="queued" and j["worker"] in (None,name):
+            if j["status"]=="queued" and j["worker"] in (None,name) and (not j["spec"].get("post_objective") or state.nodes.get(name,{}).get("protocol",0)>=13):
                 j.update(status="running",phase="preparing",worker=name,peer_id=peer_id,lease=secrets.token_hex(16),deadline=time.monotonic()+120)
                 corpus_builder.atomic_json(directory(j["id"])/"status.json",_public(j))
                 return {k:j[k] for k in ("id","spec","training","tokenizer_json","deduplicate","lease","worker")}
@@ -188,7 +196,7 @@ def action(body,peer_id,ip):
         j["deadline"]=time.monotonic()+120
         server_corpus.touch_peer(j["worker"],ip,peer_id)
         if body["action"]=="progress":
-            j.update({k:v for k,v in body.get("progress",{}).items() if k in ("phase","shards_done","shards_total")})
+            j.update({k:v for k,v in body.get("progress",{}).items() if k in ("phase","shards_done","shards_total","examples")})
             corpus_builder.atomic_json(directory(pid)/"status.json",_public(j))
         elif body["action"]=="finish":
             if body.get("error"):
@@ -200,12 +208,13 @@ def action(body,peer_id,ip):
                 result["deduplicate_requested"]=j["deduplicate"]
                 corpus_builder.atomic_json(directory(pid)/"result.json",result)
                 j["curation"]=result["curation"]
+                if result.get("objective")=="sft":j.update(examples=result["examples"],tokens=result["tokens"],skipped=result["skipped"])
                 _finish(pid,j,"complete","Verified token shards are ready; no training was started")
         elif body["action"]!="heartbeat":raise ValueError("Unknown preparation action")
         return {"accepted":True,"worker":j["worker"]}
 
-def cancel():
-    spec,_,_=snapshot(state.settings["training"])
+def cancel(training=None,post_objective=None,sequence_length=None):
+    spec,_,_=snapshot(training or state.settings["training"],post_objective,sequence_length)
     pid=prep.identity(spec)
     with _lock:
         j=_active.get(pid)

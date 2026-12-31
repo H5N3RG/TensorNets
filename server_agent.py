@@ -52,6 +52,8 @@ def _internal_api(method: str, path: str, payload=None):
         resp = client.get(path, headers=headers)
     elif method == "PUT":
         resp = client.put(path, headers=headers, data=json.dumps(payload or {}), content_type="application/json")
+    elif method == "DELETE":
+        resp = client.delete(path,headers=headers,json=payload or {})
     else:
         resp = client.post(path, headers=headers, data=json.dumps(payload or {}), content_type="application/json")
     try:
@@ -885,12 +887,12 @@ def _tns_corpus_build(args):
     return _internal_api("POST","/api/data/builder",agent_tns.corpus_build_request(args or {}))
 
 
-def _tns_research(cmd_id,args):
+def _tns_operator(cmd_id,args):
     if cmd_id.startswith("web "):
         serialized=json.dumps(args,ensure_ascii=False)
         if any(secret in serialized for secret in _runtime_secrets()) or agent_tns._SECRET_VALUE_RE.search(serialized):
             raise ValueError("Credentials must never be sent to a web provider")
-    return _internal_api(*agent_tns.research_request(cmd_id,args))
+    return _internal_api(*agent_tns.operator_request(cmd_id,args))
 
 
 def _tns_corpus_status(args):
@@ -943,7 +945,7 @@ _TNS_HANDLERS = {
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
     **{c["id"]: _tns_arch for c in agent_tns.list_commands() if c["id"].startswith("arch ")},
-    **{c["id"]: (lambda a, key=c["id"]: _tns_research(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web "))},
+    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model "))},
 }
 
 

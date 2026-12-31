@@ -92,7 +92,11 @@ def test_single_model_selector_actual_inference_and_remote_api(tmp_path, monkeyp
             page.locator("nav [data-page=inference]").click()
             page.wait_for_function("document.querySelector('#infer-model').options.length >= 5")
             selector = page.locator("#infer-model")
-            assert page.locator("#page-inference select").count() == 2  # model and run filter
+            # Only one inference selector and run filter; import/adapter controls
+            # select artifacts, never a competing inference model.
+            assert sorted(page.locator("#page-inference select").evaluate_all("els => els.map(el => el.id)")) == [
+                "adapter-select", "infer-model", "infer-run-select", "model-import-folder",
+            ]
             assert page.locator("#infer-play-model, #infer-model-cards, #infer-api-curl, #infer-api-copy").count() == 0
             cards = [page.locator(c).bounding_box() for c in (".infer-playground-card", ".infer-config-card", ".infer-manager-card", ".infer-api-bar")]
             assert cards[0]["x"] < cards[1]["x"] < cards[2]["x"]

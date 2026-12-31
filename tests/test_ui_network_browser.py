@@ -69,7 +69,7 @@ def test_network_workspace_combined_roles_and_connections(isolated_net_server, m
             expect(page.locator("#network-worker-roster")).to_be_visible()
             expect(page.locator("#network-broker-fields")).to_be_hidden()
             expect(page.locator("#fed-broker-card")).to_be_hidden()
-            assert page.locator("nav [data-page]").count() == 6
+            assert page.locator("nav [data-page]").count() == 7
             assert page.locator("nav [data-page=instance],nav [data-page=workers],#page-workers,#page-instance").count() == 0
             assert page.locator("#page-network .net-split > .card").count() == 2
 

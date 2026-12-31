@@ -205,10 +205,11 @@ The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (6
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:
 
 - **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs. Remove individual finished entries or clear the finished history across all pages; running/queued entries are protected. Overview removal is persistent but does not delete the underlying completion receipts, run artifacts, data, or log files, so agent job-wake subscriptions remain intact.
-- **Training Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
-- **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text datasets, or acquire a known Common Pile subset/custom HTTPS file list. Job progress is shown in Overview, not duplicated here.
+- **Pretraining Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts where applicable, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
+- **Posttraining Configuration:** Select a saved or imported dense base and a dataset from the central library. Configure continued pretraining or SFT, full weight updates or Qwen3 LoRA, and a separate training/evaluation recipe. Explicitly prepare the selected data before dispatch. The base is never overwritten.
+- **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text or JSONL datasets, or acquire a known Common Pile subset/custom HTTPS file list. The separate curation/preprocessing card prepares the selected pretraining or posttraining recipe on a worker. Job progress is shown in Overview, not duplicated here.
 - **Network:** One two-column workspace replaces the former Instance, Workers and Network tabs. **This instance** holds independent role switches, role-specific compute/precision settings, federation configuration, hardware audit, and advanced network controls. **Network nodes** holds a single IP:port connection form, registered workers (including the local worker when enabled), expert slots, device capabilities, peer approvals, LAN radar, and Broker networks/index. Coordinator-only controls appear only for an active Coordinator; worker-only and broker-only instances open Network automatically.
-- **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download and protected local model deletion). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
+- **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download, protected local model deletion, external model import and LoRA adapter management). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
 - **Agent:** Configure providers, auth, behavior, tools and MCP. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
 
 The architecture and training recipe share one draft and one **Apply Configuration**
@@ -643,10 +644,106 @@ Per-run JSONL is bounded by the existing log retention limit. The worker's
 diagnostic buffer is bounded too; events may be lost after a sudden process
 exit, so consult local stdout for the last emitted phase if necessary.
 
+### Posttraining and local model imports
+
+**Pretraining Configuration** and **Posttraining Configuration** are independent
+recipes. Both use the same Training Data library, private worker scheduling,
+checkpoint transport, logs, Overview job board and Model Manager. Preparing or
+training a posttraining run does not activate or overwrite the pretraining
+configuration or parent model.
+
+Posttraining currently uses one enabled protocol-13 worker (CPU/CUDA or another
+standard supported PyTorch device, not Vulkan). Full updates work on supported
+dense reference/native models; LoRA uses upstream PEFT 0.22.0 on Qwen3. The same
+AdamW, AMP, gradient accumulation, clipping and LR schedule engine serves:
+- **Continued pretraining:** next-token loss on text, with the frozen base
+  tokenizer and a new learning recipe.
+- **SFT / instruction tuning:** JSONL with `messages` (text-only role/content,
+  ends in user/assistant), `prompt`/`completion`, or
+  `instruction`/`input`/`output`. A pinned `tns-role-lines-v1` text template is
+  identical to the built-in chat formatter. Earlier conversation, prompt and
+  right padding are masked; only final assistant response and EOS are labels.
+  Overlong/empty examples are skipped and counted, never silently truncated.
+  Prompt hashes keep repeated prompts on the same side of train/validation.
+- **Full** updates all dense model parameters; **LoRA** freezes base weights
+  and trains selected low-rank adapters (rank, alpha, dropout and target
+  projections configurable). No separate LoRA training workflow.
+
+Upload UTF-8 TXT/JSONL to Training Data or acquire supported JSONL originals using
+the same acquisition engine. For example, an instruction-tuning JSONL record:
+
+```json
+{"messages":[{"role":"user","content":"How many days are in a week?"},{"role":"assistant","content":"Seven."}]}
+```
+
+Select the dataset and an exact saved dense `run-id:merged` model in
+Posttraining Configuration. **Save**, go to Training Data → Curation &
+preprocessing → Posttraining data recipe, and explicitly prepare. This uses the
+existing data-worker lease and private content-addressed artifacts. The
+prepared data includes the base tokenizer hash, sequence length (0 = automatic
+up to 256, or choose a smaller training window than the model's architecture
+context), token budget and split. SFT artifacts retain input IDs and signed
+assistant-only labels; model workers do not tokenize raw data. Preflight
+refuses missing/incompatible preparation or worker capabilities.
+
+```bash
+tns posttrain get
+tns posttrain config --json '{"base_model":"<run-id>:merged","dataset":"file:instructions.jsonl","objective":"sft","update":"lora","rank":8,"alpha":16,"target_modules":["q_proj","v_proj"],"steps":100,"sequence_length":128}'
+tns posttrain prepare
+tns posttrain preflight
+tns posttrain start
+```
+
+The worker measures matched held-out loss before and after the update, not
+general benchmark quality. Each completed job creates a separate child run
+with parent SHA-256, tokenizer, dataset and recipe provenance, and a directly
+usable merged Safetensors model. LoRA also produces a standard PEFT
+`adapter_config.json` + `adapter_model.safetensors` ZIP with TNS base identity.
+Model Manager lists, downloads, composes and deletes saved adapters independently
+of merged models. Compose requires the exact original base and tokenizer; it
+produces a separate model. To continue a completed posttraining job, choose its
+exported model as the next base; exact optimizer-state resume of interrupted
+posttraining is not yet implemented. Preference optimization and RL are later
+objectives, not extra fake tabs.
+
+#### Import external base weights
+
+Create a real folder under `model_imports/` in the Coordinator installation
+(for rootless installs, normally `~/.local/share/tensornets/model_imports/`).
+Place either:
+- a TensorNets dense Safetensors export plus its exact `tokenizer.json` (BPE), or
+- a local text-only Qwen3 Hugging Face folder containing `config.json`,
+  `tokenizer.json`, and `model.safetensors` or its Safetensors shard index/files.
+
+Model Manager → Import external base models → select folder → Import.
+The equivalent CLI/Harness commands are:
+
+```bash
+tns model imports
+tns model import my-model
+tns model adapters
+tns model compose <adapter-run-id>
+tns model adapter-delete <adapter-run-id> --revision <revision-from-list>
+```
+
+Imports create a new model run, not a pretraining checkpoint: the original
+source directory remains unchanged. Standard Qwen3 default-RoPE configurations
+support independent attention head size, explicit intermediate size, RMSNorm
+epsilon and tied embeddings. External weights are converted to FP32 for the
+existing training/export contract. Unsupported models, quantized formats,
+custom/remote code, sliding-window or non-default RoPE scaling, mismatched EOS
+or invalid tensor dimensions are refused. Imported context is bounded by the
+current engine's 32,768-token maximum; imported models use the TNS text chat
+template, not arbitrary external template code. No model Hub download is
+implicitly triggered. Both model and tokenizer need to travel together.
+
+Update workers before dispatching posttraining (protocol 13); existing
+pretraining and acquisition protocols remain compatible.
+
 ### Agent command surface
 
-The built-in agent exposes one in-process `tns(command)` tool, with 45 canonical
-commands (23 READ, 22 WRITE/EXTERNAL at registry level) plus 12 compatibility
+The built-in agent exposes one in-process `tns(command)` tool, with 56 canonical
+commands (27 READ, 29 WRITE/EXTERNAL at registry level) plus 12 compatibility
 aliases. Its compact capability index is loaded automatically. Use
 `tns help <topic>` for actual argument grammar, or `tns help <command>` for a
 specific operation. For example, inside the agent:
@@ -669,7 +766,7 @@ protocol differences.
 
 The Agent Harness has a per-chat **Wake on job completion** checkbox (enabled
 by default). When the chat starts training, a full pipeline, merge or a
-distributed corpus build/resume, the coordinator returns an execution receipt
+distributed corpus build/resume/preparation, posttraining preparation/start or model import/composition, the coordinator returns an execution receipt
 with a unique event ID and subscribes the originating session. The model
 yields after the current tool-call block and sleeps during those jobs. A
 full pipeline wakes only on its final outcome, not intermediate expert steps.

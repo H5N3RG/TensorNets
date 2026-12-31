@@ -51,7 +51,7 @@ def _check_expected_arch(actual_training, actual_hash, expected_training, label=
         )
 
 
-def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=None, corpus_sha256=None, tokenizer_sha256=None):
+def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=None, corpus_sha256=None, tokenizer_sha256=None, posttraining=None):
     """Store the exact accepted experts and trained router, independently of run/*.pt."""
     t = config.validate_training(training) if training is not None else config.default_training()
     n_experts = len(t["experts"])
@@ -64,7 +64,12 @@ def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=
         for exp in experts:trunk.verify_specialist(exp)
     tensors = {}
     for prefix, module in [("trunk", trunk), *((f"experts.{s}", e) for s, e in zip(slots, experts)), *([("router", router)] if router is not None else [])]:
-        tensors.update({f"{prefix}.{k}": v.detach().cpu().contiguous() for k, v in module.state_dict().items()})
+        for k,v in module.state_dict().items():
+            w=v.detach().cpu().contiguous()
+            # Safetensors cannot alias storage. Keep two explicit equal entries
+            # for a tied imported Qwen3, while the runtime ties them again.
+            if t["model"].get("qwen3",{}).get("tie_word_embeddings") and k=="model.lm_head.weight":w=w.clone()
+            tensors[f"{prefix}.{k}"]=w
     ah = config.arch_hash(t)
     meta = {
         "format": FORMAT,
@@ -79,6 +84,8 @@ def export_merged(path, trunk, slots, experts, router, *, training=None, run_id=
         "router": json.dumps(router is not None),
         "created_unix": str(time.time()),
     }
+    if posttraining is not None:
+        meta["posttraining"]=json.dumps(posttraining,sort_keys=True,allow_nan=False)
     path = Path(path)
     fd, temp = tempfile.mkstemp(prefix=".merged-", suffix=".safetensors", dir=path.parent)
     os.close(fd)
@@ -399,6 +406,8 @@ def generate(
             logits = core.logits(trunk, x, experts, router)[0, -1].float()
             if not torch.isfinite(logits).all():
                 raise ValueError("Model produced invalid logits")
+            if tok.vocab_size<logits.numel():
+                logits[tok.vocab_size:]=float("-inf")
             n = _sample_token(logits, history[-ctx_len:], out, temperature=temperature,
                               top_k=top_k, top_p=top_p, min_p=min_p,
                               repetition_penalty=repetition_penalty, frequency_penalty=frequency_penalty,

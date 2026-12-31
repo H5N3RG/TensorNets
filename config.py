@@ -423,6 +423,19 @@ def validate_training(raw):
         'vocab_size': vocab_size,
         'grad_checkpointing': grad_checkpointing,
     }
+    if raw_model.get("qwen3") is not None:
+        if arch_type!="qwen3":raise ValueError("Qwen3 options require the Qwen3 architecture")
+        q=raw_model["qwen3"]
+        if not isinstance(q,dict) or set(q)-{"head_dim","intermediate_size","rope_theta","rms_norm_eps","tie_word_embeddings"}:
+            raise ValueError("Unsupported Qwen3 options")
+        hd=_require_pos_int(q.get("head_dim",head_dim),"qwen3.head_dim",2,1024)
+        if hd%2:raise ValueError("Qwen3 head dimension must be even")
+        tie=q.get("tie_word_embeddings",False)
+        if type(tie) is not bool:raise ValueError("Qwen3 tie_word_embeddings must be boolean")
+        clean_model["qwen3"]={"head_dim":hd,"intermediate_size":_require_pos_int(q.get("intermediate_size",d_model*ffn_mult),"qwen3.intermediate_size",8,262144),
+            "rope_theta":_require_float(q.get("rope_theta",1_000_000.0),"qwen3.rope_theta",1.0,1e12),
+            "rms_norm_eps":_require_float(q.get("rms_norm_eps",1e-6),"qwen3.rms_norm_eps",1e-12,1.0),
+            "tie_word_embeddings":tie}
     if arch_type == 'custom':
         import architecture
         clean_model['components'] = architecture.resolve_components(clean_model, model.get('components'))
@@ -582,6 +595,8 @@ def arch_spec(training):
     }
     if m['arch_type'] != 'classic':
         model_spec['arch_type'] = m['arch_type']
+    if m["arch_type"]=="qwen3" and "qwen3" in m:
+        model_spec["qwen3"]=m["qwen3"]
     if m['arch_type'] == 'flexolmo':
         model_spec['flex_top_k'] = m['flex_top_k']
     if m['arch_type'] == 'custom':

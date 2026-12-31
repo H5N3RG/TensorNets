@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Overview',training:'Training Configuration',network:'Network',data:'Training data',inference:'Inference',agent:'Agent'};
+const titles={overview:'Overview',training:'Pretraining Configuration',posttraining:'Posttraining Configuration',network:'Network',data:'Training data',inference:'Inference',agent:'Agent'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
@@ -332,7 +332,8 @@ function page(p) {
   }
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
 if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='agent')loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);
-  if(p==='inference')loadInferenceCatalog(true).catch(()=>{});
+  if(p==='inference'){loadInferenceCatalog(true).catch(()=>{});loadModelImports().catch(()=>{});loadAdapters().catch(()=>{});}
+  if(p==='posttraining')loadPosttraining().catch(e=>$('post-status').textContent=e.message);
   requestAnimationFrame(refreshVisibleTileGrids)
 }
 document.addEventListener('click',e=>{
@@ -698,14 +699,14 @@ function renderInferDetails(data) {
     ['Included experts',(data.included_expert_slots||[]).length ? data.included_expert_slots.join(', ') : 'None'],
     ['Planned run parameters',data.planned_parameters == null ? null : Number(data.planned_parameters).toLocaleString()],
     ['Artifact size',data.artifact_bytes == null ? null : (data.artifact_bytes/1048576).toFixed(2)+' MiB'],
-    ['Architecture hash',data.arch_hash],['Run created',data.created_at]
+    ['Architecture hash',data.arch_hash],['Run created',data.created_at],['Parent model',data.posttraining?.base_run],['Objective',data.posttraining?.objective],['Weight update',data.posttraining?.update],['Training sequence length',data.posttraining?.sequence_length],['Imported model',data.imported?'Yes':null]
   ];
   $('infer-model-details').innerHTML = '<dl class="infer-details-list">'+fields.filter(([,v])=>v!=null&&v!=='').map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(String(v))+'</dd>').join('')+'</dl>';
   const entries = Object.entries(data.history || {});
   const val = Object.entries(data.validation_losses || {}).filter(([,v])=>typeof v==='number');
   const loss = v => typeof v==='number'?v.toFixed(4):'—';
   $('infer-history-content').innerHTML = (entries.map(([stage,m])=>'<div class="infer-history-stage"><strong>'+esc(stage)+'</strong><br>Steps '+esc(String(m.first_step))+'–'+esc(String(m.last_step))+' · '+esc(String(m.points))+' samples<br>Loss '+loss(m.first_loss)+' → '+loss(m.last_loss)+' · min '+loss(m.min_loss)+'</div>').join('') || '<p>No recorded training metrics for this run.</p>')+
-    (val.length?'<div class="infer-history-stage"><strong>Validation loss</strong>'+val.map(([k,v])=>'<div>'+esc(k)+': '+loss(v)+'</div>').join('')+'</div>':'');
+    (val.length?'<div class="infer-history-stage"><strong>Validation loss</strong>'+(typeof data.before_validation_loss==='number'?'<div>Before posttraining: '+loss(data.before_validation_loss)+'</div>':'')+val.map(([k,v])=>'<div>'+esc(k)+': '+loss(v)+'</div>').join('')+'</div>':'');
 }
 async function loadInferDetails(force=false) {
   if ($('page-inference').hidden) return;
@@ -1335,7 +1336,8 @@ let jobBoard={selected:null,listing:null,cursors:[null],page:0,listGeneration:0,
 const jobTerminal=j=>!['queued','running','pending'].includes(j.status);
 function jobTitle(j){
   if(j.kind==='corpus')return 'Corpus acquisition';
-  if(j.kind==='preprocessing')return 'Data preparation';
+  if(j.kind==='preprocessing')return j.type==='posttraining_data'?'Posttraining data preparation':'Data preparation';
+  if(j.type==='posttrain')return 'Posttraining';
   if(j.kind==='pipeline')return j.experts_only?'Expert pipeline':'Training pipeline';
   if(j.kind==='merge')return j.dense?'Evaluate & export':'Evaluate & merge';
   if(j.type==='expert')return 'Expert '+j.slot;
@@ -1391,7 +1393,12 @@ async function refreshJobList(force=false){
 function jobStageModel(j,d){
   const codes=new Set(d.observed||[]),phase=j.phase||d.latest_phase||'',done=j.status==='completed',queued=j.status==='queued'||j.status==='pending';
   let labels=[],index=0,skip=[];
-  if(j.kind==='training'){
+  if(j.type==='posttrain'){
+    labels=['Queued','Load base & tokens','Baseline validation','Train','Validate & export','Transfer & verify','Finished'];
+    const rank=c=>c==='job_completed'?6:/^(upload|wire_receive|commit_)/.test(c)?5:/^(post_validation|post_export)/.test(c)?4:/^(step|train_start)/.test(c)?3:c==='post_baseline'?2:/^(job_started|job_config|prepared_|peer_|http_download)/.test(c)?1:0;
+    index=Math.max(j.status==='running'?1:0,rank(phase),...[...codes].map(rank));
+    if(j.checkpoint_committed)index=Math.max(index,5);
+  }else if(j.kind==='training'){
     labels=['Queued','Prepare','Train','Checkpoint','Transfer','Verify','Finished'];
     const rank=c=>c==='job_completed'?6:/^(upload_ack|disk_stage|validate_|commit_)/.test(c)?5:/^(upload|wire_receive)/.test(c)?4:/^(optimizer_cpu|weights_cpu|serialize)/.test(c)?3:/^(step|train_start)/.test(c)?2:/^(job_started|job_config|shard|http_download|peer_|prepared_)/.test(c)?1:0;
     index=Math.max(j.status==='running'?1:0,rank(phase),...[...codes].map(rank));
@@ -1442,7 +1449,7 @@ function jobChart(title,points,unit){
   return `<figure class="job-chart"><figcaption><strong>${esc(title)}</strong><span>${esc(jobFmt(pts.at(-1)[1],3))} ${esc(unit)}</span></figcaption><svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(title)} over training steps">${ticks}<path d="${path}" class="job-chart-line"/><circle cx="${x(pts.at(-1)[0])}" cy="${y(pts.at(-1)[1])}" r="3" class="job-chart-point"/><text x="${pad}" y="${h-10}">${esc(jobFmt(xmin,0))}</text><text x="${w-r}" y="${h-10}" text-anchor="end">${esc(jobFmt(xmax,0))}</text><text x="${w/2}" y="${h-10}" text-anchor="middle">Step</text></svg></figure>`;
 }
 function jobResults(j,d){
-  const rows=[['Dense model',j.dense?j.merged_loss:null],['Trunk',!j.dense?j.trunk_loss:null],['Merged',!j.dense?j.merged_loss:null],['Baseline',j.baseline_loss]].filter(([,v])=>jobNumber(v));
+  const rows=[['Before posttraining',j.before_loss],['After posttraining',j.after_loss],['Dense model',j.dense?j.merged_loss:null],['Trunk',!j.dense?j.trunk_loss:null],['Merged',!j.dense?j.merged_loss:null],['Baseline',j.baseline_loss]].filter(([,v])=>jobNumber(v));
   if(!rows.length&&!(d.gate||[]).length)return j.kind==='merge'&&jobTerminal(j)?'<p class="muted small">No execution-specific validation metrics recorded.</p>':'';
   const max=Math.max(0.01,...rows.map(([,v])=>v));
   return '<h3>Validation results</h3><p class="small muted">Validation loss · lower is better</p><div class="job-result-bars">'+rows.map(([name,v])=>`<div class="job-result-row"><span>${esc(name)}</span><span class="job-result-track"><span style="width:${Math.max(0,v/max*100).toFixed(2)}%"></span></span><strong>${esc(jobFmt(v,4))}</strong></div>`).join('')+'</div>'+
@@ -4606,20 +4613,134 @@ archRenderButtons();
 async function loadPreparation(){
   const output=$('prep-status');
   try{
-    const r=await api('/api/data/preprocessing');
+    const post=$('prep-pipeline').value==='posttraining';
+    const r=post?(await api('/api/posttraining')).preparation:await api('/api/data/preprocessing');
     output.textContent=[r.status,r.source_curation,r.curation,r.message,r.worker,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
     const busy=['queued','running'].includes(r.status);
     $('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
   }catch(e){output.textContent=e.message;$('prep-start').disabled=false;$('prep-cancel').disabled=true}
 }
 $('prep-refresh').onclick=loadPreparation;
+$('prep-pipeline').onchange=()=>{const post=$('prep-pipeline').value==='posttraining';$('prep-pretraining-options').hidden=post;$('prep-go-config').dataset.page=post?'posttraining':'training';$('prep-go-config').textContent=post?'Posttraining Configuration':'Pretraining Configuration';loadPreparation()};
 $('prep-start').onclick=async()=>{
   $('prep-start').disabled=true;
-  try{await api('/api/data/preprocessing',{action:'prepare',worker:$('prep-worker').value||null,deduplicate:$('prep-dedup').checked});await loadPreparation()}
+  try{if($('prep-pipeline').value==='posttraining')await api('/api/posttraining',{action:'prepare'});else await api('/api/data/preprocessing',{action:'prepare',worker:$('prep-worker').value||null,deduplicate:$('prep-dedup').checked});await loadPreparation()}
   catch(e){$('prep-status').textContent=e.message;$('prep-start').disabled=false}
 };
 $('prep-cancel').onclick=async()=>{
-  try{await api('/api/data/preprocessing',{action:'cancel'});await loadPreparation()}
+  try{await api($('prep-pipeline').value==='posttraining'?'/api/posttraining':'/api/data/preprocessing',{action:'cancel'});await loadPreparation()}
   catch(e){$('prep-status').textContent=e.message}
 };
 setInterval(()=>{if(!$('page-data').hidden){loadPreparation().catch(()=>{});}},5000);
+
+// Independent posttraining configuration; shared data library and job board.
+let postSaved=null,postDirty=false,postBusy=false;
+const postFields=()=>Array.from($('post-config').querySelectorAll('[data-post]'));
+function postDraft(){
+  const out={};
+  for(const el of postFields()){
+    const k=el.dataset.post;out[k]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):k==='target_modules'?el.value.split(',').map(x=>x.trim()).filter(Boolean):el.value;
+  }
+  return out;
+}
+function postMode(){
+  $('post-lora').hidden=$('post-update').value!=='lora';
+  $('post-objective-note').textContent=$('post-objective').value==='sft'?'JSONL messages / prompt-completion / instruction-output; only assistant response tokens contribute to loss.':'Causal next-token training on the selected text corpus using the base tokenizer.';
+  $('post-preflight').disabled=postDirty||postBusy||!postSaved;
+  $('post-start').disabled=postDirty||postBusy||!postSaved;
+  $('post-to-prep').disabled=postDirty||!postSaved;
+}
+function postSelect(el,rows,empty,selected){
+  el.replaceChildren(new Option(empty,''),...rows.map(([id,label])=>new Option(label,id)));
+  if(selected&&!rows.some(([id])=>id===selected))el.append(new Option(selected+' (unavailable)',selected));
+  el.value=selected||'';
+}
+async function loadPosttraining(force=false){
+  if(postBusy||postDirty&&!force)return;
+  const [r,lib]=await Promise.all([api('/api/posttraining'),api('/api/data/library')]);
+  const d=r.config;
+  postSelect($('post-base_model'),(r.base_models||[]).map(x=>[x.id,x.id+' · '+x.architecture+' · '+Number(x.parameters).toLocaleString()]),'Select exported base model',d.base_model);
+  postSelect($('post-dataset'),(lib.files||[]).filter(x=>!['shards','current'].includes(x.kind)).map(x=>[x.ref,x.filename+' · '+x.kind]),'Select dataset',d.dataset);
+  postSelect($('post-worker'),Object.entries(lastState?.nodes||{}).filter(([,n])=>n.online&&n.enabled).map(([id])=>[id,workerLabel(id)]),'Automatic · compatible worker',d.worker);
+  for(const el of postFields()){
+    const v=d[el.dataset.post];if(v===undefined)continue;
+    if(el.type==='checkbox')el.checked=!!v;
+    else if(el.dataset.post==='target_modules')el.value=v.join(', ');
+    else el.value=v;
+  }
+  postSaved=d;postDirty=false;postMode();
+  $('post-prep-status').textContent=[r.preparation?.status,r.preparation?.message].filter(Boolean).join(' · ');
+}
+$('post-config').addEventListener('input',()=>{postDirty=true;postMode();$('post-status').textContent='Save changes before preparing or starting.'});
+$('post-config').addEventListener('change',()=>{postDirty=true;postMode()});
+$('post-refresh').onclick=()=>loadPosttraining(true).catch(e=>$('post-status').textContent=e.message);
+$('post-config').onsubmit=async e=>{
+  e.preventDefault();if(postBusy)return;
+  postBusy=true;postMode();
+  try{postSaved=await api('/api/posttraining',{action:'config',patch:postDraft()});postDirty=false;$('post-status').textContent='Posttraining configuration saved.'}
+  catch(e){$('post-status').textContent=e.message}
+  finally{postBusy=false;postMode();if(!postDirty)loadPosttraining().catch(()=>{})}
+};
+$('post-to-prep').onclick=()=>{if(postDirty)return;$('prep-pipeline').value='posttraining';$('prep-pipeline').onchange();page('data')};
+for(const [id,action] of [['post-preflight','preflight'],['post-start','start']]){
+  $(id).onclick=async()=>{
+    if(postDirty||postBusy)return;
+    postBusy=true;postMode();
+    try{
+      const r=await api('/api/posttraining',{action});
+      $('post-status').textContent=action==='preflight'?(r.ready?'Ready · '+r.worker+' · '+Number(r.parameters).toLocaleString()+' parameters':(r.blockers||[]).join(' · ')):'Queued posttraining run '+r.run_id+' on '+r.node+'. See Overview.';
+    }catch(e){$('post-status').textContent=e.message}
+    finally{postBusy=false;postMode()}
+  };
+}
+
+let importFolders=[],adapterRows=[];
+async function loadModelImports(){
+  const r=await api('/api/inference/imports');importFolders=r.folders||[];
+  const sel=$('model-import-folder'),previous=sel.value;
+  sel.replaceChildren(new Option('Select staged folder',''),...importFolders.map(x=>new Option(x.folder+' · '+x.format,x.folder)));
+  if(importFolders.some(x=>x.folder===previous))sel.value=previous;
+  $('model-import-start').disabled=!sel.value;
+}
+$('model-import-folder').onchange=()=>$('model-import-start').disabled=!$('model-import-folder').value;
+$('model-import-refresh').onclick=()=>loadModelImports().catch(e=>$('model-import-status').textContent=e.message);
+$('model-import-start').onclick=async()=>{
+  const btn=$('model-import-start');btn.disabled=true;
+  try{
+    const r=await api('/api/inference/imports',{folder:$('model-import-folder').value});
+    $('model-import-status').textContent='Import scheduled: '+r.run_id+'. See Overview; the new model will appear in All saved runs.';
+  }catch(e){$('model-import-status').textContent=e.message}
+  finally{btn.disabled=!$('model-import-folder').value}
+};
+function selectedAdapter(){return adapterRows.find(x=>x.run_id===$('adapter-select').value)}
+function updateAdapterControls(){
+  const a=selectedAdapter();
+  $('adapter-download').disabled=!a;$('adapter-compose').disabled=!a||!a.base_available;$('adapter-delete').disabled=!a;
+}
+async function loadAdapters(){
+  const r=await api('/api/inference/adapters');adapterRows=r.adapters||[];
+  const sel=$('adapter-select'),previous=sel.value;
+  sel.replaceChildren(new Option('Select saved adapter',''),...adapterRows.map(a=>new Option(a.run_id+' · base '+a.base_run,a.run_id)));
+  if(adapterRows.some(x=>x.run_id===previous))sel.value=previous;
+  updateAdapterControls();
+}
+$('adapter-select').onchange=updateAdapterControls;
+$('adapter-download').onclick=async()=>{
+  const a=selectedAdapter();if(!a)return;
+  try{
+    const r=await fetch('/api/inference/adapters?run_id='+encodeURIComponent(a.run_id),{headers:{'X-Token':token}});
+    if(!r.ok)throw Error((await r.json()).error||r.statusText);
+    const url=URL.createObjectURL(await r.blob()),el=document.createElement('a');el.href=url;el.download=a.run_id+'-lora.zip';el.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }catch(e){$('adapter-status').textContent=e.message}
+};
+$('adapter-compose').onclick=async()=>{
+  const a=selectedAdapter();if(!a||!a.base_available)return;
+  try{const r=await api('/api/inference/adapters',{run_id:a.run_id});$('adapter-status').textContent='Composition scheduled: '+r.run_id+'. See Overview.'}
+  catch(e){$('adapter-status').textContent=e.message}
+};
+$('adapter-delete').onclick=async()=>{
+  const a=selectedAdapter();if(!a||!confirm('Delete only this LoRA adapter? Merged weights remain.'))return;
+  try{await api('/api/inference/adapters',{run_id:a.run_id,revision:a.revision},'DELETE');await loadAdapters();$('adapter-status').textContent='Adapter removed; merged model kept.'}
+  catch(e){$('adapter-status').textContent=e.message}
+};
+$('infer-models-refresh').addEventListener('click',()=>{loadModelImports().catch(()=>{});loadAdapters().catch(()=>{})});

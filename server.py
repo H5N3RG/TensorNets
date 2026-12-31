@@ -83,6 +83,8 @@ if __name__ == "__main__":
         server_state.settings["hardware"]["device"] = a.local_worker_device
     cfg = config.load()
     config.training_data_dir()
+    import server_model_import
+    server_model_import.root().mkdir(parents=True,exist_ok=True)
     config.ensure_instance_identity(cfg)
     server_state.settings["instance"] = cfg["instance"]
     server_state.settings["firewall"] = cfg["firewall"]

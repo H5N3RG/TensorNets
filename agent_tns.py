@@ -70,7 +70,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch.",
+        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model.",
     },
     {
         "id": "status",
@@ -217,6 +217,17 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
+    {"id":"model imports","mode":"read","topic":"model","aliases":(),"usage":"tns model imports","summary":"List local staged Safetensors model folders under model_imports/."},
+    {"id":"model import","mode":"write","topic":"model","aliases":(),"usage":"tns model import <folder>","summary":"Import a staged TensorNets dense or supported external Qwen3 Safetensors and tokenizer as a new model; no remote code."},
+    {"id":"model adapters","mode":"read","topic":"model","aliases":(),"usage":"tns model adapters","summary":"List saved LoRA adapters, base references and revisions."},
+    {"id":"model compose","mode":"write","topic":"model","aliases":(),"usage":"tns model compose <run-id>","summary":"Apply a saved adapter to its exact original base, export a new merged model."},
+    {"id":"model adapter-delete","mode":"write","topic":"model","aliases":(),"usage":"tns model adapter-delete <run-id> --revision <sha>","summary":"Delete only the selected adapter; keep its merged model."},
+    {"id":"posttrain get","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain get","summary":"Inspect independent posttraining config, compatible base models and preparation status."},
+    {"id":"posttrain config","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain config --json '<patch>'","summary":"Atomically configure base_model (run:merged), dataset ref, objective (continued/sft), update (full/lora), training hyperparameters and worker. Does not change pretraining."},
+    {"id":"posttrain prepare","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain prepare","summary":"Explicitly schedule posttraining data preparation with the frozen base tokenizer and SFT masks if selected."},
+    {"id":"posttrain cancel","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain cancel","summary":"Cancel the selected posttraining preparation; training stop uses the shared job controls."},
+    {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Verify base, matching prepared data and compatible idle worker."},
+    {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Fine-tune a new child model using the saved configuration and prepared data; never overwrite the base."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
     {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
     {"id":"sources delete","mode":"write","topic":"sources","aliases":(),"usage":"tns sources delete <id> --revision <sha>","summary":"Remove only the saved endpoint; data, manifests and jobs are retained."},
@@ -398,7 +409,7 @@ def list_commands(topic: str = "") -> List[Dict[str, Any]]:
 def build_tns_index() -> str:
     """Small capability map for every model call; resolve flag grammar on demand."""
     lines = ["=== TensorNets `tns` CLI Manual ===",
-             "Use tns with one command string; no shell or chaining. READ is automatic; writes and external operations require approval in Ask mode.",
+             "One command only, no shell. READ automatic; writes/external calls require Ask-mode approval.",
              "Use tns help <topic> or tns help <command> for exact options."]
     for topic in TOPICS:
         names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
@@ -453,11 +464,11 @@ def build_tns_manual(topic: str = "") -> str:
         "READ commands (local):",
     ]
     for c in read_cmds:
-        lines.append(f"  {c['usage']} — {c['summary']}")
+        lines.append(f"  {c['usage']}")
     lines.append("")
     lines.append("WRITE / EXTERNAL commands (approval-gated in Ask mode):")
     for c in write_cmds:
-        lines.append(f"  {c['usage']} — {c['summary']}")
+        lines.append(f"  {c['usage']}")
     lines.append("")
     lines.append(f"Topics for `tns help <topic>`: {', '.join(TOPICS)}")
     return "\n".join(lines)
@@ -630,9 +641,15 @@ def arch_payload(action: str, args: dict, *, allow_file=False) -> dict:
     return payload
 
 
-def add_research_arguments(p, cmd_id):
+def add_operator_arguments(p, cmd_id):
     """Reusable argument grammar for standalone CLI and in-process Harness."""
-    if cmd_id == "sources set":
+    if cmd_id=="model import":p.add_argument("folder")
+    elif cmd_id in ("model compose","model adapter-delete"):
+        p.add_argument("run_id")
+        if cmd_id=="model adapter-delete":p.add_argument("--revision",required=True)
+    elif cmd_id=="posttrain config":
+        p.add_argument("--json",dest="json_patch",required=True)
+    elif cmd_id=="sources set":
         p.add_argument("id")
         p.add_argument("manifest_url")
         p.add_argument("--name",default=None)
@@ -653,8 +670,23 @@ def add_research_arguments(p, cmd_id):
         p.add_argument("--provider",choices=("local","firecrawl"),default="local")
 
 
-def research_request(cmd_id, args):
+def operator_request(cmd_id, args):
     group, action=cmd_id.split()
+    if group=="model":
+        if action=="imports":return "GET","/api/inference/imports",None
+        if action=="import":return "POST","/api/inference/imports",{"folder":args["folder"]}
+        if action=="adapters":return "GET","/api/inference/adapters",None
+        if action=="compose":return "POST","/api/inference/adapters",{"run_id":args["run_id"]}
+        if action=="adapter-delete":return "DELETE","/api/inference/adapters",{"run_id":args["run_id"],"revision":args["revision"]}
+    if group=="posttrain":
+        if action=="get":return "GET","/api/posttraining",None
+        payload={"action":action}
+        if action=="config":
+            try:patch=json.loads(args["json_patch"])
+            except (ValueError,TypeError) as ex:raise TnsParseError("Invalid posttraining JSON patch") from ex
+            if not isinstance(patch,dict):raise TnsParseError("Posttraining patch must be a JSON object")
+            payload["patch"]=patch
+        return "POST","/api/posttraining",payload
     if cmd_id=="sources list":return "GET","/api/data/sources",None
     if cmd_id=="sources set":
         row={"id":args["id"],"name":args.get("name") or args["id"],"description":args.get("description",""),
@@ -695,8 +727,8 @@ def corpus_build_request(a):
 
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
-    if cmd_id.startswith(("sources ","web ")):
-        add_research_arguments(p,cmd_id)
+    if cmd_id.startswith(("sources ","web ","posttrain ","model ")):
+        add_operator_arguments(p,cmd_id)
     elif cmd_id.startswith("arch "):
         add_arch_arguments(p, cmd_id.split(" ", 1)[1])
     elif cmd_id == "help":
@@ -889,6 +921,8 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     # Command-specific argument normalization & validation
     if cmd_id.startswith("arch "):
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
+    elif cmd_id=="posttrain config":
+        operator_request(cmd_id,parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}
     elif cmd_id == "infer":

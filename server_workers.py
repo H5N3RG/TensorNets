@@ -199,7 +199,7 @@ def clean_capabilities(raw):
     backend = raw.get("backend")
     if isinstance(backend, str) and backend.lower() in server_state._CAP_BACKENDS:
         out["backend"] = backend.lower()
-    for k in ("device", "device_name", "torch_version", "transformers_version", "device_error", "device_preference"):
+    for k in ("device", "device_name", "torch_version", "transformers_version", "peft_version", "device_error", "device_preference"):
         v = raw.get(k)
         if isinstance(v, str):
             out[k] = v[:120]

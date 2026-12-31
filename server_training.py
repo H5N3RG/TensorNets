@@ -50,7 +50,7 @@ def is_prepared_corpus(training=None):
 def requires_preparation(t):
     if is_prepared_corpus(t):return True
     sd=shards_dir_path(t)
-    return t["tokenizer"]["type"]=="bpe" and not (sd and (sd/dataset.MANIFEST_NAME).is_file())
+    return (t["tokenizer"]["type"]=="bpe" or corpus_path(t).suffix.lower()==".jsonl") and not (sd and (sd/dataset.MANIFEST_NAME).is_file())
 
 
 def token_preparation(t,run_dir=None,*,required=True):
@@ -234,7 +234,7 @@ def list_runs():
     runs = []
     if server_state.RUN.is_dir():
         for d in sorted(server_state.RUN.iterdir(), key=lambda p: p.name, reverse=True):
-            if d.is_dir() and (d / "run.json").is_file():
+            if not d.name.startswith(".") and d.is_dir() and (d / "run.json").is_file():
                 try:
                     meta = load_run_meta(d.name)
                     runs.append({
@@ -263,7 +263,7 @@ def detect_initial_run():
                 from server_training_config import _data_identity
                 try:
                     pinned=load_run_meta(r["run_id"])
-                    if _data_identity(pinned["training"])!=_data_identity(server_state.settings["training"]):
+                    if (pinned.get("posttraining") or pinned.get("imported")) or _data_identity(pinned["training"])!=_data_identity(server_state.settings["training"]):
                         continue
                     if not run_has_artifacts(run_dir_for(r["run_id"])):
                         continue
@@ -348,6 +348,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
             raise ValueError(f"Cannot resume unknown run: {rid}") from ex
         except Exception:
             raise ValueError(f"Cannot resume run {rid}: unreadable run metadata")
+        if meta.get("posttraining") or meta.get("imported"):raise ValueError("Use Posttraining Configuration to continue this model; pretraining resume requires a pretraining checkpoint")
         if meta["arch_hash"] != ah:
             raise ValueError(
                 f"Cannot resume run {rid}: arch_hash {meta['arch_hash'][:12]} does not match the current architecture {ah[:12]}"
@@ -364,7 +365,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
     if server_state.active_run_id is not None:
         try:
             meta = load_run_meta(server_state.active_run_id)
-            if meta["arch_hash"] == ah and not meta.get("obsolete_remote_corpus"):
+            if meta["arch_hash"] == ah and not meta.get("obsolete_remote_corpus") and not meta.get("posttraining") and not meta.get("imported"):
                 rdir = run_dir_for(server_state.active_run_id)
                 rdir.mkdir(parents=True, exist_ok=True)
                 return server_state.active_run_id, rdir, meta["training"]
@@ -576,11 +577,12 @@ def merge(run_id):
 
 def curve(name, step, loss, run_id=None, *, job_id=None, progress=None):
     with server_state.lock:
-        c = server_state.curves.setdefault(name, [])
-        if c and step <= c[-1][0]:
-            c.clear()
-        c.append([step, round(loss, 4)])
         rid = run_id or server_state.active_run_id
+        if run_id is None or rid==server_state.active_run_id:
+            c = server_state.curves.setdefault(name, [])
+            if c and step <= c[-1][0]:
+                c.clear()
+            c.append([step, round(loss, 4)])
     try:
         rdir = server_state._persist_dir_for(rid)
         if rdir is not None and rdir.is_dir():
@@ -654,6 +656,7 @@ def cancel_queued_job(job, reason):
     if not job:
         return
     job_events.finish(job.get("event_id"), "cancelled", message=reason)
+    if job.get("type")=="posttrain":(run_dir_for(job["run_id"])/"posttrain-base.safetensors").unlink(missing_ok=True)
 
 
 def _handle_upload_stream(rdir, run_id, training, name):
@@ -1590,6 +1593,11 @@ def evaluate_run_variants(run_id, *, variants=None, save=True):
     """Pin validation data and run for the whole evaluation, not only GPU forward."""
     with server_state.lock:
         meta=load_run_meta(run_id)
+        if meta.get("imported"):
+            return {"run_id":run_id,"warnings":["Imported model has no pinned training validation dataset"],"val_losses":{},"available_models":inference.available(run_dir_for(run_id),training=meta["training"])}
+        if meta.get("posttraining"):
+            saved=load_run_eval(run_id) or {}
+            return {**saved,"run_id":run_id,"warnings":["Posttraining reports matched held-out evaluation from the original job"],"available_models":inference.available(run_dir_for(run_id),training=meta["training"])}
         key=secrets.token_hex(12)
         server_state.evaluating_runs[key]={"run_id":run_id,"training":meta["training"]}
     try:
@@ -1824,6 +1832,8 @@ def upload_file_path(upload_id):
         path = folder / f"{upload_id}.txt"
         if path.is_file() and not path.is_symlink() and not folder.is_symlink():
             return path
+        path=folder/f"{upload_id}.jsonl"
+        if path.is_file() and not path.is_symlink() and not folder.is_symlink():return path
     return uploads_dir() / f"{upload_id}.txt"
 
 
@@ -1858,7 +1868,8 @@ def register_upload(raw, filename=""):
         "sha256": sha,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    _write_private_bytes(d / f"{uid}.txt", raw)
+    suffix=".jsonl" if entry["filename"].lower().endswith(".jsonl") else ".txt"
+    _write_private_bytes(d / (uid+suffix), raw)
     items.append(entry)
     _save_uploads_index(items)
     return dict(entry)
@@ -1878,6 +1889,7 @@ def delete_upload(upload_id,*,force=False):
         if len(keep) == len(items):
             continue
         (folder / f"{upload_id}.txt").unlink(missing_ok=True)
+        (folder / f"{upload_id}.jsonl").unlink(missing_ok=True)
         _save_uploads_index(keep, folder)
     active = _load_active_corpus_ref()
     if active and active.get("ref") == f"upload:{upload_id}":

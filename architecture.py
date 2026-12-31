@@ -206,7 +206,7 @@ def resolve(raw):
 def qwen3_config(model):
     """Pinned, locally constructed upstream Qwen3 text-only configuration."""
     d=model["d_model"];h=model["n_heads"]
-    return {
+    cfg = {
         "vocab_size":model["vocab_size"],"hidden_size":d,"intermediate_size":d*model["ffn_mult"],
         "num_hidden_layers":model["n_layers"],"num_attention_heads":h,
         "num_key_value_heads":model.get("n_kv_heads") or h,"head_dim":d//h,
@@ -217,6 +217,13 @@ def qwen3_config(model):
         "use_cache":False,"bos_token_id":None,"eos_token_id":None,"pad_token_id":None,
         "attn_implementation":"sdpa",
     }
+
+    if "qwen3" in model:
+        q=model["qwen3"]
+        cfg.update(head_dim=q["head_dim"],intermediate_size=q["intermediate_size"],rms_norm_eps=q["rms_norm_eps"],
+                   tie_word_embeddings=q["tie_word_embeddings"],
+                   rope_parameters={"rope_type":"default","rope_theta":q["rope_theta"]})
+    return cfg
 
 
 def flexolmo_config(model):
@@ -256,7 +263,7 @@ def _qwen3_estimate(spec):
     # Upstream Q/K RMSNorm, GQA projections, gated MLP, two block norms,
     # separate input embedding and output projection, final RMSNorm.
     per_layer=2*d*q+2*d*kv+2*hd+3*d*m["intermediate_size"]+2*d
-    total=2*d*m["vocab_size"]+m["num_hidden_layers"]*per_layer+d
+    total=(1 if m["tie_word_embeddings"] else 2)*d*m["vocab_size"]+m["num_hidden_layers"]*per_layer+d
     gb=1024**3
     return {"trunk":total,"experts":[],"router":0,"total":total,"active_per_token":total,
             "fp32_bytes":total*4,"adamw_fp32_bytes":total*16,

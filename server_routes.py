@@ -204,6 +204,15 @@ class H:
             except (ValueError,KeyError,TypeError) as ex:
                 return s.send({"error":str(ex)},code=400)
 
+        post_base=re.fullmatch(r"/api/runs/([^/]+)/posttrain-base",u.path)
+        if post_base:
+            if request.method!="GET":return s.send({"error":"Method not allowed"},code=405)
+            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
+            try:
+                import server_posttraining
+                return server_posttraining.base_artifact(post_base[1])
+            except (ValueError,OSError) as ex:return s.send({"error":str(ex)},code=400)
+
         # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|checkpoint|upload)
         run_match = re.match(r"^/api/runs/([^/]+)/(corpus|trunk|tokenizer|checkpoint|upload)$", u.path)
         if run_match:
@@ -242,7 +251,11 @@ class H:
                 if action == "upload":
                     if request.path != u.path:
                         return s.send({"error": "Invalid upload path"}, code=400)
-                    body, code = server_training._handle_upload_stream(rdir, rid, meta["training"], q.get("name", ""))
+                    if q.get("name") in ("posttrain","posttrain-adapter"):
+                        import server_posttraining
+                        body,code=server_posttraining.upload(rid,q["name"])
+                    else:
+                        body, code = server_training._handle_upload_stream(rdir, rid, meta["training"], q.get("name", ""))
                     return s.send(body, code=code)
             except (ValueError, KeyError, TypeError) as ex:
                 return s.send({"error": str(ex)}, code=400)
@@ -870,7 +883,11 @@ class H:
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
                         reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
-                        if reference_error:
+                        if candidate.get("type")=="posttrain" and proto<13:
+                            server_state.event(name,"Posttraining needs worker protocol 13","WARN")
+                        elif candidate.get("type")=="posttrain" and candidate.get("posttraining",{}).get("update")=="lora" and server_state.nodes[name].get("capabilities",{}).get("peft_version")!="0.22.0":
+                            server_state.event(name,"Posttraining LoRA needs PEFT 0.22.0","WARN")
+                        elif reference_error:
                             server_state.event(name,reference_error,"WARN")
                         elif proto<7 and candidate.get("training",{}).get("experts")==[]:
                             server_state.event(name,"Worker must update to protocol 7 for native dense","WARN")
@@ -965,12 +982,18 @@ class H:
                         label = f"expert{completed_job['slot']}" if completed_job.get("type") == "expert" else completed_job.get("type")
                         if not (server_state.RUN / completed_job["run_id"] / f"{label}.pt").is_file():
                             error = "Worker reported completion without a saved checkpoint"
+                    post_results={}
+                    if not error and completed_job.get("type")=="posttrain":
+                        ev=server_training.load_run_eval(completed_job["run_id"]) or {}
+                        post_results={"before_loss":ev.get("before_loss"),"after_loss":(ev.get("val_losses") or {}).get("merged")}
                     job_events.finish(completed_job.get("event_id"), "failed" if error else "completed",
                                       extra_secrets=(request.headers.get("X-Peer-Secret", ""),),
                                       message=str(error) if error else "Checkpoint saved and worker finished",
                                       checkpoint_committed=bool(completed_job.get("checkpoint_committed")) or not bool(error),
-                                      **(completed_job.get("progress") or {}))
+                                      **post_results, **(completed_job.get("progress") or {}))
                     server_state.active.pop(name, None)
+                    if completed_job.get("type")=="posttrain":
+                        (server_training.run_dir_for(completed_job["run_id"])/"posttrain-base.safetensors").unlink(missing_ok=True)
                     if error:
                         server_state.worker_errors[name] = str(error)[:500]
                     else:
@@ -1643,6 +1666,11 @@ def api_uploads_delete(upload_id):
 def register_routes(app):
     import server_arch
     import server_data
+    import server_posttraining
+    import server_model_import
+    app.add_url_rule("/api/inference/imports",endpoint="model_import_api",methods=["GET","POST"],view_func=server_model_import.api)
+    app.add_url_rule("/api/inference/adapters",endpoint="adapter_api",methods=["GET","POST","DELETE"],view_func=server_model_import.adapter_api)
+    app.add_url_rule('/api/posttraining',endpoint='posttraining_api',methods=['GET','POST'],view_func=server_posttraining.api)
     app.add_url_rule('/api/data/library', endpoint='dataset_library', methods=['GET','POST','DELETE'], view_func=server_data.api)
     app.add_url_rule('/api/arch',methods=['GET','POST'],view_func=server_arch.api)
     app.add_url_rule('/assets/<name>', methods=['GET'], view_func=serve_asset)

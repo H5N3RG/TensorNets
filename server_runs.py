@@ -32,7 +32,7 @@ def _directory(run_id):
 
 def _revision(directory):
     """Fingerprint directory identity and movable model artifacts, not live logs."""
-    files=[directory,directory/"run.json",*sorted(directory.glob("*.pt")),*sorted(directory.glob("*.safetensors"))]
+    files=[directory,directory/"run.json",*sorted(directory.glob("*.pt")),*sorted(directory.glob("*.safetensors")),*([directory/"adapter.zip"] if (directory/"adapter.zip").is_file() else [])]
     signatures=[]
     for path in files:
         st=path.lstat()
@@ -88,7 +88,7 @@ def inventory():
             row=known.pop(rid,{"run_id":rid,"created_at":"","arch_hash":"","legacy":False,"unreadable":True})
             try:
                 revision=_revision(directory)
-                files=[p.name for p in directory.iterdir() if p.suffix in (".pt",".safetensors") and p.is_file()]
+                files=[p.name for p in directory.iterdir() if (p.suffix in (".pt",".safetensors") or p.name=="adapter.zip") and p.is_file()]
             except OSError:
                 continue
             runs.append({**row,"has_metrics":(directory/state.METRICS_FILE).is_file(),

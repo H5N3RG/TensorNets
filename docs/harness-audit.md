@@ -1,6 +1,6 @@
 # Agent harness inventory
 
-Current executable registry: 45 canonical commands (23 READ, 22 WRITE),
+Current executable registry: 56 canonical commands (27 READ, 29 WRITE),
 with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
@@ -16,11 +16,13 @@ with argument-dependent approvals for unknown inference selectors and external a
 | Architecture | arch list/inspect/create/edit/use | 5 |
 | Sources | sources list/set/delete/check | 4 |
 | Web research | web search/read | 2 |
+| Posttraining | posttrain get/config/prepare/cancel/preflight/start | 6 |
+| Model management | model imports/import/adapters/compose/adapter-delete | 5 |
 
 The model receives one typed function, `tns(command: string)`, with compact
 discovery and scoped help. The corpus acquisition workflow is static,
 file-list-based and shared by the panel, normal service CLI and harness.
-DDGS and optional Firecrawl Keyless supply public discovery only. A shared revision-guarded source registry feeds existing immutable acquisition plans; external research and source checks use the approval gate. No Hub or legacy catalogue commands remain. Training requires explicit activation, independent preparation for acquired/BPE datasets, and start; job completion events use the existing subscription
+DDGS and optional Firecrawl Keyless supply public discovery only. A shared revision-guarded source registry feeds existing immutable acquisition plans; external research and source checks use the approval gate. Posttraining and import use the same command registry, durable job receipts, dataset library and model history. Unscoped help lists usage; scoped help retains descriptions. No Hub or legacy catalogue commands remain. Training requires explicit activation, independent preparation for acquired/BPE datasets, and start; job completion events use the existing subscription
 mechanism. The ordinary service CLI and MCP server deliberately expose
 different subsets of capabilities.
 

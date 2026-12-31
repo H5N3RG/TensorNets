@@ -39,7 +39,7 @@ def local_path(ref, kind):
         path = path / part
         if path.is_symlink():
             raise ValueError("Symlink datasets are not supported")
-    if kind == "file" and path.is_file() and path.suffix.lower() == ".txt":
+    if kind == "file" and path.is_file() and path.suffix.lower() in (".txt",".jsonl"):
         return path
     if kind == "shards" and path.is_dir() and shard_manifest(path):
         return path
@@ -80,10 +80,10 @@ def manual_files():
             continue
         for name in sorted(files):
             p = folder / name
-            if name.startswith(".") or p.suffix.lower() != ".txt" or p.is_symlink() or not p.is_file():
+            if name.startswith(".") or p.suffix.lower() not in (".txt",".jsonl") or p.is_symlink() or not p.is_file():
                 continue
             rel = p.relative_to(base).as_posix()
-            yield {"ref":"file:"+rel,"filename":rel,"kind":"file","bytes":p.stat().st_size}
+            yield {"ref":"file:"+rel,"filename":rel,"kind":"file","bytes":p.stat().st_size,"format":"jsonl" if p.suffix.lower()==".jsonl" else "text"}
 
 
 def prepared_entries():
@@ -267,6 +267,7 @@ def _removal_contexts():
                 continue
             try:
                 meta=json.loads(meta_path.read_text(encoding="utf-8"))
+                if meta.get("imported"):continue
                 t=meta["training"]
                 if not isinstance(t,dict) or not isinstance(t.get("corpus"),dict):
                     raise ValueError("Invalid training metadata")

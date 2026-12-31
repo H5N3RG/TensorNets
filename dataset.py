@@ -57,6 +57,7 @@ def tokenize_to_shards(
     shard_tokens=10_000_000,
     append_eos=True,
     chunk_chars=2_000_000,
+    max_tokens=None,
 ):
     """Stream-tokenize .txt / .jsonl files into .bin memmap shards + manifest.json."""
     if isinstance(input_paths, (str, Path)):
@@ -68,6 +69,7 @@ def tokenize_to_shards(
     if shard_tokens < 1:
         raise ValueError("shard_tokens must be >= 1.")
 
+    if max_tokens is not None and (type(max_tokens) is not int or max_tokens<1):raise ValueError('max_tokens must be positive')
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     dtype_name = _dtype_for_vocab(tok.vocab_size)
@@ -92,7 +94,9 @@ def tokenize_to_shards(
         ids = tok.encode(text)
         if is_doc_end and eos is not None:
             ids.append(eos)
+        if max_tokens is not None:ids=ids[:max_tokens-total_tokens-buf_len]
         if not ids:
+            if max_tokens is not None and total_tokens+buf_len>=max_tokens:break
             continue
         arr = np.asarray(ids, dtype=np_dtype)
         buf.append(arr)
@@ -108,6 +112,7 @@ def tokenize_to_shards(
             else:
                 buf = []
                 buf_len = 0
+        if max_tokens is not None and total_tokens+buf_len>=max_tokens:break
 
     if buf_len > 0:
         merged = np.concatenate(buf) if len(buf) > 1 else buf[0]

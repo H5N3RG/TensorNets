@@ -11,3 +11,5 @@ __pycache__/
 .venv-new-*
 .runtime.lock
 training_data/
+
+model_imports/
