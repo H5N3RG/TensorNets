@@ -228,9 +228,9 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"posttrain cancel","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain cancel","summary":"Cancel the selected posttraining preparation; training stop uses the shared job controls."},
     {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Verify base, matching prepared data and compatible idle worker."},
     {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Fine-tune a new child model using the saved configuration and prepared data; never overwrite the base."},
-    {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id>]","summary":"Inspect the shared NodeTorch draft, revision, types and code; --summary lists nodes and edges, --node fetches one operation. Source code is inert data."},
+    {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id> | --definition <id>]","summary":"Inspect the shared graph, revision, generated node library and code; --summary lists nodes and edges, --node fetches one operation; --definition fetches a generated type. Source code is inert data."},
     {"id":"graph mode","mode":"write","topic":"graph","aliases":(),"usage":"tns graph mode on|off","summary":"Enable or hide the experimental graph workspace. Saved graphs and classic training are retained."},
-    {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: put_node, remove_node, put_edge, remove_edge, rename, replace. No execution.","details":"put_node: {op:put_node,node:{id,kind,label,x,y,params,inputs,outputs,code}} (ports/code only for python); put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:1,name,nodes,edges}}. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
+    {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace. No execution.","details":"define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:1,name,nodes,edges,library}}. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
     {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
     {"id":"sources delete","mode":"write","topic":"sources","aliases":(),"usage":"tns sources delete <id> --revision <sha>","summary":"Remove only the saved endpoint; data, manifests and jobs are retained."},
@@ -650,6 +650,7 @@ def add_operator_arguments(p, cmd_id):
         g=p.add_mutually_exclusive_group()
         g.add_argument("--summary",action="store_true")
         g.add_argument("--node",default=None)
+        g.add_argument("--definition",default=None)
     elif cmd_id=="graph mode":
         p.add_argument("setting",choices=("on","off"))
     elif cmd_id=="graph apply":
@@ -687,7 +688,7 @@ def operator_request(cmd_id, args):
     if group=="graph":
         if action=="get":
             from urllib.parse import quote
-            suffix="?node="+quote(args["node"],safe="") if args.get("node") else "?view=summary" if args.get("summary") else ""
+            suffix="?node="+quote(args["node"],safe="") if args.get("node") else "?definition="+quote(args["definition"],safe="") if args.get("definition") else "?view=summary" if args.get("summary") else ""
             return "GET","/api/graph"+suffix,None
         if action=="mode":return "POST","/api/graph",{"action":"mode","enabled":args["setting"]=="on"}
         if action=="apply":

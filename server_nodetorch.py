@@ -25,12 +25,16 @@ def _read():
     return doc["enabled"], nodetorch.validate(doc["graph"])[0]
 
 
-def response(enabled, graph, *, view="full", node=None):
+def response(enabled, graph, *, view="full", node=None, definition=None):
     info = {"enabled": enabled, "revision": nodetorch.revision(graph), "schema": nodetorch.SCHEMA,
             "execution_supported": False, "name": graph["name"],
-            "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"])}
+            "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
     if view == "status":
         return info
+    if definition is not None:
+        d=nodetorch.library_catalog(graph).get(definition)
+        if d is None:raise ValueError("Unknown definition ID")
+        return {**info,"definition":d}
     if node is not None:
         selected = next((n for n in graph["nodes"] if n["id"] == node), None)
         if selected is None:
@@ -39,10 +43,11 @@ def response(enabled, graph, *, view="full", node=None):
         return {**info, "node": selected, "ports": {"inputs": inputs, "outputs": outputs},
                 "edges": [e for e in graph["edges"] if node in (e["from"]["node"], e["to"]["node"])]}
     if view == "summary":
-        return {**info, "nodes": [{k: n[k] for k in ("id", "kind", "label", "x", "y")} for n in graph["nodes"]], "edges": graph["edges"]}
+        return {**info, "nodes": [{k: n[k] for k in ("id", "kind", "label", "x", "y")} for n in graph["nodes"]], "edges": graph["edges"], "definitions": [{k:d[k] for k in ("id","label","entrypoint")} for d in graph["library"]]}
     if view != "full":
         raise ValueError("Invalid graph view")
-    return {**info, "graph": graph, "catalog": nodetorch.CATALOG,
+    return {**info, "graph": graph, "catalog": nodetorch.library_catalog(graph),
+            "legacy_ports": {n["kind"]: nodetorch.LEGACY_CATALOG[n["kind"]] for n in graph["nodes"] if n["kind"] != "python"},
             "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
 
 
@@ -54,7 +59,7 @@ def api():
         with state.lock:
             enabled, graph = _read()
             if request.method == "GET":
-                return server_auth.json_response(response(enabled, graph, view=request.args.get("view", "full"), node=request.args.get("node")))
+                return server_auth.json_response(response(enabled, graph, view=request.args.get("view", "full"), node=request.args.get("node"), definition=request.args.get("definition")))
             if request.content_length is not None and request.content_length > 3 * 1024**2:
                 return server_auth.json_response({"error": "Graph request too large"}, code=413)
             d = request.get_json(force=True)
@@ -62,6 +67,10 @@ def api():
                 raise ValueError("Graph request must be an object")
             if d.get("action") == "mode" and set(d) == {"action", "enabled"} and type(d["enabled"]) is bool:
                 enabled = d["enabled"]
+            elif d.get("action") == "generate" and set(d) == {"action", "definition"}:
+                if not enabled:
+                    return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)
+                return server_auth.json_response({"definition": nodetorch.generate_definition(d["definition"])})
             elif d.get("action") == "validate" and set(d) == {"action", "graph"}:
                 if not enabled:
                     return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)

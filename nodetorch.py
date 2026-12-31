@@ -18,7 +18,7 @@ MAX_EDGES = 500
 IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 PORT = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 
-CATALOG = {
+LEGACY_CATALOG = {  # Decode existing v0 documents only; never offered as a node library.
     "dataset": {"label": "Dataset", "category": "Data", "inputs": {}, "outputs": {"data": "dataset"},
                 "params": {"ref": ""}},
     "tokenizer": {"label": "Tokenizer / preparation", "category": "Data", "inputs": {"data": "dataset"},
@@ -41,7 +41,7 @@ CATALOG = {
 
 
 def empty():
-    return {"schema": SCHEMA, "name": "Untitled workflow", "nodes": [], "edges": []}
+    return {"schema": SCHEMA, "name": "Untitled workflow", "nodes": [], "edges": [], "library": []}
 
 
 def canonical(value):
@@ -89,10 +89,83 @@ def port_map(value):
     return {identifier(k, "port name", PORT): identifier(v, "port type", PORT) for k, v in value.items()}
 
 
+def _annotation(expr):
+    if expr is None:
+        return "any"
+    text = expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else ast.unparse(expr)
+    return text if PORT.fullmatch(text) else "any"
+
+
+def generate_definition(spec):
+    """Derive a reusable node from arbitrary Python function source, statically.
+
+    Annotation names are port types; literal defaults are configurable parameters.
+    Explicit input/output maps support richer pipelines whose signatures alone do
+    not expose their data contract. No import, eval, or function call occurs.
+    """
+    if not isinstance(spec, dict) or set(spec) - {"id", "code", "entrypoint", "label", "category", "inputs", "outputs", "params"}:
+        raise ValueError("Invalid generated node definition")
+    did = identifier(spec.get("id"), "definition ID")
+    code = spec.get("code")
+    if not isinstance(code, str) or not code.strip() or len(code) > 256_000 or "\x00" in code:
+        raise ValueError("Definition requires Python source")
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, RecursionError, ValueError) as ex:
+        raise ValueError("Python syntax: " + str(ex)[:200]) from ex
+    funcs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    entry = spec.get("entrypoint") or (funcs[0].name if len(funcs) == 1 else None)
+    if not isinstance(entry, str) or not entry.isidentifier():
+        raise ValueError("Select an entrypoint when source contains multiple functions")
+    matches = [f for f in funcs if f.name == entry]
+    if len(matches) != 1:
+        raise ValueError("Entrypoint must identify one top-level function")
+    fn = matches[0]
+    positional = fn.args.posonlyargs + fn.args.args
+    defaults = [None] * (len(positional) - len(fn.args.defaults)) + fn.args.defaults
+    inputs, params = {}, {}
+    for arg, default in list(zip(positional, defaults)) + list(zip(fn.args.kwonlyargs, fn.args.kw_defaults)):
+        if default is None:
+            inputs[arg.arg] = _annotation(arg.annotation)
+        else:
+            try:
+                value = ast.literal_eval(default)
+                canonical(value)
+                # Round-trip to JSON so tuples and other Python representations
+                # cannot leak into the graph IR.
+                params[arg.arg] = json.loads(json.dumps(value, allow_nan=False))
+            except (ValueError, TypeError, SyntaxError, RecursionError):
+                inputs[arg.arg] = _annotation(arg.annotation)
+    for arg in (fn.args.vararg, fn.args.kwarg):
+        if arg is not None:
+            inputs[arg.arg] = _annotation(arg.annotation)
+    outputs = {} if isinstance(fn.returns, ast.Constant) and fn.returns.value is None else {"result": _annotation(fn.returns)}
+    params = spec.get("params", params)
+    if not isinstance(params, dict):
+        raise ValueError("Definition parameters must be an object")
+    result = {"id": did, "entrypoint": entry, "label": short_text(spec.get("label") or entry.replace("_", " ").title(), "definition label", 120),
+              "category": short_text(spec.get("category") or "Generated", "definition category", 80),
+              "inputs": port_map(spec.get("inputs", inputs)), "outputs": port_map(spec.get("outputs", outputs)),
+              "params": params, "code": code}
+    canonical(result)
+    return result
+
+
+def library_catalog(graph):
+    return {d["id"]: d for d in graph["library"]}
+
+
+def instantiate(definition, node_id, x=40, y=40):
+    return _node({"id": node_id, "kind": "python", "label": definition["label"], "x": x, "y": y,
+                  "params": copy.deepcopy(definition["params"]), "inputs": copy.deepcopy(definition["inputs"]),
+                  "outputs": copy.deepcopy(definition["outputs"]), "code": definition["code"],
+                  "definition_id": definition["id"], "entrypoint": definition["entrypoint"]})
+
+
 def ports(node):
     if node["kind"] == "python":
         return node["inputs"], node["outputs"]
-    spec = CATALOG[node["kind"]]
+    spec = LEGACY_CATALOG[node["kind"]]
     return spec["inputs"], spec["outputs"]
 
 
@@ -100,14 +173,14 @@ def _node(raw):
     if not isinstance(raw, dict):
         raise ValueError("Node must be an object")
     kind = raw.get("kind")
-    if not isinstance(kind, str) or kind not in CATALOG:
+    if not isinstance(kind, str) or kind not in LEGACY_CATALOG:
         raise ValueError("Unknown node kind")
     keys = {"id", "kind", "label", "x", "y", "params"}
     if kind == "python":
-        keys |= {"inputs", "outputs", "code"}
+        keys |= {"inputs", "outputs", "code", "definition_id", "entrypoint"}
     if set(raw) - keys:
         raise ValueError("Unknown node fields")
-    spec = CATALOG[kind]
+    spec = LEGACY_CATALOG[kind]
     n = {"id": identifier(raw.get("id"), "node ID"), "kind": kind,
          "label": short_text(raw.get("label", spec["label"]), "node label", 120)}
     for k in ("x", "y"):
@@ -126,6 +199,12 @@ def _node(raw):
         if not isinstance(code, str) or len(code) > 256_000 or "\x00" in code:
             raise ValueError("Invalid Python source (maximum 256k characters)")
         n["code"] = code
+        if "definition_id" in raw:
+            n["definition_id"] = identifier(raw["definition_id"], "definition ID")
+        if "entrypoint" in raw:
+            if not isinstance(raw["entrypoint"], str) or not raw["entrypoint"].isidentifier():
+                raise ValueError("Invalid Python entrypoint")
+            n["entrypoint"] = raw["entrypoint"]
     return n
 
 
@@ -143,9 +222,15 @@ def _edge(raw):
 
 def validate(raw):
     canonical(raw)
-    if not isinstance(raw, dict) or set(raw) != {"schema", "name", "nodes", "edges"} or type(raw.get("schema")) is not int or raw["schema"] != SCHEMA:
+    if not isinstance(raw, dict) or set(raw) not in ({"schema", "name", "nodes", "edges"}, {"schema", "name", "nodes", "edges", "library"}) or type(raw.get("schema")) is not int or raw["schema"] != SCHEMA:
         raise ValueError("Unsupported workflow schema")
     name = short_text(raw["name"], "workflow name", 120)
+    definitions = raw.get("library", [])
+    if not isinstance(definitions, list) or len(definitions) > MAX_NODES:
+        raise ValueError("Invalid generated definition library")
+    library = [generate_definition(d) for d in definitions]
+    if len({d["id"] for d in library}) != len(library):
+        raise ValueError("Duplicate definition ID")
     if not isinstance(raw["nodes"], list) or len(raw["nodes"]) > MAX_NODES:
         raise ValueError("Invalid node list")
     if not isinstance(raw["edges"], list) or len(raw["edges"]) > MAX_EDGES:
@@ -193,7 +278,7 @@ def validate(raw):
                 ready.append(b)
     if len(topological) != len(nodes):
         raise ValueError("Workflow must be acyclic; package loops inside an operation")
-    graph = {"schema": SCHEMA, "name": name, "nodes": ordered, "edges": edges}
+    graph = {"schema": SCHEMA, "name": name, "nodes": ordered, "edges": edges, "library": library}
     canonical(graph)
     return graph, topological
 
@@ -227,6 +312,20 @@ def apply(graph, operations):
             graph, _ = validate(op["graph"])
         elif kind == "rename" and set(op) == {"op", "name"}:
             graph["name"] = short_text(op["name"], "workflow name", 120)
+        elif kind == "define_python" and set(op) == {"op", "definition"}:
+            d = generate_definition(op["definition"])
+            graph["library"] = [old for old in graph.get("library", []) if old["id"] != d["id"]] + [d]
+        elif kind == "remove_definition" and set(op) == {"op", "id"}:
+            did = identifier(op["id"])
+            if not any(d["id"] == did for d in graph.get("library", [])):
+                raise ValueError("Unknown definition ID")
+            # Existing instances retain pinned code, ports and parameters.
+            graph["library"] = [d for d in graph["library"] if d["id"] != did]
+        elif kind == "instantiate" and set(op) <= {"op", "definition_id", "id", "x", "y"} and {"definition_id", "id"} <= set(op):
+            d = next((d for d in graph.get("library", []) if d["id"] == op["definition_id"]), None)
+            if d is None or any(n["id"] == op["id"] for n in graph["nodes"]):
+                raise ValueError("Unknown definition or duplicate node instance")
+            graph["nodes"].append(instantiate(d, op["id"], op.get("x", 40), op.get("y", 40)))
         elif kind == "put_node" and set(op) == {"op", "node"}:
             n = _node(op["node"])
             if any(old["id"] == n["id"] for old in graph["nodes"]):

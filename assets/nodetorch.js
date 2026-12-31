@@ -2,14 +2,14 @@
 window.NodeTorch=(()=>{
   const el=id=>document.getElementById(id);
   const copy=x=>JSON.parse(JSON.stringify(x));
-  let enabled=false,revision=null,graph=null,catalog={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0;
+  let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0;
   const invalidFields=new Map();
   const openNow=()=>!el('page-graph').hidden;
   function msg(text){el('graph-status').textContent=text}
   function lockEditor(value){
     document.querySelector('.graph-editor').inert=value;
     el('graph-name').disabled=value||!graph;
-    for(const key of ['graph-example','graph-import','graph-reload'])el(key).disabled=value;
+    for(const key of ['graph-import','graph-reload','graph-definition-generate'])el(key).disabled=value;
     el('graph-save').disabled=value||!dirty||!enabled||invalidFields.size>0
   }
   function mode(value){
@@ -33,7 +33,7 @@ window.NodeTorch=(()=>{
     i.value=value;i.className=cls;i.addEventListener('change',()=>onchange(i.value));wrap.append(i);return wrap
   }
   function button(text,handler,cls='subtle'){const b=make('button',text,cls);b.type='button';b.onclick=handler;return b}
-  function portMap(n,dir){return n.kind==='python'?(n[dir==='in'?'inputs':'outputs']||{}):(catalog[n.kind]?.[dir==='in'?'inputs':'outputs']||{})}
+  function portMap(n,dir){return n.kind==='python'?(n[dir==='in'?'inputs':'outputs']||{}):(legacy[n.kind]?.[dir==='in'?'inputs':'outputs']||{})}
   function nodeBy(nid){return graph?.nodes.find(n=>n.id===nid)}
   function showDiagnostics(r){
     const box=el('graph-diagnostic-list');box.replaceChildren();
@@ -43,7 +43,7 @@ window.NodeTorch=(()=>{
     if(r.order?.length){const p=make('p','Topological order: '+r.order.map(n=>nodeBy(n)?.label||n).join(' → '));box.append(p)}
   }
   function accept(r){
-    mode(r.enabled);revision=r.revision;graph=copy(r.graph);catalog=r.catalog||catalog;dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
+    mode(r.enabled);revision=r.revision;graph=copy(r.graph);catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(selected?.kind==='node'&&!nodeBy(selected.id))selected=null;
     if(selected?.kind==='edge'&&!graph.edges.some(e=>e.id===selected.id))selected=null;
     el('graph-name').value=graph.name;el('graph-name').disabled=false;el('graph-save').disabled=true;
@@ -71,24 +71,48 @@ window.NodeTorch=(()=>{
     catch(e){mode(enabled);el('graph-mode-status').textContent=e.message}
     finally{busy=false}
   }
+  function setPalette(open){
+    el('graph-palette').hidden=!open;el('graph-plus').setAttribute('aria-expanded',String(open));
+    if(open){palette();el('graph-search').focus()}
+  }
   function newNode(kind,x,y){
     const spec=catalog[kind];if(!spec)return null;
-    const n={id:id('node'),kind,label:spec.label,x,y,params:copy(spec.params||{})};
-    if(kind==='python'){n.inputs=copy(spec.inputs);n.outputs=copy(spec.outputs);n.code=spec.code||''}
-    return n
+    return {id:id('node'),kind:'python',definition_id:spec.id,entrypoint:spec.entrypoint,label:spec.label,x,y,params:copy(spec.params||{}),inputs:copy(spec.inputs),outputs:copy(spec.outputs),code:spec.code};
   }
   function add(kind){
     if(!graph||busy)return;
-    const scroll=el('graph-scroll'),x=scroll.scrollLeft/zoom+34+(graph.nodes.length%3)*214,y=scroll.scrollTop/zoom+34+(Math.floor(graph.nodes.length/3)%4)*240;
+    const scroll=el('graph-scroll'),x=scroll.scrollLeft/zoom+75+(graph.nodes.length%3)*214,y=scroll.scrollTop/zoom+60+(Math.floor(graph.nodes.length/3)%4)*240;
     const n=newNode(kind,x,y);if(!n)return;
-    graph.nodes.push(n);selected={kind:'node',id:n.id};pending=null;mark();render();inspector();
+    graph.nodes.push(n);selected={kind:'node',id:n.id};pending=null;setPalette(false);mark();render();inspector();
   }
   function palette(){
     const box=el('graph-palette-list');box.replaceChildren();let group=null;
-    for(const [kind,spec] of Object.entries(catalog)){
+    const q=el('graph-search').value.trim().toLowerCase();
+    const definitions=Object.entries(catalog).filter(([kind,spec])=>(kind+' '+spec.label+' '+spec.category).toLowerCase().includes(q));
+    if(!definitions.length)box.append(make('p',Object.keys(catalog).length?'No matching nodes.':'Library empty. Generate a Python node or ask the agent to create one.','small muted'));
+    for(const [kind,spec] of definitions){
       if(group!==spec.category){group=spec.category;box.append(make('div',group,'graph-palette-group'))}
-      const b=button(spec.label,()=>add(kind));b.dataset.kind=kind;box.append(b)
+      const row=make('div',null,'graph-library-row'),b=button(spec.label,()=>add(kind));b.dataset.kind=kind;
+      const remove=button('×',()=>{if(!confirm('Remove this generated definition? existing node instances stay unchanged.'))return;graph.library=graph.library.filter(d=>d.id!==kind);catalog=Object.fromEntries(graph.library.map(d=>[d.id,d]));mark();palette()});
+      remove.setAttribute('aria-label','Remove definition '+spec.label);row.append(b,remove);box.append(row)
     }
+  }
+  async function generate(){
+    if(!graph||busy)return;
+    const status=el('graph-definition-status'),code=el('graph-definition-code').value,idValue=el('graph-definition-id').value.trim(),entry=el('graph-definition-entry').value.trim();
+    if(!idValue||!code.trim()){status.textContent='Provide a definition ID and Python source.';return}
+    const definition={id:idValue,code,...(entry?{entrypoint:entry}:{})};
+    el('graph-definition-generate').disabled=true;
+    try{
+      const r=await api('/api/graph',{action:'generate',definition});
+      const d=r.definition;
+      if(catalog[d.id]&&!confirm('Replace this library definition? Existing instances retain their pinned source.'))return;
+      graph.library=(graph.library||[]).filter(x=>x.id!==d.id).concat(d);
+      catalog=Object.fromEntries(graph.library.map(x=>[x.id,x]));
+      mark();palette();status.textContent='Generated '+d.label+'. Apply to share this definition with the agent.';
+      el('graph-definition-form').hidden=true
+    }catch(e){status.textContent=e.message}
+    finally{el('graph-definition-generate').disabled=false}
   }
   function bounds(){
     let w=300,h=240;
@@ -149,11 +173,11 @@ window.NodeTorch=(()=>{
   }
   function render(){
     if(!graph)return;
-    const container=el('graph-nodes');container.replaceChildren();el('graph-empty').hidden=graph.nodes.length>0;
+    const container=el('graph-nodes');container.replaceChildren();
     for(const n of graph.nodes){
       const box=make('article',null,'graph-node'+(selected?.kind==='node'&&selected.id===n.id?' selected':''));
       box.id='graph-node-'+n.id;box.dataset.node=n.id;box.style.left=n.x+'px';box.style.top=n.y+'px';
-      const h=make('div',null,'graph-node-head');h.append(make('span',catalog[n.kind]?.category||n.kind,'graph-node-kind'),make('strong',n.label));
+      const h=make('div',null,'graph-node-head');h.append(make('span',catalog[n.definition_id]?.category||legacy[n.kind]?.category||'Python','graph-node-kind'),make('strong',n.label));
       h.onpointerdown=e=>drag(e,n,box);
       const list=make('div',null,'graph-port-list');
       for(const dir of ['in','out'])for(const [port,type] of Object.entries(portMap(n,dir))){
@@ -184,14 +208,14 @@ window.NodeTorch=(()=>{
     }
   }
   function inspector(){
-    const box=el('graph-inspector-content');box.replaceChildren();
+    const box=el('graph-inspector-content');box.replaceChildren();el('graph-inspector').hidden=!selected;
     if(selected?.kind==='edge'){
       const e=graph.edges.find(x=>x.id===selected.id);if(!e){selected=null;return inspector()}
       box.append(make('p',nodeBy(e.from.node).label+' · '+e.from.port+' → '+nodeBy(e.to.node).label+' · '+e.to.port),button('Remove connection',()=>{graph.edges=graph.edges.filter(x=>x.id!==e.id);selected=null;mark();render();inspector()},'subtle danger-action'));return
     }
     const n=selected?.kind==='node'?nodeBy(selected.id):null;
     if(!n){box.append(make('p','Select a node or connection.','small muted'));return}
-    box.append(make('p',catalog[n.kind]?.label||n.kind,'small muted'));
+    box.append(make('p',catalog[n.definition_id]?.label||legacy[n.kind]?.label||'Python operation','small muted'));
     function editJson(title,key,{ports=false}={}){
       const token=n.id+':'+key,raw=invalidFields.get(token)??JSON.stringify(n[key],null,2);
       const field=input(title,raw,()=>{},{area:true,cls:ports?'graph-port-edit':''});
@@ -243,19 +267,11 @@ window.NodeTorch=(()=>{
     }catch(e){msg(e.message)}
     finally{busy=false;lockEditor(false)}
   }
-  function replaceDraft(d){graph=copy(d);selected=null;pending=null;invalidFields.clear();el('graph-name').value=graph.name;mark();render();inspector()}
-  function example(){
-    if(!graph||busy||((dirty||graph.nodes.length)&&!confirm('Replace the current draft with the example? The saved workflow stays unchanged until Apply.')))return;
-    const ns=[
-      newNode('dataset',40,70),newNode('tokenizer',274,70),newNode('model',520,20),newNode('trainer',760,70),newNode('evaluation',1000,70),newNode('export',1240,70)
-    ];
-    const es=[];function link(i,op,j,ip){es.push({id:id('edge'),from:{node:ns[i].id,port:op},to:{node:ns[j].id,port:ip}})}
-    link(0,'data',1,'data');link(1,'tokenizer',2,'tokenizer');link(2,'model',3,'model');link(1,'tokens',3,'tokens');link(3,'model',4,'model');link(1,'tokens',4,'tokens');link(4,'model',5,'model');link(1,'tokenizer',5,'tokenizer');
-    replaceDraft({schema:1,name:'Example · dense pretraining',nodes:ns,edges:es});fit()
-  }
+  function replaceDraft(d){graph=copy(d);catalog=Object.fromEntries((graph.library||[]).map(x=>[x.id,x]));palette();selected=null;pending=null;invalidFields.clear();el('graph-name').value=graph.name;mark();render();inspector()}
   el('graph-zoom-in').onclick=()=>changeZoom(zoom*1.25);
   el('graph-zoom-out').onclick=()=>changeZoom(zoom/1.25);
   el('graph-zoom-fit').onclick=fit;
+  el('graph-scroll').addEventListener('wheel',e=>{e.preventDefault();changeZoom(zoom*(e.deltaY<0?1.12:1/1.12))},{passive:false});
   el('graph-surface').onpointerdown=e=>{
     if(e.target!==el('graph-surface')||e.button!==0)return;
     const surface=el('graph-surface'),scroll=el('graph-scroll'),sx=e.clientX,sy=e.clientY,sl=scroll.scrollLeft,st=scroll.scrollTop;
@@ -267,7 +283,13 @@ window.NodeTorch=(()=>{
   el('graph-mode-enabled').onchange=setMode;
   el('graph-name').oninput=e=>{if(graph){graph.name=e.target.value;mark()}};
   el('graph-save').onclick=save;
-  el('graph-example').onclick=example;
+  el('graph-plus').onclick=()=>setPalette(el('graph-palette').hidden);
+  el('graph-palette-close').onclick=()=>setPalette(false);
+  el('graph-search').oninput=palette;
+  el('graph-create-def').onclick=()=>{el('graph-definition-form').hidden=!el('graph-definition-form').hidden};
+  el('graph-definition-generate').onclick=generate;
+  el('graph-inspector-close').onclick=()=>{selected=null;pending=null;render();inspector()};
+  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){setPalette(false);selected=null;pending=null;render();inspector()}});
   el('graph-reload').onclick=async()=>{if(dirty&&!confirm('Discard unsaved graph changes and reload?'))return;try{await load()}catch(e){msg(e.message)}};
   el('graph-import').onclick=()=>el('graph-import-file').click();
   el('graph-import-file').onchange=async e=>{
@@ -280,7 +302,7 @@ window.NodeTorch=(()=>{
       // the saved version until the operator explicitly applies the draft.
       if(!enabled)throw Error('Enable Graph Mode first');
       const r=await api('/api/graph',{action:'validate',graph:d});
-      replaceDraft(r.graph)
+      legacy=r.legacy_ports||{};replaceDraft(r.graph)
     }catch(err){msg(err.message)}
   };
   el('graph-export').onclick=()=>{if(!graph)return;if(invalidFields.size){msg('Fix invalid fields before exporting; invalid JSON cannot be represented in a workflow.');return}const u=URL.createObjectURL(new Blob([JSON.stringify(graph,null,2)],{type:'application/json'})),a=make('a');a.href=u;a.download='nodetorch-workflow.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};

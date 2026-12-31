@@ -82,6 +82,28 @@ def test_graph_schema_and_diagnostics(tmp_path):
         nodetorch.validate(bad)
 
 
+def test_programmatic_definitions_are_generated_and_instances_pinned(tmp_path):
+    target = tmp_path / "never-created"
+    source = f"open({str(target)!r}, 'w').write('bad')\n" + "def train(model: torch.nn.Module, steps=100, *, lr=0.001) -> Model:\n    return model\n"
+    d = nodetorch.generate_definition({"id":"trainer","code":source})
+    assert d["inputs"] == {"model":"torch.nn.Module"}
+    assert d["params"] == {"steps":100,"lr":0.001}
+    assert d["outputs"] == {"result":"Model"}
+    assert not target.exists()
+    g,_=nodetorch.apply(nodetorch.empty(),[{"op":"define_python","definition":{"id":"trainer","code":source}},{"op":"instantiate","definition_id":"trainer","id":"train1","x":100,"y":200}])
+    g2,_=nodetorch.apply(g,[{"op":"define_python","definition":{"id":"trainer","code":"def train(model: Model, steps=5) -> Model:\n    return model"}}])
+    assert g2["nodes"][0]["code"]==source and g2["nodes"][0]["params"]["steps"]==100
+    assert g2["library"][0]["params"]["steps"]==5
+    g3,_=nodetorch.apply(g2,[{"op":"remove_definition","id":"trainer"}])
+    assert not g3["library"] and g3["nodes"]==g2["nodes"]
+    assert not target.exists()
+    with pytest.raises(ValueError,match="entrypoint"):
+        nodetorch.generate_definition({"id":"ambiguous","code":"def a(): pass\ndef b(): pass"})
+    older={"schema":1,"name":"old","nodes":[node("old","model")],"edges":[]}
+    migrated,_=nodetorch.validate(older)
+    assert migrated["library"]==[] and migrated["nodes"][0]["kind"]=="model"
+
+
 def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     client, headers = workspace
     get = lambda **kw: client.get("/api/graph", headers=headers, **kw).json
@@ -89,7 +111,7 @@ def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     assert client.get("/api/graph").status_code == 403
     before = copy.deepcopy(server_state.settings)
     start = get()
-    assert not start["enabled"] and not start["execution_supported"] and start["graph"] == nodetorch.empty()
+    assert not start["enabled"] and not start["execution_supported"] and start["graph"] == nodetorch.empty() and start["catalog"] == {}
     assert not server_nodetorch.path().exists()
     assert post(action="apply", revision=start["revision"], operations=[{"op":"rename","name":"blocked"}]).status_code == 409
     call = lambda cmd: server_agent._agent_tool_tns({"command": cmd})
@@ -176,41 +198,57 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-nav")).to_be_visible()
             assert page.locator("nav button[data-page]:visible").count()==8
             page.locator("#graph-nav").click()
-            expect(page.locator("#graph-palette-list button")).to_have_count(len(nodetorch.CATALOG))
-            page.locator("#graph-example").click()
-            expect(page.locator(".graph-node")).to_have_count(6)
-            expect(page.locator(".graph-edge")).to_have_count(8)
-            assert int(page.locator("#graph-zoom-label").inner_text().strip("%")) < 100
-            # Drag a visible node, then add a custom editable operation.
+            expect(page.locator("#graph-plus")).to_be_visible()
+            expect(page.locator("#graph-palette")).to_be_hidden()
+            expect(page.locator("#graph-inspector")).to_be_hidden()
+            expect(page.locator(".graph-node")).to_have_count(0)
+            assert page.locator("#page-graph .card").count()==0
+            page.screenshot(path=str(tmp_path/"graph-blank.png"))
+            # Empty library; agent generates two actual types, with typed ports
+            # and default parameters derived from their Python functions.
+            page.locator("#graph-plus").click()
+            expect(page.locator("#graph-palette-list button[data-kind]")).to_have_count(0)
+            current=client.get("/api/graph",headers=headers).json
+            ops=[{"op":"define_python","definition":{"id":"make_model","code":"import torch\ndef make_model(width=8) -> Model:\n    return torch.nn.Linear(width, width)"}},
+                 {"op":"define_python","definition":{"id":"train","code":"def train(model: Model, steps=100) -> Model:\n    return model"}}]
+            server_agent._agent_tool_tns({"command":"tns graph apply --revision "+current["revision"]+" --json "+shlex.quote(json.dumps(ops))})
+            expect(page.locator("#graph-palette-list button[data-kind]")).to_have_count(2,timeout=12000)
+            page.locator('#graph-palette-list button[data-kind=make_model]').click()
+            expect(page.locator(".graph-node")).to_have_count(1)
+            expect(page.locator("#graph-palette")).to_be_hidden()
+            page.locator("#graph-plus").click()
+            page.locator('#graph-palette-list button[data-kind=train]').click()
+            expect(page.locator(".graph-node")).to_have_count(2)
+            page.locator(".graph-node").first.locator('[data-direction=out][data-port=result]').click()
+            page.locator(".graph-node").last.locator('[data-direction=in][data-port=model]').click()
+            expect(page.locator(".graph-edge")).to_have_count(1)
+            # Drag a visible node and verify its actual saved position changes.
             first=page.locator(".graph-node").first
             old=first.evaluate("n=>parseInt(n.style.left)")
             head=first.locator(".graph-node-head").bounding_box()
             page.mouse.move(head["x"]+50,head["y"]+20);page.mouse.down()
             page.mouse.move(head["x"]+85,head["y"]+50,steps=6);page.mouse.up()
             assert first.evaluate("n=>parseInt(n.style.left)")>old
-            page.locator('#graph-palette-list button[data-kind=python]').click()
-            expect(page.locator(".graph-node")).to_have_count(7)
-            page.locator("#graph-zoom-fit").click()
-            page.locator(".graph-node").nth(3).locator('[data-direction=out][data-port=model]').click()
-            page.locator(".graph-node").last.locator('[data-direction=in][data-port=input]').click()
-            expect(page.locator(".graph-edge")).to_have_count(9)
-            page.locator(".graph-node").last.locator(".graph-node-head").click()
-            page.locator("textarea.graph-code").fill("import torch\n# draft only\n")
-            params = page.locator("#graph-inspector-content textarea").first
-            params.fill("{broken")
+            page.locator("#graph-plus").click()
+            page.locator("#graph-create-def").click()
+            page.locator("#graph-definition-id").fill("export_model")
+            page.locator("#graph-definition-code").fill("def export_model(model: Model, format='safetensors') -> Artifact:\n    return model")
+            page.locator("#graph-definition-generate").click()
+            expect(page.locator('#graph-palette-list button[data-kind=export_model]')).to_be_visible()
+            page.locator('#graph-palette-list button[data-kind=export_model]').click()
+            expect(page.locator(".graph-node")).to_have_count(3)
+            page.locator("#graph-plus").click()
+            page.locator(".graph-actions > summary").click()
             page.locator("#graph-name").fill("User workflow")
-            expect(page.locator("#graph-save")).to_be_disabled()
-            page.locator(".graph-node").first.locator(".graph-node-head").click()
-            page.locator(".graph-node").last.locator(".graph-node-head").click()
-            expect(page.locator("#graph-inspector-content textarea").first).to_have_value("{broken")
-            page.locator("#graph-inspector-content textarea").first.fill('{"custom":2}')
-            expect(page.locator("#graph-save")).to_be_enabled()
             page.locator("#graph-save").click()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
             current=client.get("/api/graph",headers=headers).json
             assert current["graph"]["name"]=="User workflow"
-            assert current["node_count"]==7 and current["edge_count"]==9
-            assert any(n.get("code")=="import torch\n# draft only\n" for n in current["graph"]["nodes"])
+            assert current["node_count"]==3 and current["definition_count"]==3 and current["edge_count"]==1
+            assert current["catalog"]["train"]["inputs"]=={"model":"Model"}
+            assert server_agent._agent_tool_tns({"command":"tns graph get --definition train"})["definition"]["entrypoint"]=="train"
+            assert current["catalog"]["train"]["params"]=={"steps":100}
+            assert current["catalog"]["export_model"]["outputs"]=={"result":"Artifact"}
             # Agent applies a change to the same graph. Clean canvas refreshes it.
             cmd="tns graph apply --revision "+current["revision"]+" --json "+shlex.quote(json.dumps([{"op":"rename","name":"Agent workflow"}]))
             server_agent._agent_tool_tns({"command":cmd})
@@ -226,6 +264,8 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
             with page.expect_download() as downloaded:page.locator("#graph-export").click()
             assert downloaded.value.suggested_filename=="nodetorch-workflow.json"
+            page.locator("#graph-palette-close").click()
+            page.keyboard.press("Escape")
             page.screenshot(path=str(tmp_path/"graph.png"))
             page.locator("nav [data-page=settings]").click()
             page.locator("#graph-mode-enabled").uncheck()
@@ -236,7 +276,10 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-mode-enabled")).to_be_enabled()
             page.locator("#graph-mode-enabled").check()
             page.locator("#graph-nav").click()
+            expect(page.locator("#graph-status")).to_contain_text("Saved revision")
+            page.locator("#graph-plus").click()
+            page.locator(".graph-actions > summary").click()
             expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
-            expect(page.locator(".graph-node")).to_have_count(7)
+            expect(page.locator(".graph-node")).to_have_count(3)
             assert not errors,errors
         finally:browser.close()

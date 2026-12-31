@@ -47,4 +47,4 @@ Remaining design concerns:
 - Keep remote calls and state-changing operations approval-aware.
 - Avoid expanding discovery or training features before successful native runs.
 
-NodeTorch graph get/mode/apply share the authenticated revisioned graph API with Settings and the experimental canvas. The graph contract stores typed declarations and inert Python source only; it is not an execution escape hatch.
+Graph get/mode/apply share the authenticated revisioned graph API with Settings and the experimental canvas. The graph contract stores programmatically generated Python definitions, typed declarations and inert source only; it is not an execution escape hatch.

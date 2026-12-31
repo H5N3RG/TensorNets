@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Overview',training:'Pretraining Configuration',posttraining:'Posttraining Configuration',network:'Network',data:'Training data',inference:'Inference',settings:'Settings',graph:'NodeTorch Graph'};
+const titles={overview:'Overview',training:'Pretraining Configuration',posttraining:'Posttraining Configuration',network:'Network',data:'Training data',inference:'Inference',settings:'Settings',graph:'Graph'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
