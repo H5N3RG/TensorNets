@@ -507,7 +507,7 @@ TensorNets includes a built-in **Training Agent** directly in the Web UI and CLI
   - **Anthropic Messages API** (`/v1/messages`)
   - **Optional Sign in with ChatGPT (OpenAI SIWC)** via official Open-Source OAuth 2.0 PKCE (`127.0.0.1` loopback callback, dynamic registration or configurable `client_id`, Responses API `/v1/responses`) plus Anthropic via API key
   - Raw keys and OAuth tokens are **never** written to `config.json`; sign-in tokens are stored locally in `.tensornets/agent_auth.json`, `.tensornets/peers.json` (`0600`), and API keys can be referenced via environment variable names (`api_key_env`).
-- **Worker Control & Preflight:** `training_preflight` (read-only) reports readiness, required/assigned/missing pipeline slots (`trunk`, `baseline`, `expert0..N-1`), enabled/disabled workers, corpus status, blockers, and warnings. `set_worker_enabled` (write, approval-gated) enables or disables a worker (`worker_id` or `local`) and optionally assigns slots via a list of slot names, an expert index, or `all`; `assign_worker_slots` updates the slot assignment. A worker holds one expert slot, and trunk/baseline jobs run on any enabled worker that has a slot.
+- **Worker Control & Preflight:** `training_preflight` (read-only) reports readiness, required/assigned/missing pipeline slots (`trunk`, `baseline`, `expert0..N-1`), enabled/disabled workers, corpus status, blockers, and warnings. `set_worker_enabled` (write, approval-gated) enables or disables a worker (`worker_id` or `local`) and optionally assigns slots via a list of slot names, an expert index, or `all`; `assign_worker_slots` updates the slot assignment. Dense jobs use any enabled compatible worker without an expert slot. For expert strategies, a worker holds one specialist slot.
 - **Persistent Run History:** Step metrics are appended to `run/<run_id>/metrics.jsonl` and log entries to `run/<run_id>/logs.jsonl`. On startup the coordinator restores the loss chart and recent logs of the active or most recent run. `GET /api/runs` lists runs with persistence flags, `GET /api/runs/<run_id>/metrics` returns persisted curves, `GET /api/runs/<run_id>/logs` and `GET /api/logs?run_id=<run_id>` return persisted logs. Agent tools `list_runs` and `get_run_metrics` expose the same history, and `get_logs` accepts an optional `run_id`.
 - **Safety Modes:** **Ask** (default) runs read-only tools immediately and pauses for explicit inline approval before any mutating tool (`apply_preset`, `update_training_config`, `start_training`, `stop_training`, `set_worker_enabled`, `assign_worker_slots`); **Auto** executes enabled tools autonomously.
 
@@ -616,7 +616,7 @@ specific operation. For example, inside the agent:
 tns help workers
 tns worker set local --enabled --slots all
 tns worker set local --disabled
-tns arch inspect native-modern
+tns arch inspect native-dense
 tns corpus inspect
 ```
 
@@ -739,18 +739,18 @@ Executable profiles:
     Change model width, layer count, heads, FFN multiplier, vocabulary,
     context, number/names of specialists and merged top-k through the
     Architecture Studio. Specialist widths must match the reference FFN.
-  - Native classic/modern/custom/dense profiles are retained in the **Legacy /
-    preview** profile group to preserve historical runs and hashes; prefer
-    Qwen3 or FlexOlmo for new runs. No existing model or configuration is
-    automatically deleted or migrated.
+  - **Native Dense** remains a supported profile, including the experimental
+    Vulkan path. Native classic/modern/custom Trunk/Expert profiles have been
+    retired from the selectable built-in library. The historical models and
+    architecture hashes remain supported; no existing model or configuration
+    is automatically deleted or migrated.
 - **HF configuration templates/imports** (Llama, Mistral, Qwen2/Qwen3,
-  GPT-2 and Mixtral) and native layer-MoE/hybrid topology templates
-  are explicitly **preview-only**. The resolver validates declared dimensions,
+  GPT-2 and Mixtral) are explicitly **preview-only**. The resolver validates declared dimensions,
   but will not activate them or execute remote code. A future backend must
   register a factory and a tested partition strategy before it can train.
   No pretrained HF weights or Python plugins are downloaded. Use the explicitly registered Qwen3 reference profile rather than importing an arbitrary HF config to train.
 
-The native Partition Planner produces a frozen-trunk dependency graph:
+For historical or manually authored native T/E specifications, the Partition Planner still produces a frozen-trunk dependency graph:
 trunk → independent experts → coordinator merge/router, with a separate
 comparison baseline. Dense registers an independent fit → evaluate/export plan. The coordinator
 selects the initial stage and expert dependencies from the pinned plan. Training, inference, evaluation and merged-model reconstruction
@@ -763,8 +763,9 @@ For a reference dense run after activating a corpus (the following are built-in 
 
 ```bash
 tns arch use qwen3-dense-20m
-# Legacy compatibility: tns arch use native-dense
-tns worker set local --enabled --slots dense
+# Native/Vulkan alternative: tns arch use native-dense
+tns worker set local --enabled
+tns corpus prepare # optional --worker <registered-name>; wait until verified
 tns preflight
 tns start --type dense --node local --steps 100
 # After the checkpoint is verified:
@@ -786,6 +787,7 @@ Select the built-in profile in Training Configuration, or use:
 ```bash
 tns arch use flexolmo-coordinated
 tns worker set local --enabled --slots expert0
+tns corpus prepare # wait until verified
 tns preflight
 tns pipeline --steps 100
 # Or train public reference with --type trunk, each branch with --type expert,
@@ -795,6 +797,19 @@ tns pipeline --steps 100
 A single worker can execute specialists sequentially; multiple eligible
 workers can train them concurrently. The reference must not change after
 specialists exist; use a new run to continue pretraining the reference.
+### Preset policy
+
+All built-in training presets (including hardware recommendations and the fresh
+`default`) now describe **dense models**. Choose Qwen3 Dense or FlexOlmo from
+the architecture profile library; Native Dense remains available for the
+experimental Vulkan hardware path. The historical native Trunk/Expert
+profiles and explicit native Trunk/Expert custom presets are no longer offered
+for new preset selection. Existing configuration files, user preset files,
+saved architecture revisions and pinned runs/checkpoints are retained;
+the legacy model decoder and checkpoint hashes are unchanged. Updating an
+existing installation does not silently replace its active architecture.
+Select a dense preset or a FlexOlmo profile to start a new architecture.
+
 The fixed training strategy specifies which modules participate, which are
 frozen, shard assignment, loss terms and how checkpoints are assembled.
 Editable recipe settings such as learning rates, steps, micro-batches and
@@ -805,8 +820,8 @@ uses inline JSON only):
 
 ```bash
 tns arch list
-tns arch inspect native-modern
-tns arch export native-custom > architecture.json
+tns arch inspect native-dense
+tns arch export qwen3-dense-20m > architecture.json
 tns arch create experiment --file architecture.json
 tns arch inspect experiment # validation, resolved spec, resource estimate, partition plan
 tns arch edit experiment --file architecture.json

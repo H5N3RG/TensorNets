@@ -4125,7 +4125,7 @@ function archRenderCatalog(){
 function archRenderRegistry(){
   const container=$('arch-registry');container.replaceChildren();
   let total=0;
-  for(const [group,entries] of [['Reference architectures',(archStudio.registry?.profiles||[]).filter(p=>p.backend==='transformers')],['Saved architectures',archStudio.registry?.saved||[]],['Legacy / preview',(archStudio.registry?.profiles||[]).filter(p=>p.backend!=='transformers')]]){
+  for(const [group,entries] of [['Reference architectures',(archStudio.registry?.profiles||[]).filter(p=>p.backend==='transformers')],['Saved architectures',archStudio.registry?.saved||[]],['Native / preview',(archStudio.registry?.profiles||[]).filter(p=>p.backend!=='transformers')]]){
     container.append(archNode('div',group,'arch-registry-heading'));
     if(!entries.length)container.append(archNode('span','None yet','small muted'));
     for(const entry of entries){

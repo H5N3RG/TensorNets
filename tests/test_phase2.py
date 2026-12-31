@@ -93,15 +93,17 @@ class SchemaAndPresetsApiTest(ApiTestBase):
         self.assertEqual(set(BUILTINS) - set(body["presets"]), set())
         self.assertEqual(body["presets"]["laptop-cpu"]["training.model.n_layers"], 2)
         self.assertEqual(body["current"]["training.preset"], "default")
-        self.assertEqual(body["arch_hash"], config.arch_hash(config.default_training()))
+        self.assertEqual(body["arch_hash"], config.arch_hash(config.operator_default_training()))
 
     def test_presets_list_builtin_and_custom(self):
         self.presets_dir.mkdir()
         (self.presets_dir / "tiny-custom.json").write_text(json.dumps({
             "description": "Tiny custom preset.",
             "training": {"model": {"d_model": 64, "n_layers": 2, "n_heads": 4, "ctx_len": 64},
-                          "experts": [{"name": "only", "width": 32}]},
+                          "experts": []},
         }), encoding="utf-8")
+        legacy=self.presets_dir/"old-native.json"
+        legacy.write_text(json.dumps({"training":config.default_training()}))
         (self.presets_dir / "broken.json").write_text(json.dumps({"training": {"model": {"vocab_size": 99}}}), encoding="utf-8")
         r = self.client.get("/api/presets", headers=self.headers)
         self.assertEqual(r.status_code, 200)
@@ -113,11 +115,14 @@ class SchemaAndPresetsApiTest(ApiTestBase):
             self.assertTrue(by_name[name]["description"])
             self.assertTrue(by_name[name]["summary"]["text"])
         d = by_name["default"]["summary"]
-        self.assertEqual((d["d_model"], d["n_layers"], d["experts"], d["expert_widths"]), (256, 4, 3, [128, 384, 896]))
+        self.assertEqual((d["d_model"], d["n_layers"], d["experts"], d["expert_widths"]), (256, 4, 0, []))
         c = by_name["tiny-custom"]
         self.assertFalse(c["builtin"])
         self.assertEqual(c["description"], "Tiny custom preset.")
-        self.assertEqual(c["summary"]["experts"], 1)
+        self.assertEqual(c["summary"]["experts"], 0)
+        self.assertNotIn("old-native",by_name)
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(self.client.post("/api/presets/apply",headers=self.headers,json={"name":"old-native"}).status_code,400)
         self.assertEqual(c["training"]["model"]["d_model"], 64)
         self.assertFalse(by_name["broken"]["valid"])
 
@@ -126,7 +131,7 @@ class SchemaAndPresetsApiTest(ApiTestBase):
         self.assertEqual(r.status_code, 200, r.get_json())
         body = r.get_json()
         self.assertEqual(body["training"]["preset"], "laptop-cpu")
-        self.assertEqual(len(body["training"]["experts"]), 2)
+        self.assertEqual(len(body["training"]["experts"]), 0)
         self.assertEqual(body["arch_hash"], config.arch_hash(config.resolve_training(preset="laptop-cpu")))
         self.assertEqual(body["hardware"]["precision"], "fp32")
         saved = json.loads((self.state_dir / "config.json").read_text(encoding="utf-8"))
@@ -135,7 +140,7 @@ class SchemaAndPresetsApiTest(ApiTestBase):
 
         r = self.client.post("/api/presets/apply", headers=self.headers, json={"preset": "datacenter-h200"})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(r.get_json()["training"]["experts"]), 4)
+        self.assertEqual(len(r.get_json()["training"]["experts"]), 0)
 
         self.assertEqual(self.client.post("/api/presets/apply", headers=self.headers, json={"name": "nope"}).status_code, 400)
         self.assertEqual(self.client.post("/api/presets/apply", headers=self.headers, json={}).status_code, 400)
@@ -176,9 +181,9 @@ class StarterCorpusApiTest(ApiTestBase):
         # Training readiness: corpus splits into shards for the default and laptop architectures.
         for preset in ("default", "laptop-cpu"):
             t = config.resolve_training(preset=preset)
-            parts = core.split(sample.read_bytes(), n=len(t["experts"]),
+            parts = core.split(sample.read_bytes(), n=max(1,len(t["experts"])),
                                train_val_split=t["hyperparameters"]["train_val_split"], ctx_len=t["model"]["ctx_len"])
-            self.assertEqual(len(parts), len(t["experts"]))
+            self.assertEqual(len(parts), 1)
 
         # Existing corpus is protected unless replacement is confirmed.
         r = self.client.post("/api/corpus/sample", headers=self.headers, json={})
@@ -240,7 +245,7 @@ class CliTest(unittest.TestCase):
             r = self.cli("config", "set", *args)
             self.assertEqual(r.returncode, 0, (args, r.stderr))
             self.assertTrue(check(self.cfg()), (args, self.cfg()))
-        self.assertEqual([e["name"] for e in self.cfg()["training"]["experts"]][:3], ["small", "medium", "large"])
+        self.assertEqual([e["name"] for e in self.cfg()["training"]["experts"]],["expert0","expert1","expert2","expert3"])
 
         before = self.cfg()
         for args in (

@@ -22,6 +22,7 @@ def isolated(tmp_path, monkeypatch):
     orig_active = server_state.active_run_id
     orig_result = dict(server_state.result)
     fresh = config.defaults()
+    fresh["training"] = config.default_training()  # Historical expert-run compatibility fixture.
     fresh["training"]["corpus"]["path"] = str(corpus)
     with server_state.lock:
         server_state.settings.clear()

@@ -66,6 +66,7 @@ def env(tmp_path, monkeypatch):
     training = config.default_training()
     (rdir / "run.json").write_text(json.dumps({"run_id": "run-up", "created_at": "2026-12-27", "training": training}))
     cfg = config.defaults()
+    cfg["training"] = training  # Existing pinned legacy run, not a new model.
     cfg["network"].update({"bind_host": "127.0.0.1", "advertise_host": "127.0.0.1", "port": 8700})
     config.save(cfg)
     monkeypatch.setattr(server_state, "RUN", run)

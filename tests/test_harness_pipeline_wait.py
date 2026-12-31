@@ -26,6 +26,7 @@ def isolated(tmp_path, monkeypatch):
     orig_pipeline = server_state.pipeline
     orig_result = dict(server_state.result)
     fresh = config.defaults()
+    fresh["training"] = config.default_training()  # Historical expert-run compatibility fixture.
     fresh["training"] = config.validate_training({
         **fresh["training"],
         "model": {**fresh["training"]["model"], "d_model": 32, "n_layers": 1, "n_heads": 2, "ctx_len": 16},

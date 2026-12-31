@@ -399,17 +399,23 @@ class CoordinatorApiSmokeTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertTrue((self.run_dir / rid / "expert3.pt").is_file())
 
-        # 7. Shrinking experts to 2 clears w-p3's out-of-range slot 3 and resets active_run_id
+        # 7. Switching to the new dense preset clears the slot, but the
+        # enabled worker remains available and old checkpoints stay intact.
         r = self.client.post("/api/training", headers=self.headers, json={"preset": "laptop-cpu"})
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertIsNone(r.get_json()["active_run_id"])
         st = self.client.get("/api/state", headers=self.headers).get_json()
         self.assertIsNone(st["nodes"]["w-p3"]["slot"])
-        self.assertFalse(st["nodes"]["w-p3"]["enabled"])
+        self.assertTrue(st["nodes"]["w-p3"]["enabled"])
+        self.assertEqual(st["training"]["experts"], [])
+        self.assertTrue((self.run_dir / rid / "expert3.pt").is_file())
 
     def test_legacy_run_detection(self):
         # Put a legacy flat trunk.pt in run/
         (self.run_dir / "trunk.pt").write_bytes(core.pack(core.Trunk()))
+        assert server_training.detect_initial_run() is None
+        # A saved legacy configuration still detects the old flat run.
+        server_state.settings["training"]=config.default_training()
         server_training.detect_initial_run()
         st = self.client.get("/api/state", headers=self.headers).get_json()
         self.assertEqual(st["run_id"], "legacy")

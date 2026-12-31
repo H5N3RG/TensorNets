@@ -98,7 +98,10 @@ def test_registry_api_versions_hf_preview_and_harness(isolated,tmp_path,monkeypa
         assert r.status_code==200,r.get_json()
         return r.get_json()
     assert client.post("/api/arch",json={"action":"list"}).status_code==403
-    listing=call("list");assert {"native-classic","native-modern","native-custom","hf-llama"}<={r["id"] for r in listing["profiles"]}
+    listing=call("list");assert {"native-dense","qwen3-dense-20m","qwen3-dense-95m","flexolmo-coordinated","hf-llama"}<={r["id"] for r in listing["profiles"]}
+    assert all(r["topology"]!="trunk-expert" for r in listing["profiles"])
+    for retired in ("native-classic","native-modern","native-custom"):
+        assert client.post("/api/arch",headers=h,json={"action":"inspect","id":retired}).status_code==400
     spec=architecture.from_training(tiny())
     a=call("create",id="my-design",spec=spec);assert a["revision"]==1
     modified=copy.deepcopy(spec);modified["model"]["components"]["ffn_hidden"]=67

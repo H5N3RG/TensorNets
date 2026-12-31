@@ -382,14 +382,15 @@ def profiles():
     import config
     base=from_training(config.default_training())
     modern=copy.deepcopy(base);modern["model"]["arch_type"]="modern"
-    custom=copy.deepcopy(modern);custom["model"]["arch_type"]="custom"
-    out={"native-classic":("Legacy · TNS Native Classic",base),"native-modern":("Legacy · TNS Native Modern",modern),"native-custom":("Legacy · TNS Custom Transformer",custom)}
+    # Native trunk/expert implementations remain available for saved model
+    # compatibility but are no longer offered as built-in profiles.
+    out={}
     for fam in sorted(HF_FAMILIES):
         hf={"model_type":fam,"hidden_size":512,"num_attention_heads":8,"num_hidden_layers":6,"max_position_embeddings":2048,"vocab_size":32000}
         out[f"hf-{fam}"]=(f"{fam} configuration template (preview)",import_hf(hf))
     dense=copy.deepcopy(modern);dense["topology"]="dense";dense["experts"]=[]
     dense["tokenizer"].update(type="bpe",vocab_size=8192);dense["model"]["vocab_size"]=8192
-    out["native-dense"]=("Legacy · Native Dense Transformer",dense)
+    out["native-dense"]=("Native Dense Transformer",dense)
     for ident,label,width,layers,heads,kv in (
         ("qwen3-dense-20m","Qwen3 Dense · 20M reference",384,8,6,2),
         ("qwen3-dense-95m","Qwen3 Dense · 95M reference",768,12,12,4),
@@ -403,7 +404,4 @@ def profiles():
                          ctx_len=256,ffn_mult=3,vocab_size=8192,flex_top_k=2)
     flex["experts"]=[{"name":"specialist0","width":768},{"name":"specialist1","width":768}]
     out["flexolmo-coordinated"] = ("FlexOlmo · decentralized reference",flex)
-    for topo in ("layer-moe","hybrid"):
-        p=copy.deepcopy(custom);p["topology"]=topo
-        out[f"native-{topo}-preview"]=(f"Native {topo} (preview)",p)
     return out

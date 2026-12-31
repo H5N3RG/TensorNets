@@ -68,11 +68,11 @@ DEFAULT_AGENT_SYSTEM_PROMPT = (
     "or starting/stopping training), explain clearly what will change and why. Be concise, accurate, and practical. "
     "Full training workflow: "
     "1) Inspect fleet and readiness with `tns workers`, `tns preflight`, and `tns config get`. "
-    "If a worker is disabled or has no slot, use `tns worker set local --enabled --slots all` or `tns worker set <worker> --slots <slot>`. "
+    "For dense use `tns worker set local --enabled`; only expert architectures require a slot assignment. "
     "2) Configure architecture with `tns presets`, `tns config set`, or `tns arch inspect/use`. For data, inspect the static URL-list contract with `tns corpus inspect`, then `tns corpus build` with an explicit data budget. "
     "Wait for the background job, "
-    "and `tns corpus activate <build_id>`. Verify preflight before starting training. Local datasets are also supported. "
-    "3) Launch training: use `tns pipeline` for the active architecture plan (Qwen3 dense fit/export, FlexOlmo reference/specialists/assembly, or legacy T/E), "
+    "and `tns corpus activate <build_id>`. For acquired or BPE data run `tns corpus prepare` and wait for verified token shards; curation is optional. Verify preflight before starting training. Local datasets are also supported. "
+    "3) Launch training: use `tns pipeline` for the active architecture plan (Native/Qwen3 dense fit/export or FlexOlmo reference/specialists/assembly; native T/E is retired from presets and only remains for historical/manual compatibility), "
     "or inspect `tns arch inspect` before using `tns start` for compatible stages (`--type dense|export|trunk|expert|baseline|merge`, `--slot <n>` or `--all` for experts). "
     "Run isolation: trunk/dense and legacy baseline starts automatically create a fresh run when the active run already has artifacts; "
     "use `--new-run` to force a new run or `--resume [<run_id>]` to continue from saved checkpoints. "
@@ -147,23 +147,26 @@ _DEFAULT_TRAINING = {
     },
 }
 
+# Historical omitted fields/checkpoints and protocol-2 jobs must still resolve
+# against the original classic model. Only operator-facing defaults change.
+_OPERATOR_DEFAULT_TRAINING=copy.deepcopy(_DEFAULT_TRAINING)
+_OPERATOR_DEFAULT_TRAINING["model"].update(arch_type="modern",n_kv_heads=2)
+_OPERATOR_DEFAULT_TRAINING["experts"]=[]
+
 PRESETS = {
     'default': {
-        'description': 'Classic TensorNets defaults (d=256, 4 layers, 3 experts).',
-        'training': copy.deepcopy(_DEFAULT_TRAINING),
+        'description': 'Native Dense Transformer (d=256, 4 layers; no experts).',
+        'training': copy.deepcopy(_OPERATOR_DEFAULT_TRAINING),
     },
     'laptop-cpu': {
-        'description': 'Quick first run on a CPU or small laptop.',
+        'description': 'Small Native Dense Transformer for a CPU, laptop or Vulkan worker.',
         'training': {
             'preset': 'laptop-cpu',
-            'model': {'d_model': 128, 'n_layers': 2, 'n_heads': 4, 'ctx_len': 128, 'ffn_mult': 4, 'vocab_size': 256},
-            'experts': [
-                {'name': 'small', 'width': 64},
-                {'name': 'medium', 'width': 192},
-            ],
+            'model': {'arch_type': 'modern', 'n_kv_heads': 2, 'd_model': 128, 'n_layers': 2, 'n_heads': 4, 'ctx_len': 128, 'ffn_mult': 4, 'vocab_size': 256},
+            'experts': [],
             'hyperparameters': {
-                'steps': {'trunk': 400, 'expert': 200, 'baseline': None, 'router': 100},
-                'batch_size': {'trunk': 8, 'expert': 8, 'baseline': 8, 'router': 8},
+                'steps': {'trunk': 400},
+                'batch_size': {'trunk': 8},
                 'eval_rounds': 10,
                 'eval_batch_size': 4,
             },
@@ -172,42 +175,33 @@ PRESETS = {
         'hardware': {'device': 'auto', 'precision': 'fp32'},
     },
     'desktop-gpu': {
-        'description': 'Single consumer GPU.',
+        'description': 'Native Dense Transformer for a single consumer GPU.',
         'training': {
             'preset': 'desktop-gpu',
-            'model': {'d_model': 384, 'n_layers': 6, 'n_heads': 6, 'ctx_len': 256, 'ffn_mult': 4, 'vocab_size': 256},
-            'experts': [
-                {'name': 'small', 'width': 256},
-                {'name': 'medium', 'width': 512},
-                {'name': 'large', 'width': 1024},
-            ],
+            'model': {'arch_type': 'modern', 'n_kv_heads': 2, 'd_model': 384, 'n_layers': 6, 'n_heads': 6, 'ctx_len': 256, 'ffn_mult': 4, 'vocab_size': 256},
+            'experts': [],
             'hyperparameters': {
-                'steps': {'trunk': 4000, 'expert': 1200, 'baseline': None, 'router': 300},
-                'batch_size': {'trunk': 32, 'expert': 32, 'baseline': 32, 'router': 16},
+                'steps': {'trunk': 4000},
+                'batch_size': {'trunk': 32},
             },
         },
         'hardware': {'device': 'auto', 'precision': 'auto'},
     },
     'datacenter-h200': {
-        'description': 'Large datacenter GPU (e.g. H200).',
+        'description': 'Larger Native Dense Transformer for a datacenter GPU (e.g. H200).',
         'training': {
             'preset': 'datacenter-h200',
-            'model': {'d_model': 768, 'n_layers': 12, 'n_heads': 12, 'ctx_len': 512, 'ffn_mult': 4, 'vocab_size': 256},
-            'experts': [
-                {'name': 'e0', 'width': 512},
-                {'name': 'e1', 'width': 1024},
-                {'name': 'e2', 'width': 1536},
-                {'name': 'e3', 'width': 2048},
-            ],
+            'model': {'arch_type': 'modern', 'n_kv_heads': 4, 'd_model': 768, 'n_layers': 12, 'n_heads': 12, 'ctx_len': 512, 'ffn_mult': 4, 'vocab_size': 256},
+            'experts': [],
             'hyperparameters': {
-                'steps': {'trunk': 10000, 'expert': 3000, 'baseline': None, 'router': 500},
-                'batch_size': {'trunk': 64, 'expert': 64, 'baseline': 64, 'router': 32},
+                'steps': {'trunk': 10000},
+                'batch_size': {'trunk': 64},
             },
         },
         'hardware': {'device': 'cuda', 'precision': 'bf16'},
     },
     'modern-tiny': {
-        'description': 'Fast modern LLM test preset (RMSNorm, RoPE, SwiGLU, GQA, BPE 2k) for CPU/laptop.',
+        'description': 'Fast modern dense LLM test preset (RMSNorm, RoPE, SwiGLU, GQA, BPE 2k) for CPU/laptop.',
         'training': {
             'preset': 'modern-tiny',
             'model': {
@@ -222,14 +216,11 @@ PRESETS = {
                 'grad_checkpointing': False,
             },
             'tokenizer': {'type': 'bpe', 'vocab_size': 2048, 'path': ''},
-            'experts': [
-                {'name': 'small', 'width': 128},
-                {'name': 'medium', 'width': 256},
-            ],
+            'experts': [],
             'hyperparameters': {
-                'steps': {'trunk': 200, 'expert': 100, 'baseline': None, 'router': 50},
-                'lr': {'trunk': 0.001, 'expert': 0.001, 'baseline': 0.001, 'router': 0.003},
-                'batch_size': {'trunk': 8, 'expert': 8, 'baseline': 8, 'router': 8},
+                'steps': {'trunk': 200},
+                'lr': {'trunk': 0.001},
+                'batch_size': {'trunk': 8},
                 'grad_accum_steps': 2,
                 'warmup_steps': 20,
                 'min_lr_ratio': 0.1,
@@ -241,13 +232,13 @@ PRESETS = {
         'hardware': {'device': 'auto', 'precision': 'fp32'},
     },
     'modern-200m': {
-        'description': 'Modern ~200M-parameter LLM (RMSNorm, RoPE, SwiGLU, GQA, BPE 32k) tuned for 8 GB VRAM / FP16.',
+        'description': 'Modern ~200M-parameter dense LLM (RMSNorm, RoPE, SwiGLU, GQA, BPE 32k) with gradient checkpointing for FP16 GPU training.',
         'training': {
             'preset': 'modern-200m',
             'model': {
                 'arch_type': 'modern',
                 'd_model': 768,
-                'n_layers': 20,
+                'n_layers': 28,
                 'n_heads': 12,
                 'n_kv_heads': 4,
                 'ctx_len': 512,
@@ -256,15 +247,11 @@ PRESETS = {
                 'grad_checkpointing': True,
             },
             'tokenizer': {'type': 'bpe', 'vocab_size': 32000, 'path': ''},
-            'experts': [
-                {'name': 'small', 'width': 4096},
-                {'name': 'medium', 'width': 6144},
-                {'name': 'large', 'width': 11264},
-            ],
+            'experts': [],
             'hyperparameters': {
-                'steps': {'trunk': 20000, 'expert': 5000, 'baseline': None, 'router': 500},
-                'lr': {'trunk': 0.0003, 'expert': 0.0005, 'baseline': 0.0003, 'router': 0.002},
-                'batch_size': {'trunk': 2, 'expert': 2, 'baseline': 2, 'router': 2},
+                'steps': {'trunk': 20000},
+                'lr': {'trunk': 0.0003},
+                'batch_size': {'trunk': 2},
                 'grad_accum_steps': 8,
                 'warmup_steps': 500,
                 'min_lr_ratio': 0.1,
@@ -293,14 +280,37 @@ def _deep_merge(base, override):
 
 
 def default_training():
+    """Frozen compatibility defaults for old partial specs and checkpoints."""
     return copy.deepcopy(_DEFAULT_TRAINING)
+
+
+def operator_default_training():
+    """Fresh installations and preset selection use a dense model."""
+    return copy.deepcopy(_OPERATOR_DEFAULT_TRAINING)
+
+
+def _retired_preset(data):
+    """Native independently-trained trunk/experts are no longer presets.
+
+    Leave existing files intact for historical reconstruction. FlexOlmo has
+    its own validated layer-MoE strategy, so experts there remain supported.
+    """
+    if not isinstance(data,dict):return False
+    t=data.get("training",data)
+    if not isinstance(t,dict):return False
+    model=t.get("model",{})
+    return isinstance(model,dict) and isinstance(t.get("experts"),list) and bool(t['experts']) and model.get("arch_type","modern")!="flexolmo"
 
 
 def list_presets():
     names = list(PRESETS.keys())
     if PRESETS_DIR.is_dir():
         for p in sorted(PRESETS_DIR.glob('*.json')):
+            if p.is_symlink() or p.resolve().parent != PRESETS_DIR.resolve():continue
             if p.stem not in names:
+                try:
+                    if _retired_preset(json.loads(p.read_text(encoding="utf-8"))):continue
+                except (ValueError,OSError):pass # Invalid custom presets remain diagnosable.
                 names.append(p.stem)
     return names
 
@@ -315,6 +325,8 @@ def get_preset(name):
         data = json.loads(custom.read_text(encoding='utf-8'))
         if not isinstance(data, dict):
             raise ValueError(f'Preset {name!r} must be a JSON object.')
+        if _retired_preset(data):
+            raise ValueError("Native trunk/expert presets are retired; use Dense or FlexOlmo. Existing preset file is preserved.")
         return data
     raise ValueError(f'Unknown preset: {name!r}. Available: {", ".join(list_presets())}.')
 
@@ -535,7 +547,7 @@ def validate_training(raw):
 
 def resolve_training(base=None, *, preset=None, cli_overrides=None, api_overrides=None):
     """Resolve training config: defaults < preset < config file < CLI < API."""
-    resolved = default_training()
+    resolved = operator_default_training() if preset is not None or base is None else default_training()
     if preset is not None:
         p = get_preset(preset)
         p_training = p.get('training', p)
@@ -750,7 +762,7 @@ def defaults():
             'precision': 'auto',
             'merge_device': 'auto',
         },
-        'training': default_training(),
+        'training': operator_default_training(),
         'instance': default_instance(),
         'firewall': default_firewall(),
         'providers': [],
@@ -762,6 +774,8 @@ def defaults():
 def migrate_v1(raw):
     """Losslessly map a v1 flat config dict into schema_version 2."""
     cfg = defaults()
+    # v1 without explicit training settings used the historical three experts.
+    cfg['training']=default_training()
     net = cfg['network']
     for k in ('bind_host', 'port', 'advertise_host', 'wan_ip'):
         if k in raw:
@@ -840,7 +854,7 @@ def load():
     _validate_network_upload_limit(cfg)
     if type(cfg['inference_api_enabled']) is not bool:
         raise ValueError('inference_api_enabled must be boolean')
-    cfg['training'] = validate_training(cfg.get('training', {}))
+    cfg['training'] = validate_training(previous if isinstance(raw.get('training'),dict) else cfg['training'])
     cfg['broker'] = validate_broker(cfg.get('broker', {}))
     cfg['instance'] = validate_instance(raw.get('instance'), base=cfg.get('instance'))
     cfg['firewall'] = validate_firewall(cfg.get('firewall', {}))
@@ -871,7 +885,7 @@ def save(cfg):
     _validate_network_upload_limit(out)
     if type(out['inference_api_enabled']) is not bool:
         raise ValueError('inference_api_enabled must be boolean')
-    out['training'] = validate_training(out.get('training', {}))
+    out['training'] = validate_training(cfg['training'] if isinstance(cfg.get('training'),dict) else out['training'])
     out['broker'] = validate_broker(out.get('broker', {}))
     out['instance'] = validate_instance(cfg.get('instance'), base=out.get('instance'))
     out['firewall'] = validate_firewall(out.get('firewall', {}))
@@ -1301,7 +1315,7 @@ def _field(key, type_, label, help_, group, default, section, **extra):
 
 def schema_fields():
     """Declarative description of editable configuration fields (single source of truth)."""
-    d = _DEFAULT_TRAINING
+    d = _OPERATOR_DEFAULT_TRAINING
     m = d['model']
     tk = d['tokenizer']
     hp = d['hyperparameters']
@@ -1309,23 +1323,23 @@ def schema_fields():
     jobs = ('trunk', 'expert', 'baseline', 'router')
     fields = [
         _field('training.preset', 'preset', 'Preset', 'Named starting point for the training configuration.', 'beginner', d['preset'], 'preset'),
-        _field('training.model.arch_type', 'choice', 'Architecture', 'Qwen3 and FlexOlmo references; native profiles are legacy. Edit structure in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
-        _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the trunk. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
-        _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the trunk.', 'advanced', m['n_layers'], 'model', min=1, max=128),
+        _field('training.model.arch_type', 'choice', 'Architecture', 'Qwen3 and FlexOlmo references; Native Dense is also available for hardware compatibility. Edit structure in Architecture Studio.', 'advanced', m['arch_type'], 'model', choices=list(ARCH_TYPES)),
+        _field('training.model.d_model', 'integer', 'Model width (d_model)', 'Embedding dimension of the model. Must be divisible by the number of heads.', 'advanced', m['d_model'], 'model', min=8, max=16384),
+        _field('training.model.n_layers', 'integer', 'Layers', 'Number of transformer blocks in the model.', 'advanced', m['n_layers'], 'model', min=1, max=128),
         _field('training.model.n_heads', 'integer', 'Attention heads', 'Number of attention heads; must divide d_model.', 'advanced', m['n_heads'], 'model', min=1, max=256),
         _field('training.model.n_kv_heads', 'integer', 'KV heads (GQA)', 'Key/value heads for Grouped-Query Attention; null uses n_heads.', 'advanced', m['n_kv_heads'], 'model', min=1, max=256, nullable=True),
         _field('training.model.ctx_len', 'integer', 'Context length', 'Tokens of context the model sees at once.', 'advanced', m['ctx_len'], 'model', min=8, max=32768),
-        _field('training.model.ffn_mult', 'integer', 'Feed-forward multiplier', 'Trunk feed-forward width multiplier.', 'advanced', m['ffn_mult'], 'model', min=1, max=16),
+        _field('training.model.ffn_mult', 'integer', 'Feed-forward multiplier', 'Model feed-forward width multiplier.', 'advanced', m['ffn_mult'], 'model', min=1, max=16),
         _field('training.model.vocab_size', 'integer', 'Vocabulary size', '256 for byte-level tokenization, or 258-1000000 for BPE.', 'advanced', m['vocab_size'], 'model', min=256, max=1_000_000),
         _field('training.model.flex_top_k', 'integer', 'FlexOlmo top-k', 'Number of selected experts in assembled FlexOlmo.', 'advanced', m.get('flex_top_k', 2), 'model', min=1, max=65),
         _field('training.model.grad_checkpointing', 'boolean', 'Gradient checkpointing', 'Recompute block activations during backward pass to reduce VRAM usage.', 'advanced', m['grad_checkpointing'], 'model'),
         _field('training.tokenizer.type', 'choice', 'Tokenizer type', 'byte (UTF-8 bytes, 256 vocab) or bpe (subword ByteLevel BPE).', 'advanced', tk['type'], 'tokenizer', choices=list(TOKENIZER_TYPES)),
         _field('training.tokenizer.vocab_size', 'integer', 'Tokenizer vocab size', 'Vocabulary size for BPE tokenization (256 for byte).', 'advanced', tk['vocab_size'], 'tokenizer', min=256, max=1_000_000),
         _field('training.tokenizer.path', 'string', 'Tokenizer path', 'Optional path to a pre-trained tokenizer.json file.', 'advanced', tk['path'], 'tokenizer', max_length=512),
-        _field('training.experts', 'expert_list', 'Experts', 'Ordered list of experts; an empty list selects native dense with no worker slots. Otherwise the list index is the worker slot. CLI accepts comma-separated widths (128,384,896) or a JSON list.', 'beginner', copy.deepcopy(d['experts']), 'experts', min_items=0, max_items=64, item={'name': {'type': 'string', 'max_length': 40}, 'width': {'type': 'integer', 'min': 4, 'max': 65536}}),
+        _field('training.experts', 'expert_list', 'Experts', 'Ordered list of specialists for FlexOlmo or legacy architectures; an empty list selects dense with no expert slots. Otherwise the list index is the worker slot. CLI accepts comma-separated widths (128,384,896) or a JSON list.', 'beginner', copy.deepcopy(d['experts']), 'experts', min_items=0, max_items=64, item={'name': {'type': 'string', 'max_length': 40}, 'width': {'type': 'integer', 'min': 4, 'max': 65536}}),
     ]
     step_help = {
-        'trunk': 'Training steps for the shared trunk.',
+        'trunk': 'Training steps for the dense model or shared reference.',
         'expert': 'Training steps for each expert.',
         'baseline': 'Training steps for the central baseline. Empty/null means trunk + N * expert steps.',
         'router': 'Training steps for the router used during merging.',
@@ -1425,10 +1439,11 @@ def preset_summary(training):
         'steps_expert': steps['expert'],
         'corpus_source': training['corpus']['source'],
         'text': (
-            f"d_model {m['d_model']} · {m['n_layers']} layers · ctx {m['ctx_len']} · "
-            f"{len(experts)} expert{'s' if len(experts) != 1 else ''} "
-            f"[{', '.join(str(e['width']) for e in experts)}] · "
-            f"{steps['trunk']} trunk / {steps['expert']} expert steps"
+            f"d_model {m['d_model']} · {m['n_layers']} layers · ctx {m['ctx_len']} · " +
+            (f"{len(experts)} specialists · {steps['trunk']} reference / {steps['expert']} expert steps"
+             if m["arch_type"]=="flexolmo" else
+             f"{len(experts)} legacy experts · {steps['trunk']} trunk / {steps['expert']} expert steps"
+             if experts else f"Dense · {steps['trunk']} steps")
         ),
     }
 

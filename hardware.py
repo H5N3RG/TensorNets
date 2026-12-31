@@ -709,7 +709,7 @@ def recommend_preset(probes: dict[str, Any], backend_rec: dict[str, Any]) -> dic
             reason = f"CPU-only system ({cores} threads, {ram_gib:.1f} GB RAM): laptop-cpu gives a fast beginner run."
         else:
             preset = "default"
-            reason = f"Multi-core CPU system ({cores} threads, {ram_gib:.1f} GB RAM): classic default preset fits easily."
+            reason = f"Multi-core CPU system ({cores} threads, {ram_gib:.1f} GB RAM): native dense default preset fits easily."
         precision = "fp32"
         device_pref = "cpu"
 

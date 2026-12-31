@@ -106,8 +106,8 @@ def test_new_shape_detaches_old_run_and_reconciles_slots(isolated):
     assert r.status_code == 200, r.get_json()
     assert server_state.active_run_id is None and not server_state.curves
     assert server_state.result == {"status": "Not merged yet."}
-    assert server_state.settings["workers"]["ok"] == {"slot": 0, "enabled": True}
-    assert server_state.settings["workers"]["out"] == {"slot": None, "enabled": False}
+    assert server_state.settings["workers"]["ok"] == {"slot": None, "enabled": True}
+    assert server_state.settings["workers"]["out"] == {"slot": None, "enabled": True}
     assert r.get_json()["training"]["corpus"] == old["training"]["corpus"]
     assert r.get_json()["arch_hash"] == config.arch_hash(config.resolve_training(preset="laptop-cpu"))
 
@@ -226,6 +226,7 @@ def test_new_recipe_detaches_empty_run_but_does_not_remove_files(isolated):
     assert new_id != rid and current["hyperparameters"]["steps"]["trunk"] == 5
 
 def test_resume_keeps_pinned_steps_and_refuses_replaced_local_corpus(isolated):
+    server_state.settings["training"] = config.default_training()
     server_state.settings["workers"] = {"worker-a": {"slot": 0, "enabled": True}}
     server_state.nodes["worker-a"] = {"seen": time.time(), "protocol": 4, "device": "cpu"}
     path = server_training.corpus_path()

@@ -392,11 +392,11 @@ class CapabilityApiTest(ApiTestBase):
         server_state.settings["hardware"]["precision"] = "bf16"
         corpus = (b"TensorNets hardware test corpus. " * 2000)
         (self.root / "corpus.txt").write_bytes(corpus)
-        server_state.settings["workers"]["w"] = {"slot": 0, "enabled": True}
-        self.post("/api/poll", {"name": "w", "slot": 0, "device": "cpu", "protocol": 3, "capabilities": CAPS})
+        server_state.settings["workers"]["w"] = {"slot": None, "enabled": True}
+        self.post("/api/poll", {"name": "w", "slot": None, "device": "cpu", "protocol": 7, "capabilities": CAPS})
         r = self.post("/api/start", {"type": "trunk", "node": "w"})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-        r = self.post("/api/poll", {"name": "w", "slot": 0, "device": "cpu", "protocol": 3})
+        r = self.post("/api/poll", {"name": "w", "slot": None, "device": "cpu", "protocol": 7})
         job = r.get_json()["job"]
         self.assertEqual(job["precision"], "bf16")
 

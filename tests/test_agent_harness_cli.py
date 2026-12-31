@@ -257,6 +257,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
         server_state.RUN = root / "run"
         server_state.RUN.mkdir()
         fresh = config.defaults()
+        fresh["training"] = config.default_training()  # Exercise retained legacy slot commands.
         server_state.settings.clear()
         server_state.settings.update(fresh)
         server_state.active_run_id = None
@@ -272,7 +273,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
         server_state.local_worker_name = self.local
         with server_state.lock:
             server_state.settings["workers"] = {self.local: {"slot": None, "enabled": False}}
-            server_state.nodes[self.local] = {"device": "cpu", "seen": time.time(), "protocol": 3, "local_worker": True}
+            server_state.nodes[self.local] = {"device": "cpu", "seen": time.time(), "protocol": 12, "local_worker": True}
             server_state.settings["roles"]["worker"] = True
             server_state.settings["roles"]["worker_target"] = "local"
             server_state.settings["roles"]["coordinator"] = True
@@ -342,6 +343,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
 
         self._run_tns("tns config set --preset laptop-cpu")
         self.assertEqual(server_state.settings["training"]["preset"], "laptop-cpu")
+        self.assertEqual(server_state.settings["training"]["experts"], [])
 
         self._run_tns("""tns config set --json '{"model": {"n_layers": 3}}'""")
         self.assertEqual(server_state.settings["training"]["model"]["n_layers"], 3)
@@ -362,7 +364,7 @@ class TestTnsEndToEndAndHarnessLoop(unittest.TestCase):
         self.assertTrue(pre["ready"], pre)
 
         # Start & Stop training via tns
-        started = self._run_tns("tns start --type trunk")
+        started = self._run_tns("tns start --type dense")
         self.assertIsInstance(started, dict)
         self.assertGreater(len(server_state.jobs), 0)
         stopped = self._run_tns("tns stop")

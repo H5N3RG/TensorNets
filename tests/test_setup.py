@@ -118,9 +118,9 @@ class SetupTest(unittest.TestCase):
             output=worker.communicate(timeout=20)[0];self.assertEqual(worker.returncode,0,output)
             w=self.request('/api/state')[1]['nodes']['pair-test'];self.assertEqual(w['endpoint'],address);self.assertTrue(w['online']);self.assertFalse(w['enabled'])
             file=worker_root/'.tensornets/worker-pairing.json';self.assertEqual(file.stat().st_mode & 0o777,0o600);self.assertEqual(json.loads(file.read_text())['server'],self.base)
-            self.assertEqual(self.request('/api/worker',{'name':'pair-test','slot':1,'enabled':True})[0],200)
+            self.assertEqual(self.request('/api/worker',{'name':'pair-test','slot':None,'enabled':True})[0],200)
             resumed=subprocess.check_output([PY,'node.py','--device','cpu','--once'],cwd=worker_root,env=self.env,stderr=subprocess.STDOUT,timeout=20)
-            self.assertIn(b"'slot': 1",resumed);self.assertEqual(self.request('/api/state')[1]['nodes']['pair-test']['endpoint'],address)
+            self.assertIn(b"'slot': None",resumed);self.assertEqual(self.request('/api/state')[1]['nodes']['pair-test']['endpoint'],address)
             with self.assertRaises((urllib.error.URLError,OSError)):urllib.request.urlopen(f'http://{address}/pairing/info',timeout=1)
         finally:
             if worker.poll() is None:worker.terminate();worker.wait(timeout=10)
@@ -190,11 +190,11 @@ class SetupTest(unittest.TestCase):
             subprocess.check_output([PY,'node.py',self.base,'--name','test-worker','--once','--device','cpu'],cwd=self.root,env={**self.env,'TN_TOKEN':self.token},stderr=subprocess.STDOUT,timeout=30)
             worker=self.request('/api/state')[1]['nodes']['test-worker'];self.assertFalse(worker['enabled']);self.assertIsNone(worker['slot'])
             self.assertEqual(self.request('/api/start',{'type':'trunk','node':'test-worker','steps':1})[0],409)
-            self.assertEqual(self.request('/api/worker',{'name':'test-worker','slot':2,'enabled':True})[0],200)
+            self.assertEqual(self.request('/api/worker',{'name':'test-worker','slot':None,'enabled':True})[0],200)
             self.assertEqual(self.request('/api/start',{'type':'trunk','node':'test-worker','steps':1})[0],200)
             # Run a genuine CPU training iteration and upload resulting weights.
             subprocess.check_output([PY,'node.py',self.base,'--name','test-worker','--once','--device','cpu'],cwd=self.root,env={**self.env,'TN_TOKEN':self.token},stderr=subprocess.STDOUT,timeout=90)
-            state=self.request('/api/state')[1];self.assertIn('trunk',state['files']);self.assertIn('trunk',state['curves']);self.assertFalse(state['nodes']['test-worker']['busy'])
+            state=self.request('/api/state')[1];self.assertIn('trunk',state['files']);self.assertIn('trunk',state['curves']);self.assertFalse(state['nodes']['test-worker']['busy']);self.assertEqual(state['training']['experts'],[]);first_run=state['run_id']
             self.assertEqual(self.request('/api/corpus-upload?replace=yes',b'new text '*3000)[0],409)
             # The coordinator itself is a supervised ordinary worker, initially disabled.
             for _ in range(60):
@@ -203,22 +203,22 @@ class SetupTest(unittest.TestCase):
                 time.sleep(.2)
             self.assertEqual(len(local),1); local_name,local_state=local[0]
             self.assertFalse(local_state['enabled']);self.assertIsNone(local_state['slot'])
-            self.assertEqual(self.request('/api/worker',{'name':local_name,'slot':0,'enabled':True})[0],200)
-            self.assertEqual(self.request('/api/start',{'type':'expert','node':local_name,'steps':1})[0],200)
+            self.assertEqual(self.request('/api/worker',{'name':local_name,'slot':None,'enabled':True})[0],200)
+            self.assertEqual(self.request('/api/start',{'type':'dense','node':local_name,'steps':1,'new_run':True})[0],200)
             for _ in range(180):
                 state=self.request('/api/state')[1]
-                if 'expert0' in state['files'] and not state['nodes'][local_name]['busy']:break
+                if state['run_id']!=first_run and 'trunk' in state['files'] and not state['nodes'][local_name]['busy']:break
                 time.sleep(.25)
-            self.assertIn('expert0',state['files']); self.assertIn('expert0',state['curves']);self.assertIsNone(state['nodes'][local_name]['busy'])
+            self.assertIn('trunk',state['files']); self.assertIn('trunk',state['curves']);self.assertIsNone(state['nodes'][local_name]['busy']);self.assertNotEqual(state['run_id'],first_run);self.assertTrue((self.root/'run'/first_run/'trunk.pt').is_file())
             # Preserve the existing worker identity and model IDs across localization.
             self.assertEqual(local_name,socket.gethostname()+' (lokal)')
             labels={m['id']:m['label'] for m in state['inference_models']}
-            self.assertEqual(labels['trunk'],'Trunk only')
-            self.assertEqual(labels['expert0'],'Trunk + Expert 0')
+            self.assertEqual(labels['trunk'],'Dense model (checkpoint)')
+            self.assertNotIn('expert0',labels)
             self.assertEqual(self.request('/api/infer',{'model':'trunk','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
-            self.assertEqual(self.request('/api/infer',{'model':'expert0','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
+            self.assertNotEqual(self.request('/api/infer',{'model':'expert0','prompt':'learn','max_bytes':4,'temperature':0})[0],200)
             self.assertEqual(self.request('/api/infer',{'model':'trunk','prompt':'learn'},token=False)[0],403)
-            self.assertEqual(self.request('/api/start',{'type':'merge'})[0],200)
+            self.assertEqual(self.request('/api/start',{'type':'export'})[0],200)
             for _ in range(600):
                 state=self.request('/api/state')[1]
                 if not state['merge_running']:break
@@ -241,8 +241,8 @@ class SetupTest(unittest.TestCase):
         self.start_server()
         try:
             self.assertEqual(self.request('/api/config')[1]['network']['masterserver_index'],0)
-            w=self.request('/api/state')[1]['nodes']['test-worker'];self.assertEqual(w['slot'],2);self.assertTrue(w['enabled']);self.assertFalse(w['online'])
-            self.assertEqual(self.request('/api/poll',{'name':'test-worker','slot':0,'device':'cpu','protocol':2})[1]['assignment']['slot'],2)
+            w=self.request('/api/state')[1]['nodes']['test-worker'];self.assertIsNone(w['slot']);self.assertTrue(w['enabled']);self.assertFalse(w['online'])
+            self.assertIsNone(self.request('/api/poll',{'name':'test-worker','slot':0,'device':'cpu','protocol':12})[1]['assignment']['slot'])
         finally:self.stop_server()
 
 if __name__=='__main__': unittest.main()

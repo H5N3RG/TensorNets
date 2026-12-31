@@ -571,6 +571,8 @@ def test_broker_lease_ttl_expiry_and_auto_accept(isolated_server):
 
 
 def test_coordinator_federation_panel_endpoints(isolated_server):
+    # The existing federation lease protocol covers expert slots.
+    server_state.settings["training"] = config.default_training()
     client = server.app.test_client()
     local_hdr = {"X-Token": server_state.TOKEN}
 

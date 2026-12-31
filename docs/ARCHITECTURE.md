@@ -231,10 +231,10 @@ built-in defaults  <  preset  <  config file values  <  CLI flags  <  per-reques
 
 | Preset | Intent | Sketch (final numbers tuned in Phase 2) |
 | --- | --- | --- |
-| `default` | Exactly today's behaviour, so existing experiments stay comparable. | d 256, 4 layers, ctx 256, 3 experts, trunk 2000 / expert 600 steps. |
-| `laptop-cpu` | Quick first run on a CPU or small laptop. | Smaller d/layers/ctx, 2–3 narrow experts, few hundred steps, bundled corpus. |
+| `default` | Native Dense starting point. | d 256, 4 layers, ctx 256, no experts, 2000 steps. |
+| `laptop-cpu` | Quick first run on a CPU or small laptop. | Smaller d/layers/ctx, no experts, few hundred steps, bundled corpus. |
 | `desktop-gpu` | Single consumer GPU. | `default` size or moderately larger, more steps, bf16/fp16 if supported. |
-| `datacenter-h200` | Large GPU. | Larger d/layers/ctx, more and wider experts, long runs, bf16. |
+| `datacenter-h200` | Large GPU. | Larger d/layers/ctx, dense, long runs, bf16. |
 
 Choosing a preset in the GUI or with `--preset` copies its values into the editable fields;
 any field the user changes afterwards is stored as an override. Users may add their own presets
@@ -535,9 +535,7 @@ No Hivemind dependency or runtime change is planned before the native-engine gat
 
 ## 7. Confirmed design decisions
 
-1. **Default preset:** Keep `default` identical to today's constants (`d_model=256`, `n_layers=4`,
-   3 experts) for backward compatibility and comparability; offer `laptop-cpu` as the beginner
-   preset.
+1. **Default preset (updated):** Fresh installations and all built-in training presets use dense models. The old three-expert constants remain strictly as a decoding/validation baseline for historical configurations and checkpoints, not as selectable presets. `laptop-cpu` is the lightweight dense option.
 2. **Run storage:** Store runs under `run/<run_id>/` to avoid collisions, and treat any existing
    flat `run/*.pt` files as a `legacy` run.
 

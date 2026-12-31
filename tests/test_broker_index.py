@@ -205,6 +205,7 @@ def test_second_coordinator_sees_first_via_broker_and_proxy(isolated_server):
 
     # Coordinator A: local run with 3 expert slots, one expert finished, one expert running.
     training = config.default_training()
+    server_state.settings["training"] = training
     n_exp = len(training["experts"])
     server_state.settings["broker"].update({
         "enabled": True, "urls": ["http://broker.local:8710"], "active_index": 0,

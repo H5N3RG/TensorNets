@@ -43,6 +43,7 @@ class HarnessPersistenceTest(unittest.TestCase):
         server_state.RUN = root / "run"
         server_state.RUN.mkdir()
         fresh = config.defaults()
+        fresh["training"] = config.default_training()  # Exercise retained legacy slot commands.
         server_state.settings.clear()
         server_state.settings.update(fresh)
         server_state.active_run_id = None
