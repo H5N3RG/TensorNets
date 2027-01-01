@@ -1195,8 +1195,8 @@ def cmd_corpus(args):
     url=f"http://127.0.0.1:{cfg['network']['port']}"
     act=args.action
     if act in ("prepare","preparation","prepstop"):
-        if act=="preparation":out=_cli_coord_request(url,config.token(),"GET","/api/data/preprocessing")
-        else:out=_cli_coord_request(url,config.token(),"POST","/api/data/preprocessing",{"action":"prepare" if act=="prepare" else "cancel",**({"worker":args.worker,"deduplicate":args.deduplicate} if act=="prepare" else {})})
+        from agent_tns import corpus_preparation_request
+        method,path,payload=corpus_preparation_request(act,vars(args));out=_cli_coord_request(url,config.token(),method,path,payload)
     elif act=="status":
         out=_cli_coord_request(url,config.token(),"GET","/api/data/builder"+("?id="+quote(args.id,safe="") if args.id else ""))
     else:
@@ -2067,12 +2067,15 @@ def build_parser():
     cs=corpus_sub.add_parser("status")
     cs.add_argument("--id",default="")
     cs.set_defaults(func=cmd_corpus)
-    cp=corpus_sub.add_parser("prepare",help="Explicitly prepare selected training data on a worker")
-    cp.add_argument("--worker",default=None)
-    cp.add_argument("--deduplicate",action="store_true",help="Opt-in exact document deduplication for uncurated acquired sources")
-    cp.set_defaults(func=cmd_corpus)
-    for act in ("preparation","prepstop"):
-        corpus_sub.add_parser(act).set_defaults(func=cmd_corpus)
+    try:
+        from agent_tns import add_operator_arguments as prep_arguments
+    except ModuleNotFoundError as ex:
+        if ex.name!="agent_tns":raise
+        prep_arguments=None  # Minimal config-only CLI checkout.
+    for act in ("prepare","preparation","prepstop"):
+        cp=corpus_sub.add_parser(act,help="Manage explicit dataset preparation recipes")
+        if prep_arguments is not None:prep_arguments(cp,"corpus "+act)
+        cp.set_defaults(func=cmd_corpus)
     for act in ("activate","resume","cancel"):
         ca=corpus_sub.add_parser(act);ca.add_argument("id")
         if act=="activate":

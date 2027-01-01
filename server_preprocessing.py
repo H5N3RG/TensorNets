@@ -72,7 +72,7 @@ def _finish(pid,j,status,message):
     _active.pop(pid,None)
     job_events.finish(j["event_id"],"completed" if status=="complete" else status,message=message,preparation_id=pid)
 
-def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None,exclusive=False):
+def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None,exclusive=False,library_recipe=None):
     if type(deduplicate) is not bool:raise ValueError("deduplicate must be boolean")
     with state.lock:
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
@@ -92,10 +92,18 @@ def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequ
         if pid in _active:
             if exclusive:raise ValueError("An independent preparation is already running for these data")
             if _active[pid]["deduplicate"]!=deduplicate:raise ValueError("Preparation already running with a different curation choice")
+            if library_recipe is not None and not _active[pid].get("library_recipe"):
+                _active[pid]["library_recipe"]=library_recipe
+                corpus_builder.atomic_json(directory(pid)/"status.json",_public(_active[pid]))
             return _public(_active[pid])
         old=lookup(t,require=False,spec=spec)
         if old is not None and old.get("deduplicate_requested")==deduplicate:
-            return {"id":pid,"status":"complete","message":"Compatible verified token preparation already available","curation":old["curation"]}
+            reply={"id":pid,"status":"complete","message":"Compatible verified token preparation already available","curation":old["curation"],"deduplicate":deduplicate}
+            if library_recipe is not None:
+                path=directory(pid)/"status.json"
+                prior=json.loads(path.read_text()) if path.is_file() else {}
+                corpus_builder.atomic_json(path,{**prior,**reply,"library_recipe":library_recipe})
+            return reply
         # A previous owner may be unavailable. Reuse its exact tokenizer
         # rather than silently creating a new vocabulary when moving the job.
         if tok is None and spec["tokenizer_type"]=="bpe":
@@ -107,6 +115,7 @@ def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequ
         j={"id":pid,"status":"queued","phase":"waiting_workers","event_id":event,"worker":worker,
            "training":t,"spec":spec,"local":str(local) if local else None,"tokenizer_json":tok,"deduplicate":deduplicate,"purpose":"posttraining" if post_objective else "pretraining",
            "source_curation":"provider-filtered" if spec["source"]["kind"]=="prepared" and all(prep.known_curation(x) for x in spec["source"]["tiles"]) else "unknown-or-partial"}
+        if library_recipe is not None:j["library_recipe"]=library_recipe
         _active[pid]=j
         corpus_builder.atomic_json(directory(pid)/"status.json",_public(j))
         return _public(j)
@@ -230,6 +239,32 @@ def cancel_receipt(pid,event_id):
             _finish(pid,j,"cancelled","Graph preparation cancelled")
             return True
     return False
+
+
+def library_action(action,recipe,worker=None,deduplicate=False):
+    from server_data import preparation_recipe
+    d,t,objective,seq=preparation_recipe(recipe)
+    if action=="status":return {**status(t,objective,seq),"library_recipe":d}
+    if action=="prepare":return start(worker,deduplicate,training=t,post_objective=objective,sequence_length=seq,library_recipe=d)
+    if action=="cancel":return cancel(t,objective,seq)
+    raise ValueError("Unknown library preparation action")
+
+
+def library_variants(ref):
+    """List persisted recipe metadata; exact status is rechecked when selected."""
+    if not isinstance(ref,str) or not ref or len(ref)>1024:raise ValueError("Select a dataset reference")
+    if not root().is_dir():return []
+    rows=[]
+    for path in root().glob("*/status.json"):
+        if not re.fullmatch(r"[a-f0-9]{64}",path.parent.name) or path.is_symlink() or path.parent.is_symlink():continue
+        try:
+            r=json.loads(path.read_text());d=r.get("library_recipe")
+            if not isinstance(d,dict) or d.get("ref")!=ref or r.get("id")!=path.parent.name:continue
+            with _lock:
+                if r.get("status") in ("queued","running") and r["id"] not in _active:r["status"]="interrupted"
+            rows.append({k:r.get(k) for k in ("id","status","event_id","library_recipe","message","tokens","examples","curation","deduplicate","worker","shards_done","shards_total")})
+        except (OSError,ValueError,TypeError):continue
+    return sorted(rows,key=lambda x:x["id"] or "")
 
 
 def ready_hint(training):

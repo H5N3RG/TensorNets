@@ -537,7 +537,7 @@ $('corpus-file').onchange=async()=>{
         results.push(f.name+' added');
       }catch(e){results.push(f.name+': '+e.message)}
     }
-    await loadDatasetLibrary();
+    await loadDatasetLibrary();showDataView('library');
     msg.textContent=results.join(' · ');
   }catch(e){msg.textContent=e.message}
   finally{$('corpus-file').value='';btn.disabled=false}
@@ -2997,6 +2997,18 @@ setTimeout(()=>{
 },600);
 
 
+// ---- One data workspace, shared by Graph and the classic configuration ----
+let dataView='library';
+function showDataView(view){
+  if(!['library','sources','preparation','jobs'].includes(view))return;
+  dataView=view;
+  document.querySelectorAll('[data-data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.dataView===view)));
+  document.querySelectorAll('[data-data-panel]').forEach(p=>p.hidden=p.dataset.dataPanel!==view);
+  if(view==='preparation'){if($('prep-pipeline').value==='library'&&$('prep-objective').value!=='pretraining'){prepBaseLoaded=false;loadPrepBases().catch(()=>{})}loadPreparation().catch(()=>{});loadPrepVariants().catch(()=>{})}
+  if(view==='sources'||view==='jobs')loadCorpusBuilds().catch(()=>{});
+}
+document.querySelectorAll('[data-data-view]').forEach(b=>b.onclick=()=>showDataView(b.dataset.dataView));
+
 // ---- Corpus Builder ----
 let cbBusy=false,sourceRows=[],sourceSelected=null,sourceLoaded=false,sourceLoading=false;
 function sourceFields(){
@@ -3024,7 +3036,7 @@ function selectSource(row,open=true){
   $('cb-manifest').value=row?.manifest_url||'';$('cb-hosts').value=(row?.download_hosts||[]).join(', ');
   $('cb-contains').value=row?.contains||'';$('source-direct').checked=!!row?.direct_file;
   renderSources();
-  if(open)$('cb-source-settings').open=true;
+  if(open)showDataView('sources');
 }
 async function loadSources(){
   if(sourceLoading)return;
@@ -3110,6 +3122,10 @@ function renderCorpusBuilds(rows){
   $('cb-start').disabled=running;
   $('cb-cancel').disabled=!s||s.status!=='running';
   $('cb-resume').disabled=!s||running||s.text_mode!=='original-v1'||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');
+  $('data-job-count').textContent=rows.filter(r=>r.status==='running').length?String(rows.filter(r=>r.status==='running').length):'';
+  const progress=$('cb-job-progress');
+  $('cb-job-status').textContent=s?[s.status,s.message,cbGB(s.stored_bytes??s.clean_bytes)+' stored',cbGB(s.raw_bytes)+' received',s.files_total!=null?'Files '+(s.files_done||0)+' / '+s.files_total:null].filter(Boolean).join(' · '):'No acquisition selected.';
+  progress.hidden=!s||!s.target_bytes;progress.max=Math.max(1,s?.target_bytes||1);progress.value=Math.min(progress.max,s?.stored_bytes??s?.clean_bytes??0);
   const signature=JSON.stringify(rows.filter(r=>['complete','underfilled'].includes(r.status)).map(r=>[r.id,r.status]));
   if(signature!==cbLibrarySignature){cbLibrarySignature=signature;loadDatasetLibrary().catch(()=>{})}
 }
@@ -3126,8 +3142,8 @@ async function corpusAction(action,extra={}){
   try{
     const response=await api('/api/data/builder',{action,...extra});
     await loadCorpusBuilds();
-    if(response.id&&action==='start')$('cb-jobs').value=response.id;
-    $('cb-details').textContent=action==='cancel'?'Acquisition cancelled; cached data retained.':'Acquisition scheduled. Progress is in Overview.';
+    if(response.id&&action==='start'){$('cb-jobs').value=response.id;showDataView('jobs')}
+    $('cb-details').textContent=action==='cancel'?'Acquisition cancelled; cached data retained.':'Acquisition scheduled. Progress is in Acquisition jobs.';
   }catch(e){$('cb-details').textContent=e.message}
 }
 $('cb-start').onclick=()=>{try{corpusAction('start',cbSpec())}catch(e){$('cb-details').textContent=e.message}};
@@ -3139,21 +3155,17 @@ setInterval(()=>{if(!document.hidden&&!$('page-data')?.hidden)loadCorpusBuilds()
 
 // ---- Dataset library (acquisition/storage only) ----
 let datasetLibrary={files:[],active_ref:null},librarySelected=null,libraryPending=null,libraryDeleting=false;
-const datasetKind=x=>x.kind==='prepared'&&x.text_mode==='original-v1'?'Original · distributed files':({upload:'Device upload',sample:'Bundled sample',file:'Local text',shards:'Token shards',prepared:'Prepared · distributed tiles',current:'Configured local file'}[x.kind]||x.kind);
-function datasetLabel(x){
-  if(x.kind!=='prepared')return x.filename;
-  let source='Prepared dataset';
-  try{const file=new URL(x.source).pathname.split('/').pop();source=({'common-pile.urls.txt':'Common Pile','common-pile-code.urls.txt':'Stack v2 Edu','common-pile-code-full.urls.txt':'Stack v2 full','common-pile-dev.urls.txt':'Developer context'})[file]||new URL(x.source).hostname}catch{}
-  if(x.filter)source+=' / '+x.filter.replace(/^\/+|\/+$/g,'').replace(/_filtered$/,'').replaceAll('_',' ');
-  return source+' · '+x.filename.slice(-8)
-}
+const datasetKind=x=>x.kind==='prepared'&&x.text_mode==='original-v1'?'Acquired · distributed files':({upload:'Device upload',sample:'Bundled sample',file:'Local text',shards:'Token shards',prepared:'Prepared · distributed tiles',current:'Configured local file'}[x.kind]||x.kind);
+function datasetLabel(x){return x.display_name||x.filename||x.ref}
 function datasetMeta(x){
   const size=x.bytes==null?'':(x.bytes/1e6).toFixed(2)+' MB';
   return [datasetKind(x),size,x.tokens!=null?Number(x.tokens).toLocaleString()+' tokens':'',x.tiles!=null?x.tiles+(x.text_mode==='original-v1'?' files':' tiles'):'',x.kind==='prepared'&&!x.complete?'Underfilled':'',x.delete_blockers?.length?'In use · '+x.delete_blockers.length+' blocker(s)':'',x.delete_warnings?.length?'Historical references':'',x.kind==='prepared'?(x.text_mode==='original-v1'?'Publisher bytes unchanged':x.text_mode==='verbatim-v1'?'Legacy repacked text':'Legacy normalization'):''].filter(Boolean).join(' · ')
 }
+const graphDatasets=()=>datasetLibrary.files.filter(x=>x.graph_selectable!==false&&x.ref!=='current');
 function renderDatasetLibrary(){
+  $('data-library-count').textContent=String(graphDatasets().length);
   const q=$('data-library-filter').value.trim().toLowerCase();
-  const files=datasetLibrary.files.filter(x=>(datasetLabel(x)+' '+x.filename+' '+x.ref+' '+datasetKind(x)).toLowerCase().includes(q));
+  const files=graphDatasets().filter(x=>(datasetLabel(x)+' '+x.filename+' '+x.ref+' '+datasetKind(x)).toLowerCase().includes(q));
   setHtmlIfChanged($('data-library-list'),files.length?files.map(x=>`<button type="button" data-library-ref="${esc(x.ref)}" aria-pressed="${x.ref===librarySelected}"><strong>${esc(datasetLabel(x))}</strong><span>${esc(datasetMeta(x))}</span></button>`).join(''):'<p class="small muted">No matching datasets. Upload a text file or acquire a dataset.</p>');
 }
 function renderDatasetDelete(){
@@ -3176,7 +3188,7 @@ $('data-library-delete').onclick=async()=>{
   libraryDeleting=true;renderDatasetDelete();
   try{
     const result=await api('/api/data/library?ref='+encodeURIComponent(item.ref)+(force?'&force=true':''),undefined,'DELETE');
-    if(librarySelected===item.ref){librarySelected=null;$('data-library-detail').hidden=true}
+    if(librarySelected===item.ref){librarySelected=null;$('data-library-detail').hidden=true;$('data-library-empty').hidden=false}
     if(libraryPending)await libraryPending.catch(()=>{});
     await loadDatasetLibrary();
     if(dataPanelState.loaded&&$('data-dataset').value===item.ref){
@@ -3191,8 +3203,8 @@ $('data-library-delete').onclick=async()=>{
 function loadDatasetLibrary(){
   if(libraryPending)return libraryPending;
   libraryPending=api('/api/data/library').then(result=>{
-    datasetLibrary=result;renderDatasetLibrary();
-    if(librarySelected&&!datasetLibrary.files.some(x=>x.ref===librarySelected)){librarySelected=null;$('data-library-detail').hidden=true}
+    datasetLibrary=result;renderDatasetLibrary();renderPreparationDatasets();
+    if(librarySelected&&!datasetLibrary.files.some(x=>x.ref===librarySelected)){librarySelected=null;$('data-library-detail').hidden=true;$('data-library-empty').hidden=false}
     renderDatasetDelete();
     if(dataPanelState.loaded)renderDatasetChoices($('data-dataset').value||dataPanelState.activeRef);
     renderTrainingSavedSummary();
@@ -3206,16 +3218,28 @@ $('data-library-list').onclick=async e=>{
   const b=e.target.closest('[data-library-ref]');if(!b)return;
   librarySelected=b.dataset.libraryRef;
   const x=datasetLibrary.files.find(x=>x.ref===librarySelected);if(!x)return;
-  renderDatasetLibrary();$('data-library-detail').hidden=false;
+  renderDatasetLibrary();$('data-library-detail').hidden=false;$('data-library-empty').hidden=true;
   $('data-library-title').textContent=datasetLabel(x);
+  $('data-library-reference').value=x.ref;$('data-library-graph-badge').textContent=x.kind==='prepared'&&!x.complete?'Partial acquisition':'DatasetRef';
+  $('data-library-graph').disabled=!window.NodeTorch?.enabled();$('data-library-graph').title=window.NodeTorch?.enabled()?'Add an exact Dataset library node to the current graph':'Enable Graph Mode in Settings';
+  $('data-library-prepare').disabled=x.kind==='shards';$('data-library-prepare').title=x.kind==='shards'?'This dataset already contains token shards':'';
+  $('data-library-preview-empty').hidden=false;
   $('data-library-meta').textContent=[datasetMeta(x),x.ref,x.description,x.source].filter(Boolean).join(' · ');
   $('data-library-preview').hidden=true;$('data-library-message').textContent='';renderDatasetDelete();
   try{
     const r=await api('/api/data/library?ref='+encodeURIComponent(x.ref));
     if(librarySelected!==x.ref)return;
-    $('data-library-preview').hidden=r.text==null;
+    $('data-library-preview').hidden=r.text==null;$('data-library-preview-empty').hidden=r.text!=null;
     $('data-library-preview').textContent=r.text==null?'':r.text+(r.truncated?'\n…':'');
   }catch(e){if(librarySelected===x.ref)$('data-library-message').textContent=e.message}
+};
+
+$('data-library-prepare').onclick=()=>{
+  if(!librarySelected)return;
+  $('prep-pipeline').value='library';$('prep-ref').value=librarySelected;prepModeChanged();showDataView('preparation');
+};
+$('data-library-graph').onclick=async()=>{
+  try{await window.NodeTorch.addDataset({ref:librarySelected})}catch(e){$('data-library-message').textContent=e.message}
 };
 
 // ---- Training Configuration: dataset selection and preprocessing ----
@@ -4638,28 +4662,88 @@ $('arch-use').onclick=()=>{
 };
 archRenderButtons();
 
-async function loadPreparation(){
-  const output=$('prep-status');
-  try{
-    const post=$('prep-pipeline').value==='posttraining';
-    const r=post?(await api('/api/posttraining')).preparation:await api('/api/data/preprocessing');
-    output.textContent=[r.status,r.source_curation,r.curation,r.message,r.worker,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
-    const busy=['queued','running'].includes(r.status);
-    $('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
-  }catch(e){output.textContent=e.message;$('prep-start').disabled=false;$('prep-cancel').disabled=true}
+// Library recipes are independent of both classic pipeline configurations.
+let prepGeneration=0,prepStatus=null,prepBaseLoaded=false,prepVariantGeneration=0;
+function renderPreparationDatasets(){
+  const sel=$('prep-ref'),selected=sel.value,opts=[new Option('Select an exact dataset…',''),...graphDatasets().map(x=>new Option(datasetLabel(x),x.ref))];
+  if(JSON.stringify([...sel.options].map(x=>[x.value,x.text]))!==JSON.stringify(opts.map(x=>[x.value,x.text])))sel.replaceChildren(...opts);
+  if(opts.some(o=>o.value===selected))sel.value=selected;
 }
-$('prep-refresh').onclick=loadPreparation;
-$('prep-pipeline').onchange=()=>{const post=$('prep-pipeline').value==='posttraining';$('prep-pretraining-options').hidden=post;$('prep-go-config').dataset.page=post?'posttraining':'training';$('prep-go-config').textContent=post?'Posttraining Configuration':'Pretraining Configuration';loadPreparation()};
+function prepRecipe(){
+  return {ref:$('prep-ref').value,objective:$('prep-objective').value,base_model:$('prep-base-model').value,
+    tokenizer_type:$('prep-tokenizer-type').value,vocab_size:Number($('prep-vocab').value),context_length:Number($('prep-context').value),
+    token_budget:Number($('prep-token-budget').value),validation_fraction:Number($('prep-validation').value),seed:Number($('prep-seed').value),allow_partial:$('prep-allow-partial').checked};
+}
+async function loadPrepBases(){
+  if(prepBaseLoaded)return;
+  const r=await api('/api/posttraining');const sel=$('prep-base-model'),old=sel.value;
+  sel.replaceChildren(new Option('Select a saved model…',''),...(r.base_models||[]).map(x=>new Option(x.id+' · '+x.architecture,x.id)));
+  if([...sel.options].some(o=>o.value===old))sel.value=old;prepBaseLoaded=true;
+}
+function prepModeChanged(){
+  const mode=$('prep-pipeline').value,library=mode==='library',post=mode==='posttraining',adapt=library&&$('prep-objective').value!=='pretraining';
+  $('prep-library-options').hidden=!library;$('prep-pretraining-options').hidden=post;
+  $('prep-go-config').hidden=library;$('prep-go-config').dataset.page=post?'posttraining':'training';$('prep-go-config').textContent=post?'Posttraining Configuration':'Pretraining Configuration';
+  $('prep-base-field').hidden=!adapt;$('prep-tokenizer-field').hidden=adapt;$('prep-vocab-field').hidden=adapt;
+  $('prep-context').min=adapt?'0':'8';$('prep-dedup').disabled=adapt;
+  if(adapt){$('prep-dedup').checked=false;loadPrepBases().catch(e=>$('prep-status').textContent=e.message)}else if(library){$('prep-base-model').value='';$('prep-context').value=Math.max(8,Number($('prep-context').value)||128)}
+  $('prep-graph').hidden=!library;
+  if(library&&$('prep-tokenizer-type').value==='byte'){$('prep-vocab').value=256;$('prep-vocab').disabled=true}else $('prep-vocab').disabled=false;
+  if(dataView==='preparation'){loadPreparation().catch(()=>{});loadPrepVariants().catch(()=>{})}
+}
+async function loadPrepVariants(){
+  const gen=++prepVariantGeneration,box=$('prep-variants'),ref=$('prep-ref').value;
+  if($('prep-pipeline').value!=='library'||!ref){box.textContent='Select a library dataset to browse its stored recipes.';return}
+  try{
+    const r=await api('/api/data/preprocessing?ref='+encodeURIComponent(ref));if(gen!==prepVariantGeneration)return;
+    box.replaceChildren();
+    for(const row of r.preparations||[]){
+      const p=row.library_recipe;if(!p)continue;
+      const b=document.createElement('button');b.type='button';b.dataset.recipeId=row.id;b.textContent=(p.objective==='pretraining'?'Pretraining':p.objective==='sft'?'SFT':'Continued pretraining')+' · '+p.tokenizer_type+' '+p.vocab_size+' · context '+(p.context_length||'auto');
+      const sub=document.createElement('span');sub.textContent=Number(p.token_budget).toLocaleString()+' tokens · '+row.status+(row.deduplicate?' · dedup requested':'')+' · '+row.id.slice(0,10);b.append(sub);
+      b.onclick=async()=>{
+        $('prep-objective').value=p.objective;
+        if(p.base_model)await loadPrepBases().catch(()=>{});
+        for(const [id,key] of [['prep-ref','ref'],['prep-base-model','base_model'],['prep-tokenizer-type','tokenizer_type'],['prep-vocab','vocab_size'],['prep-context','context_length'],['prep-token-budget','token_budget'],['prep-validation','validation_fraction'],['prep-seed','seed']])$(id).value=p[key];
+        $('prep-allow-partial').checked=!!p.allow_partial;$('prep-dedup').checked=!!row.deduplicate;prepModeChanged();
+      };box.append(b)
+    }
+    if(!box.children.length)box.textContent='No saved library preparations for this dataset.';
+  }catch(e){if(gen===prepVariantGeneration)box.textContent=e.message}
+}
+async function loadPreparation(){
+  const output=$('prep-status'),gen=++prepGeneration,mode=$('prep-pipeline').value,library=mode==='library',post=mode==='posttraining';
+  const recipe=library?prepRecipe():null;
+  $('prep-start').disabled=$('prep-cancel').disabled=$('prep-graph').disabled=true;
+  if(library&&(!recipe.ref||(recipe.objective!=='pretraining'&&!recipe.base_model))){output.textContent='Select a dataset and complete the recipe.';$('prep-start').disabled=$('prep-cancel').disabled=$('prep-graph').disabled=true;$('prep-progress').hidden=true;return}
+  try{
+    const r=library?await api('/api/data/preprocessing',{action:'status',recipe}):post?(await api('/api/posttraining')).preparation:await api('/api/data/preprocessing');
+    if(gen!==prepGeneration)return;
+    prepStatus=r;output.textContent=[r.status,({'unknown-or-partial':'Source curation unknown or partial','provider-filtered':'Provider-filtered source'})[r.source_curation]||r.source_curation,r.curation?'Curation '+r.curation:'',r.message,r.worker,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
+    const busy=['queued','running'].includes(r.status);$('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
+    const progress=$('prep-progress');progress.hidden=!r.shards_total;progress.max=Math.max(1,r.shards_total||1);progress.value=r.shards_done||0;
+    $('prep-graph').disabled=!library||!window.NodeTorch?.enabled()||!['complete','already_tokenized'].includes(r.status);
+    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: DatasetRef + token budget, validation split and seed; '+p.tokenizer_type+' tokenizer ('+p.vocab_size+' vocabulary), context '+p.context_length+'.':'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
+  }catch(e){if(gen!==prepGeneration)return;output.textContent=e.message;$('prep-start').disabled=library;$('prep-cancel').disabled=true;$('prep-graph').disabled=true}
+}
+$('prep-refresh').onclick=()=>{prepBaseLoaded=false;if($('prep-objective').value!=='pretraining')loadPrepBases().catch(()=>{});loadPreparation();loadPrepVariants()};
+$('prep-pipeline').onchange=prepModeChanged;
+$('prep-objective').onchange=()=>{if($('prep-objective').value!=='pretraining')$('prep-context').value=0;prepModeChanged()};
+$('prep-tokenizer-type').onchange=()=>{if($('prep-tokenizer-type').value==='bpe'&&Number($('prep-vocab').value)<258)$('prep-vocab').value=8192;prepModeChanged()};
+for(const id of ['prep-ref','prep-base-model','prep-vocab','prep-context','prep-token-budget','prep-validation','prep-seed','prep-allow-partial'])$(id).onchange=()=>{loadPreparation();if(id==='prep-ref')loadPrepVariants()};
 $('prep-start').onclick=async()=>{
   $('prep-start').disabled=true;
-  try{if($('prep-pipeline').value==='posttraining')await api('/api/posttraining',{action:'prepare'});else await api('/api/data/preprocessing',{action:'prepare',worker:$('prep-worker').value||null,deduplicate:$('prep-dedup').checked});await loadPreparation()}
+  try{const mode=$('prep-pipeline').value;if(mode==='posttraining')await api('/api/posttraining',{action:'prepare'});else await api('/api/data/preprocessing',{action:'prepare',worker:$('prep-worker').value||null,deduplicate:$('prep-dedup').checked,...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
   catch(e){$('prep-status').textContent=e.message;$('prep-start').disabled=false}
 };
 $('prep-cancel').onclick=async()=>{
-  try{await api($('prep-pipeline').value==='posttraining'?'/api/posttraining':'/api/data/preprocessing',{action:'cancel'});await loadPreparation()}
+  try{const mode=$('prep-pipeline').value;await api(mode==='posttraining'?'/api/posttraining':'/api/data/preprocessing',{action:'cancel',...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
   catch(e){$('prep-status').textContent=e.message}
 };
-setInterval(()=>{if(!$('page-data').hidden){loadPreparation().catch(()=>{});}},5000);
+$('prep-graph').onclick=async()=>{
+  try{await window.NodeTorch.addDataset(prepStatus?.library_recipe||prepRecipe())}catch(e){$('prep-status').textContent=e.message}
+};
+setInterval(()=>{if(!$('page-data').hidden&&dataView==='preparation'){loadPreparation().catch(()=>{});loadPrepVariants().catch(()=>{})}},5000);
 
 // Independent posttraining configuration; shared data library and job board.
 let postSaved=null,postDirty=false,postBusy=false;
@@ -4709,7 +4793,7 @@ $('post-config').onsubmit=async e=>{
   catch(e){$('post-status').textContent=e.message}
   finally{postBusy=false;postMode();if(!postDirty)loadPosttraining().catch(()=>{})}
 };
-$('post-to-prep').onclick=()=>{if(postDirty)return;$('prep-pipeline').value='posttraining';$('prep-pipeline').onchange();page('data')};
+$('post-to-prep').onclick=()=>{if(postDirty)return;$('prep-pipeline').value='posttraining';prepModeChanged();page('data');showDataView('preparation')};
 for(const [id,action] of [['post-preflight','preflight'],['post-start','start']]){
   $(id).onclick=async()=>{
     if(postDirty||postBusy)return;

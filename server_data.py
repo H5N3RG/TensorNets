@@ -120,9 +120,24 @@ def inventory(listing=None):
     if training.is_prepared_corpus(t):
         active = "prepared:"+t["corpus"]["build_id"] if t["corpus"]["build_id"] else None
     rows=files+manual+prepared
+    from urllib.parse import urlsplit
+    import server_sources
+    try:labels={(r["manifest_url"],r.get("contains", "")):r["name"] for r in server_sources.inventory()["sources"]}
+    except (OSError,ValueError,TypeError,KeyError):labels={}
+    for item in rows:
+        name=item["filename"]
+        if item["kind"]=="prepared":
+            source=item.get("source", "");filt=item.get("filter", "")
+            label=labels.get((source,filt))
+            if not label:
+                url=urlsplit(source);label=url.hostname or "Acquired dataset"
+                if filt:label+=" / "+filt.strip("/")
+            name=label+" · "+name[-8:]
+        item["display_name"]=name
     snapshot=_removal_contexts()
     for item in rows:
         kind=item["kind"];ref=item["ref"]
+        item["graph_selectable"]=kind in ("upload","sample","file","shards","prepared")
         if kind not in ("upload","file","shards","prepared"):continue
         try:
             path=None if kind=="prepared" else resolve_local(ref)[0]
@@ -151,6 +166,52 @@ def resolve_local(ref):
     if path.is_symlink():
         raise ValueError("Symlink datasets are not supported")
     return path, kind, ident+".txt"
+
+
+def apply_dataset_recipe(t,p):
+    """Resolve the same exact DatasetRef for a graph or an explicit library recipe."""
+    import server_corpus
+    ref=p["ref"]
+    if not isinstance(ref,str) or not ref or ref=="current":raise ValueError("Select an exact dataset from the library")
+    if type(p["allow_partial"]) is not bool:raise ValueError("allow_partial must be boolean")
+    c=t["corpus"]
+    if ref.startswith("prepared:"):
+        jid=ref.split(":",1)[1];r=server_corpus.result(jid)
+        if not r["tiles"] or (not r["complete"] and not p["allow_partial"]):
+            raise ValueError("Dataset is incomplete; choose an explicitly allowed partial corpus")
+        c.update(source="prepared",build_id=jid,tiles=r["tiles"],shards_dir="")
+    else:
+        path,kind,_=resolve_local(ref)
+        c.update(source="upload" if kind=="upload" else "bundled" if kind=="sample" else "path",
+                 path=str(path) if kind!="shards" else c["path"],shards_dir=str(path) if kind=="shards" else "")
+    c["token_budget"]=p["token_budget"]
+    t["hyperparameters"].update(train_val_split=1-float(p["validation_fraction"]),seed=p["seed"])
+    return ref
+
+
+def preparation_recipe(raw):
+    """Independent library recipe; deliberately never reads the classic training config."""
+    from nodetorch_ops import CORE
+    import server_posttraining as post
+    d={**copy.deepcopy(CORE["tns-dataset"]["params"]),"objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"base_model":""}
+    if not isinstance(raw,dict) or set(raw)-set(d):raise ValueError("Invalid library preparation recipe")
+    d.update(raw)
+    if not isinstance(d["ref"],str) or not d["ref"] or d["ref"]=="current":raise ValueError("Select an exact dataset from the library")
+    if d["objective"] not in ("pretraining","sft","continued"):raise ValueError("Invalid preparation objective")
+    if d["objective"]=="pretraining":
+        if d["base_model"]:raise ValueError("Pretraining uses its own tokenizer, not a base model")
+        t=config.operator_default_training();apply_dataset_recipe(t,d)
+        t["experts"]=[]
+        t["tokenizer"].update(type=d["tokenizer_type"],vocab_size=d["vocab_size"],path="")
+        t["model"].update(vocab_size=d["vocab_size"],ctx_len=d["context_length"])
+        t=config.validate_training(t)
+        if t["tokenizer"]["vocab_size"]!=d["vocab_size"]:raise ValueError("Byte tokenizer needs vocabulary size 256")
+        return d,t,None,None
+    p=post.validate({"base_model":d["base_model"],"dataset":d["ref"],"objective":d["objective"],
+        "sequence_length":d["context_length"],"token_budget":d["token_budget"],"val_ratio":d["validation_fraction"],"seed":d["seed"],"allow_partial":d["allow_partial"]})
+    _,_,_,t,_=post.training_for(p)
+    d["tokenizer_type"]=t["tokenizer"]["type"];d["vocab_size"]=t["tokenizer"]["vocab_size"]
+    return d,t,p["objective"],post.sequence_length(t,p)
 
 
 def preview(ref):

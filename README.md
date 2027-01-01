@@ -207,7 +207,7 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs. Remove individual finished entries or clear the finished history across all pages; running/queued entries are protected. Overview removal is persistent but does not delete the underlying completion receipts, run artifacts, data, or log files, so agent job-wake subscriptions remain intact.
 - **Pretraining Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts where applicable, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
 - **Posttraining Configuration:** Select a saved or imported dense base and a dataset from the central library. Configure continued pretraining or SFT, full weight updates or Qwen3 LoRA, and a separate training/evaluation recipe. Explicitly prepare the selected data before dispatch. The base is never overwritten.
-- **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text or JSONL datasets, or acquire a known Common Pile subset/custom HTTPS file list. The separate curation/preprocessing card prepares the selected pretraining or posttraining recipe on a worker. Job progress is shown in Overview, not duplicated here.
+- **Training data:** One full-page dataset workspace with Library, Sources, Preparation and Acquisition jobs. Browse and upload exact DatasetRefs, manage source endpoints and acquisition budgets, explicitly prepare independent reusable recipes, and send a dataset or prepared recipe directly to the Graph draft. Classic configuration recipes remain available only as explicit choices.
 - **Network:** One two-column workspace replaces the former Instance, Workers and Network tabs. **This instance** holds independent role switches, role-specific compute/precision settings, federation configuration, hardware audit, and advanced network controls. **Network nodes** holds a single IP:port connection form, registered workers (including the local worker when enabled), expert slots, device capabilities, peer approvals, LAN radar, and Broker networks/index. Coordinator-only controls appear only for an active Coordinator; worker-only and broker-only instances open Network automatically.
 - **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download, protected local model deletion, external model import and LoRA adapter management). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
 - **Settings:** Interface preferences plus agent providers, auth, behavior, tools and MCP. Enable experimental **Graph Mode** here; classic pages remain the default. The independent Agent and Log console drawers remain accessible throughout the panel from the collapsible sidebar. Use the double chevrons beside the TensorNets logo to collapse or expand the sidebar. The compact icon rail preserves navigation while giving the workspace more horizontal room. No separate top bar is needed. Setup Wizard uses the same server-side validation and configuration operations.
@@ -239,20 +239,20 @@ Optional flags: `--name <label>`, `--slot <index>`, `--device auto|cpu|cuda|cuda
 
 ## Training data: prepare once, train from verified shards
 
-**Training data → Acquisition** is the acquisition workspace. Choose a
-Common Pile subset or paste any compatible public HTTPS file-list URL, optionally
-filter paths, choose text and raw-download byte budgets or enable
-**Entire file list**, and select a worker or automatic placement. Monitor
-acquisition progress in **Overview**. Completed/underfilled prepared manifests
-appear in the library; their verified tiles remain on the owning workers.
+**Training data → Sources** is the source registry and acquisition workspace. Choose a
+Common Pile subset or paste any compatible public HTTPS file-list or single-file URL,
+optionally filter paths, set original-file and network download budgets or enable
+**Entire file list**, and select automatic or explicit worker placement. **Acquisition jobs**
+shows the actual stored/downloaded bytes and file counts, with resume/cancel controls.
+Completed/underfilled acquisition manifests appear in Library; their verified original
+files remain on their owning workers.
 
 The local library is stored in the install's private `training_data/` directory
 (default copied install: `~/.local/share/tensornets/training_data/`). Upload
 UTF-8 text files (up to 50 MB per device upload), or place larger `.txt` files
 and native token-shard directories there directly. Nested folders and bounded
-text previews are supported; symlinks are not browsed. Existing managed
-`run/uploads/` files and configured legacy corpora remain accessible without
-moving or overwriting them. Updates preserve `training_data/`. Select an unused dataset and delete it from
+text previews are supported; symlinks are not browsed. Existing managed `run/uploads/` files remain accessible without moving or overwriting
+them. An external classic-only `current` reference is excluded from the Graph library. Updates preserve `training_data/`. Select an unused dataset and delete it from
 the library (confirmation required). Bundled samples and externally configured
 paths are read-only; active datasets and datasets referenced by saved runs
 cannot be deleted. Local text/upload files and manifest-owned token shards are
@@ -313,9 +313,9 @@ update do not require a software update.
 
 ### Independent curation and preprocessing
 
-Training Data has separate **Acquisition** and **Curation & preprocessing**
-cards. Apply the dataset, tokenizer, split, seed and token budget in Training
-Configuration, then explicitly prepare it:
+Training Data keeps acquisition and preparation as separate operations. In
+**Preparation**, use an independent library recipe, or explicitly select a
+classic configuration whose dataset, tokenizer, split, seed and budget were saved:
 
 ```sh
 tns corpus prepare --worker Mintference
@@ -324,6 +324,31 @@ tns corpus preparation
 tns corpus prepare --worker Mintference --deduplicate
 tns corpus prepstop
 ```
+
+Use **Dataset library recipe** to select an exact DatasetRef without touching the
+classic pretraining or posttraining configuration. For pretraining, select the
+requested byte/BPE tokenizer, vocabulary, context, token budget, validation
+fraction and split seed. SFT/continued pretraining instead uses an exact saved
+base model's original tokenizer and a sequence length. Optional curation remains
+explicit and no model training is started. Saved recipe metadata appears next to
+its preparation status. **Add recipe to Graph** inserts Dataset library and
+(for pretraining) a connected Tokenizer node into the unsaved draft using the
+same values. Set the Model node's context to the requested recipe context; exact
+preflight verifies availability before training. A stored recipe is not a second
+configuration authority: the existing content-addressed preparation identity is
+shared by the dataset manager and graph. The library's **Add to Graph** action
+inserts only the selected DatasetRef and leaves other nodes untouched.
+
+The CLI and agent use the same recipe envelope, e.g.:
+
+```bash
+tns corpus prepare --recipe '{"ref":"file:my-data.txt","objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"token_budget":2000000,"validation_fraction":0.05,"seed":0}'
+tns corpus preparation --ref file:my-data.txt
+tns corpus preparation --recipe '{"ref":"file:my-data.txt","objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"token_budget":2000000,"validation_fraction":0.05,"seed":0}'
+```
+
+`tns corpus prepstop --recipe '<same JSON>'` cancels that specific recipe.
+Without `--recipe`, the existing classic preparation commands remain available.
 
 Preparation runs on an enabled data worker, independently of model training.
 A matching finished product is reused across runs; source content, tokenizer,
@@ -677,8 +702,9 @@ the same acquisition engine. For example, an instruction-tuning JSONL record:
 ```
 
 Select the dataset and an exact saved dense `run-id:merged` model in
-Posttraining Configuration. **Save**, go to Training Data → Curation &
-preprocessing → Posttraining data recipe, and explicitly prepare. This uses the
+Posttraining Configuration. **Save**, go to Training Data → Preparation →
+Classic posttraining configuration (or use an independent library recipe with the
+exact same base, dataset and objective), and explicitly prepare. This uses the
 existing data-worker lease and private content-addressed artifacts. The
 prepared data includes the base tokenizer hash, sequence length (0 = automatic
 up to 256, or choose a smaller training window than the model's architecture

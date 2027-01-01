@@ -359,10 +359,10 @@ class UiSanityTest(unittest.TestCase):
             'id="arch-studio-experts"', 'id="arch-add-expert"', 'id="training-saved-hash"', 'id="arch-use"',
             'id="steps-override"', 'id="data-library-list"', 'id="job-list"', 'id="job-detail-card"',
             "/api/schema", "/api/presets", "/api/training", "/api/arch", "/api/data/library", "/api/corpus-upload?store_only=yes",
-            "Broker Index", "Local training data", "Acquisition", "Curation &amp; preprocessing",
+            "Broker Index", "Stored datasets", "Acquisition jobs", "Preparation recipe", "dataset-workspace",
         ):
             self.assertIn(needle, self.combined, needle)
-        for legacy in ('id="page-architecture"', 'id="steps-override-workers"', 'id="training-experts"', "/api/presets/apply", "['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):
+        for legacy in ('id="page-architecture"', 'id="data-preprocessing-card"', 'id="corpus-builder-card"', 'id="steps-override-workers"', 'id="training-experts"', "/api/presets/apply", "['Small','Medium','Large']", "['trunk','expert0','expert1','expert2']", "0/4 weights", "Slot 2 · Large", "Master servers"):
             self.assertNotIn(legacy, self.combined, legacy)
         markup = re.sub(r"<script[^>]*>.*?</script>", "", self.html, flags=re.S)
         ids = re.findall(r'\sid="([^"]+)"', markup)

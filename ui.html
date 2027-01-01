@@ -281,28 +281,47 @@
 </dialog>
 </section>
 <section class="page" id="page-data" hidden>
-<div class="data-library-grid">
-  <div class="card data-library-card">
-    <div class="cardhead"><h2>Local training data</h2><button id="data-library-refresh" type="button" class="subtle">Refresh</button></div>
-    <p class="small muted">Persistent datasets in <code>training_data/</code>, existing uploads, and prepared datasets. Select an entry to browse its contents. Device uploads: UTF-8 text or JSONL up to 50 MB; place larger files directly in the directory.</p>
-    <input id="data-library-filter" type="search" placeholder="Filter datasets…" aria-label="Filter datasets">
-    <div id="data-library-list" class="data-library-list" aria-label="Available datasets"></div>
-    <div id="data-library-detail" class="data-library-detail" hidden>
-      <h3 id="data-library-title"></h3><p id="data-library-meta" class="small muted"></p>
-      <pre id="data-library-preview" class="data-library-preview" hidden></pre>
-      <div class="controls"><button id="data-library-configure" type="button" class="subtle" data-page="training">Open Training Configuration</button><button id="data-library-delete" type="button" class="subtle danger-action" hidden>Delete dataset</button></div>
-      <p id="data-library-delete-note" class="small muted"></p>
-    </div>
-    <p id="data-library-message" class="small status-text" role="status"></p>
-  </div>
-  <div class="card data-library-card" id="corpus-builder-card">
-    <div class="cardhead"><h2>Acquisition</h2><button id="upload-corpus" class="primary" type="button">Upload from device</button></div>
+<div class="dataset-workspace" aria-label="Training data workspace">
+  <header class="dataset-workspace-header">
+    <div><h2>Training data</h2><p class="small muted">Dataset library · source acquisition · verified token preparation</p></div>
+    <div class="controls"><button id="data-library-refresh" type="button" class="subtle">Refresh</button><button id="upload-corpus" class="primary" type="button">Upload from device</button></div>
     <input id="corpus-file" type="file" accept=".txt,.jsonl,text/plain,application/json" hidden multiple>
-    <p id="sample-status" class="small status-text" role="status"></p>
-    <div class="cardhead"><h3>Online dataset sources</h3><div class="controls"><button type="button" class="subtle" id="source-refresh">Refresh</button><button type="button" class="subtle" id="source-new">+ New source</button></div></div>
-    <div class="data-source-list" aria-label="Registered sources"></div>
-    <p id="source-message" class="small status-text" role="status"></p>
-    <details class="advanced" id="cb-source-settings"><summary>Source &amp; acquisition settings</summary>
+  </header>
+  <div class="dataset-workspace-tabs" role="group" aria-label="Dataset manager views">
+    <button type="button" data-data-view="library" aria-pressed="true">Library <span id="data-library-count" class="small muted"></span></button>
+    <button type="button" data-data-view="sources" aria-pressed="false">Sources</button>
+    <button type="button" data-data-view="preparation" aria-pressed="false">Preparation</button>
+    <button type="button" data-data-view="jobs" aria-pressed="false">Acquisition jobs <span id="data-job-count" class="small muted"></span></button>
+  </div>
+  <div class="dataset-workspace-status"><span id="sample-status" class="small status-text" role="status"></span><span id="data-library-message" class="small status-text" role="status"></span><span id="cb-details" class="small status-text" role="status"></span></div>
+  <div class="dataset-view dataset-split" data-data-panel="library">
+    <div class="dataset-pane dataset-index">
+      <div class="dataset-pane-title"><h3>Stored datasets</h3><span class="small muted">training_data/</span></div>
+      <input id="data-library-filter" type="search" placeholder="Filter by name, type or reference…" aria-label="Filter datasets">
+      <div id="data-library-list" class="data-library-list" aria-label="Available datasets"></div>
+      <p class="small muted">Upload UTF-8 text or JSONL up to 50 MB. Place larger datasets in the persistent data directory.</p>
+    </div>
+    <div class="dataset-pane dataset-inspector">
+      <div id="data-library-empty" class="dataset-empty"><span aria-hidden="true">▤</span><h3>Select a dataset</h3><p class="muted">Browse source data, inspect its exact Graph reference or prepare a reusable token recipe.</p></div>
+      <div id="data-library-detail" class="data-library-detail" hidden>
+        <div class="dataset-pane-title"><h3 id="data-library-title"></h3><span id="data-library-graph-badge" class="pill"></span></div>
+        <p id="data-library-meta" class="small muted"></p>
+        <label class="field">DatasetRef <input id="data-library-reference" readonly aria-label="DatasetRef"></label>
+        <div class="controls dataset-inspector-actions"><button id="data-library-prepare" type="button" class="primary">Prepare dataset</button><button id="data-library-graph" type="button" class="subtle">Add to Graph</button><button id="data-library-delete" type="button" class="subtle danger-action" hidden>Delete dataset</button></div>
+        <p id="data-library-delete-note" class="small muted"></p>
+        <h4>Source preview</h4><p id="data-library-preview-empty" class="small muted">No inline preview is available for this dataset format.</p>
+        <pre id="data-library-preview" class="data-library-preview" hidden></pre>
+      </div>
+    </div>
+  </div>
+  <div class="dataset-view dataset-split" data-data-panel="sources" hidden>
+    <div class="dataset-pane dataset-index">
+      <div class="dataset-pane-title"><h3>Registered sources</h3><div class="controls"><button type="button" class="subtle" id="source-refresh">Refresh</button><button type="button" class="subtle" id="source-new">+ New</button></div></div>
+      <div class="data-source-list" aria-label="Registered sources"></div>
+      <p class="small muted">The CLI and agent use this same source registry.</p>
+    </div>
+    <div class="dataset-pane" id="cb-source-settings">
+      <h3>Source settings</h3>
       <div class="grid">
         <label class="field">Source ID<input id="source-id" placeholder="my-dataset"></label>
         <label class="field">Name<input id="source-name" placeholder="Dataset name"></label>
@@ -312,36 +331,57 @@
         <label class="field">Path contains (optional)<input id="cb-contains" placeholder="e.g. /arxiv/"></label>
         <label><input id="source-direct" type="checkbox"> Single data file, not a URL list</label>
       </div>
-      <div class="controls" style="margin:10px 0"><button type="button" id="source-save">Save source</button><button type="button" id="source-check" disabled>Check source</button><button type="button" id="source-delete" class="danger-action" disabled>Remove source</button></div>
-      <p class="small muted">Sources are shared with the agent and CLI. Editing or removing an endpoint never deletes data or changes a pinned job.</p>
-      <hr>
+      <div class="controls"><button type="button" id="source-save">Save source</button><button type="button" id="source-check" disabled>Check source</button><button type="button" id="source-delete" class="danger-action" disabled>Remove source</button></div>
+      <p id="source-message" class="small status-text" role="status"></p>
+      <div class="dataset-section-divider"><h3>Acquisition limits</h3>
       <div class="grid">
         <label class="field">Original file target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
         <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
         <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
         <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
       </div>
-      <p class="small muted">Targets count stored source bytes, not decompressed text. Whole source files are verified and retained unchanged; prepare tokens separately before training.</p>
-      <button type="button" class="primary" id="cb-start">Acquire dataset</button>
-    </details>
-    <details class="advanced"><summary>Manage acquisition jobs</summary>
-      <div class="controls"><select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select>
-        <button type="button" id="cb-refresh">Refresh</button><button type="button" id="cb-resume" disabled>Resume</button><button type="button" id="cb-cancel" disabled>Cancel</button></div>
-      <button type="button" class="subtle" data-page="overview">View job progress in Overview</button>
-    </details>
-    <p id="cb-details" class="small status-text" role="status"></p>
+      <p class="small muted">Source files are retained unchanged. Editing an endpoint never deletes data or changes a pinned job. Token preparation is independent.</p>
+      <button type="button" class="primary" id="cb-start">Acquire dataset</button></div>
+    </div>
   </div>
-</div>
-<div class="card" id="data-preprocessing-card" style="margin-top:16px">
-  <div class="cardhead"><h2>Curation &amp; preprocessing</h2><button id="prep-refresh" type="button">Refresh</button></div>
-  <p class="small muted">Uses the selected pipeline’s saved dataset, tokenizer and data recipe. No curation runs automatically. Verified artifacts are reusable across compatible runs.</p>
-  <label class="field">Data recipe<select id="prep-pipeline"><option value="pretraining">Pretraining</option><option value="posttraining">Posttraining</option></select></label>
-  <div class="grid" id="prep-pretraining-options">
-    <label class="field">Preparation worker<select id="prep-worker"><option value="">Automatic · enabled workers</option></select></label>
-    <label><input id="prep-dedup" type="checkbox"> Optional exact document deduplication (skip if provider already filtered)</label>
+  <div class="dataset-view dataset-split" data-data-panel="preparation" hidden>
+    <div class="dataset-pane">
+      <div class="dataset-pane-title"><h3>Preparation recipe</h3><button id="prep-refresh" type="button" class="subtle">Refresh</button></div>
+      <p class="small muted">Explicit, reusable token preparation. Training configuration is not changed.</p>
+      <label class="field">Recipe source<select id="prep-pipeline"><option value="library">Dataset library recipe</option><option value="pretraining">Classic pretraining configuration</option><option value="posttraining">Classic posttraining configuration</option></select></label>
+      <div id="prep-library-options">
+        <label class="field">Dataset<select id="prep-ref"><option value="">Select an exact dataset…</option></select></label>
+        <div class="grid">
+          <label class="field">Objective<select id="prep-objective"><option value="pretraining">Pretraining</option><option value="continued">Continued pretraining</option><option value="sft">Supervised fine-tuning</option></select></label>
+          <label class="field" id="prep-base-field" hidden>Base model<select id="prep-base-model"><option value="">Select a saved model…</option></select></label>
+          <label class="field" id="prep-tokenizer-field">Tokenizer<select id="prep-tokenizer-type"><option value="bpe">BPE</option><option value="byte">Byte</option></select></label>
+          <label class="field" id="prep-vocab-field">Vocabulary size<input id="prep-vocab" type="number" min="256" max="1000000" value="8192"></label>
+          <label class="field">Context length<input id="prep-context" type="number" min="8" max="32768" value="128"></label>
+          <label class="field">Token budget<input id="prep-token-budget" type="number" min="1024" step="1" value="80000000"></label>
+          <label class="field">Validation fraction<input id="prep-validation" type="number" min="0.01" max="0.95" step="0.01" value="0.05"></label>
+          <label class="field">Split seed<input id="prep-seed" type="number" min="0" step="1" value="0"></label>
+          <label><input id="prep-allow-partial" type="checkbox"> Allow available partial acquisition</label>
+        </div>
+      </div>
+      <div class="grid" id="prep-pretraining-options">
+        <label class="field">Preparation worker<select id="prep-worker"><option value="">Automatic · enabled workers</option></select></label>
+        <label><input id="prep-dedup" type="checkbox"> Optional exact document deduplication (skip if provider already filtered)</label>
+      </div>
+      <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" id="prep-go-config" data-page="training" hidden>Pretraining Configuration</button><button id="prep-graph" type="button" class="subtle" hidden>Add recipe to Graph</button></div>
+    </div>
+    <div class="dataset-pane">
+      <h3>Preparation status</h3><p class="small status-text" id="prep-status" role="status">Select a dataset and recipe.</p>
+      <progress id="prep-progress" max="1" value="0" hidden></progress>
+      <p class="small muted" id="prep-graph-hint">DatasetRef, budget, split and seed go to the Dataset library node. Tokenizer and context must match the downstream graph.</p>
+      <div class="dataset-section-divider"><h3>Saved recipes for this dataset</h3><div id="prep-variants" class="data-source-list" aria-label="Saved preparation recipes"><p class="small muted">No dataset selected.</p></div></div>
+    </div>
   </div>
-  <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" id="prep-go-config" data-page="training">Pretraining Configuration</button></div>
-  <p class="small status-text" id="prep-status" role="status">No preparation status loaded.</p>
+  <div class="dataset-view dataset-pane" data-data-panel="jobs" hidden>
+    <div class="dataset-pane-title"><h3>Acquisition jobs</h3><button type="button" id="cb-refresh" class="subtle">Refresh</button></div>
+    <div class="controls"><select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select><button type="button" id="cb-resume" disabled>Resume</button><button type="button" id="cb-cancel" disabled>Cancel</button></div>
+    <p id="cb-job-status" role="status" class="small muted">No acquisition selected.</p><progress id="cb-job-progress" max="1" value="0" hidden></progress>
+    <div class="dataset-section-divider"><p class="small muted">All acquisition jobs use the existing coordinator and worker scheduler. Completed original files appear in Library; prepare them separately.</p></div>
+  </div>
 </div>
 </section>
 <section class="page" id="page-training" hidden>

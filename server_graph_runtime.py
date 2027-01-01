@@ -58,22 +58,8 @@ def _flatten(graph):
 
 
 def _dataset(t,p):
-    import server_data,server_corpus
-    ref=p["ref"]
-    c=t["corpus"]
-    if isinstance(ref,str) and ref.startswith("prepared:"):
-        jid=ref.split(":",1)[1]
-        r=server_corpus.result(jid)
-        if not r["tiles"] or (not r["complete"] and p["allow_partial"] is not True):
-            raise ValueError("Dataset is incomplete; choose an explicitly allowed partial corpus")
-        c.update(source="prepared",build_id=jid,tiles=r["tiles"])
-    else:
-        path,kind,_=server_data.resolve_local(ref)
-        c.update(source="upload" if kind=="upload" else "bundled" if kind=="sample" else "path",
-                 path=str(path) if kind!="shards" else c["path"],shards_dir=str(path) if kind=="shards" else "")
-    c["token_budget"]=p["token_budget"]
-    t["hyperparameters"].update(train_val_split=1-float(p["validation_fraction"]),seed=p["seed"])
-    return ref
+    from server_data import apply_dataset_recipe
+    return apply_dataset_recipe(t,p)
 
 
 def _pool(params):

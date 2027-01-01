@@ -506,7 +506,7 @@ window.NodeTorch=(()=>{
     const spec=catalog[kind];if(!spec)return null;
     return {id:id('node'),kind:'python',definition_id:spec.id,entrypoint:spec.entrypoint,label:spec.label,x,y,params:copy(spec.params||{}),inputs:copy(spec.inputs),outputs:copy(spec.outputs),code:spec.code};
   }
-  function add(kind,native=false){
+  function add(kind,native=false,params=null){
     if(!graph||busy)return;
     const viewport=el('graph-scroll'),spec=(native?coreCatalog:catalog)[kind];if(!spec)return;
     const w=196,h=90+35*(Object.keys(spec.inputs||{}).length+Object.keys(spec.outputs||{}).length);
@@ -521,12 +521,12 @@ window.NodeTorch=(()=>{
       found=!taken.some(r=>x<r.x+r.w+20&&x+w+20>r.x&&y<r.y+r.h+20&&y+h+20>r.y);
     }
     if(!found){const b=bounds();x=clamp(b.right+45);y=clamp(b.top)}
-    const n=newNode(kind,x,y,native);if(!n)return;
+    const n=newNode(kind,x,y,native);if(!n)return;if(params)n.params={...n.params,...copy(params)};
     // Keep an inserted node reachable even when every visible slot is occupied.
     if(x*zoom+panX<0||y*zoom+panY<0|| (x+w)*zoom+panX>viewport.clientWidth|| (y+h)*zoom+panY>viewport.clientHeight){
       panX=viewport.clientWidth/2-(x+w/2)*zoom;panY=viewport.clientHeight/2-(y+h/2)*zoom;
     }
-    graph.nodes.push(n);multi.clear();selected={kind:'node',id:n.id};compactInspector=false;pending=null;setPalette(false);mark();render();inspector();
+    graph.nodes.push(n);multi.clear();selected={kind:'node',id:n.id};compactInspector=false;pending=null;setPalette(false);mark();render();inspector();return n;
   }
   function palette(){
     const box=el('graph-palette-list');box.replaceChildren();
@@ -1084,7 +1084,7 @@ window.NodeTorch=(()=>{
       if(n.operation==='tns-posttrain-update'&&p.update==='full'&&['rank','alpha','dropout','target_modules'].includes(k))continue;
       if(k==='ref'){
         const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'}]);
-        api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
+        api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if(f.graph_selectable===false||f.ref==='current')continue;if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.display_name||f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='adapter_run'){
         const i=field('Saved LoRA adapter',v,x=>{p[k]=x;mark()},[{value:'',label:'Select adapter'}]);
         api('/api/inference/adapters').then(r=>{if(!i.isConnected)return;for(const m of r.adapters||[]){if([...i.options].some(o=>o.value===m.run_id))continue;const o=make('option',m.run_id+' · '+m.base_run);o.value=m.run_id;i.append(o)}i.value=p[k]}).catch(()=>{});
@@ -1417,5 +1417,20 @@ window.NodeTorch=(()=>{
   if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(resize);observer.observe(viewport)};
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
   refresh(true).catch(e=>{el('graph-mode-status').textContent=e.message});
-  return {enabled:()=>enabled,open,refresh,closeContext:leaveGraph,resize};
+  async function addDataset(recipe){
+    if(!enabled)throw Error('Enable Graph Mode in Settings first.');
+    if(!recipe?.ref||recipe.ref==='current')throw Error('Select an exact library dataset.');
+    page('graph');await open();
+    if(!graph||busy||gesture)throw Error('Graph is busy; try again.');
+    if(graph.nodes.length+(recipe.objective==='pretraining'?2:1)>200)throw Error('Graph node limit reached.');
+    const params={};for(const k of Object.keys(coreCatalog['tns-dataset'].params))if(k in recipe)params[k]=recipe[k];
+    const n=add('tns-dataset',true,params);if(!n)throw Error('Could not insert dataset.');
+    if(recipe.objective==='pretraining'){
+      const t=add('tns-tokenizer',true,{type:recipe.tokenizer_type,vocab_size:recipe.vocab_size});
+      if(t){t.label='Prepared tokens · ctx '+recipe.context_length;graph.edges.push({id:id('edge'),from:{node:n.id,port:'dataset'},to:{node:t.id,port:'dataset'}});mark();render();inspector()}
+      msg('Dataset and tokenizer added · use context '+recipe.context_length+' in the model node · Ctrl+S to save.');
+    }else msg('Dataset added to the draft · Ctrl+S to save.');
+    return n.id;
+  }
+  return {enabled:()=>enabled,open,refresh,closeContext:leaveGraph,resize,addDataset};
 })();

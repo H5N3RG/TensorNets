@@ -122,7 +122,8 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("nav [data-page=data]").click()
             page.wait_for_function("document.querySelector('#data-library-list').innerText.includes('chapter.txt')")
             assert page.locator("#page-data #data-val-ratio,#page-data #data-save-btn,#page-data #cb-progress").count()==0
-            assert page.locator("#page-data .data-library-card").count()==2
+            assert page.locator("#page-data .card").count()==0
+            assert page.locator("#page-data .dataset-workspace").count()==1
             page.screenshot(path=str(tmp_path/"data-desktop.png"),full_page=True)
             page.set_viewport_size({"width":420,"height":920})
             page.screenshot(path=str(tmp_path/"data-mobile.png"),full_page=True)
@@ -159,6 +160,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             assert not historical.exists()
             page.locator('nav [data-page="data"]').click()
             assert server_state.settings["training"]["corpus"]["path"]==str(tmp_path/"corpus.txt")
+            page.locator('[data-data-view="sources"]').click()
             page.wait_for_function("document.getElementById('cb-manifest').value.endsWith('common-pile.urls.txt')")
             page.locator('[data-filter="/arxiv_abstracts_filtered/"]').click()
             page.locator("#cb-unlimited").check()
@@ -168,6 +170,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             assert payload["source_id"]=="arxiv" and payload["spec"]["target_bytes"] is None and payload["spec"]["max_download_bytes"] is None
             from server_sources import snapshot as source_snapshot
             assert source_snapshot(payload["source_id"],payload["spec"],payload["source_revision"])["contains"]=="/arxiv_abstracts_filtered/"
+            page.locator('[data-data-view="sources"]').click()
             for source,filename in (("code","common-pile-code.urls.txt"),("full-code","common-pile-code-full.urls.txt"),("dev","common-pile-dev.urls.txt")):
                 page.locator(f'[data-source="{source}"]').click()
                 assert page.locator("#cb-manifest").input_value().endswith(filename)
@@ -209,6 +212,8 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             assert server_state.settings["training"]["corpus"]["source"]=="prepared"
             assert server_state.settings["training"]["corpus"]["token_budget"]==2000000
             page.locator("nav [data-page=data]").click()
+            page.locator('[data-data-view="preparation"]').click()
+            page.locator("#prep-pipeline").select_option("pretraining")
             page.wait_for_function("document.getElementById('prep-status').textContent.includes('not_prepared')")
             assert not page.locator("#prep-dedup").is_checked()
             page.locator("#prep-start").click()
@@ -376,6 +381,8 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"prep-worker"/".tensornets")
             try:
                 page.locator("nav [data-page=data]").click()
+                page.locator('[data-data-view="preparation"]').click()
+                page.locator("#prep-pipeline").select_option("pretraining")
                 page.wait_for_function("document.getElementById('prep-status').textContent.includes('not_prepared')")
                 page.locator("#prep-start").click()
                 page.wait_for_function("document.getElementById('prep-status').textContent.includes('queued')")

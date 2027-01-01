@@ -211,9 +211,9 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "usage": "tns files list",
         "summary": "List the dataset library, including uploads, samples, local files, shard directories and prepared manifests, without absolute host paths.",
     },
-    {"id":"corpus prepare","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepare [--worker <name>] [--deduplicate]","summary":"Prepare the selected dataset with its current tokenizer and data settings as a separate worker job. Deduplication is opt-in; known filtered sources skip redundant dedup. Does not train a model."},
-    {"id":"corpus preparation","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus preparation","summary":"Inspect current data recipe preparation readiness and progress."},
-    {"id":"corpus prepstop","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepstop","summary":"Cancel current data preparation; verified source and token caches retained."},
+    {"id":"corpus prepare","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepare [--recipe <JSON>] [--worker <name>] [--deduplicate]","summary":"Prepare an explicit library recipe (or the classic selected dataset) as a separate worker job. Deduplication is opt-in; known filtered sources skip redundant dedup. Does not train a model."},
+    {"id":"corpus preparation","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus preparation [--recipe <JSON> | --ref <DatasetRef>]","summary":"Check a library recipe, list persisted recipes for an exact DatasetRef, or inspect classic preparation."},
+    {"id":"corpus prepstop","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepstop [--recipe <JSON>]","summary":"Cancel the specified library recipe or classic preparation; verified caches retained."},
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
@@ -654,6 +654,19 @@ def arch_payload(action: str, args: dict, *, allow_file=False) -> dict:
     return payload
 
 
+def corpus_preparation_request(action,args):
+    """One request envelope for standalone CLI and the in-process agent."""
+    from urllib.parse import quote
+    path="/api/data/preprocessing";recipe=args.get("recipe")
+    if recipe is not None and not isinstance(recipe,dict):raise ValueError("Preparation recipe must be a JSON object")
+    if action=="preparation" and recipe is None:
+        return "GET",path+("?ref="+quote(args["ref"],safe="") if args.get("ref") else ""),None
+    body={"action":{"prepare":"prepare","preparation":"status","prepstop":"cancel"}[action]}
+    if recipe is not None:body["recipe"]=recipe
+    if action=="prepare":body.update(worker=args.get("worker"),deduplicate=args.get("deduplicate",False))
+    return "POST",path,body
+
+
 def add_operator_arguments(p, cmd_id):
     """Reusable argument grammar for standalone CLI and in-process Harness."""
     if cmd_id=="graph get":
@@ -715,6 +728,14 @@ def add_operator_arguments(p, cmd_id):
         p.add_argument("url")
         p.add_argument("--provider",choices=("local","firecrawl"),default="local")
 
+    elif cmd_id == "corpus prepare":
+        p.add_argument("--worker",default=None)
+        p.add_argument("--deduplicate",action="store_true")
+        p.add_argument("--recipe",type=json.loads,default=None)
+    elif cmd_id == "corpus preparation":
+        group=p.add_mutually_exclusive_group();group.add_argument("--recipe",type=json.loads,default=None);group.add_argument("--ref",default=None)
+    elif cmd_id == "corpus prepstop":
+        p.add_argument("--recipe",type=json.loads,default=None)
 
 def operator_request(cmd_id, args):
     group, action=cmd_id.split()
@@ -847,11 +868,8 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--model", default="")
         p.add_argument("--prompts", default="")
         p.add_argument("--max-tokens", dest="max_tokens", type=int, default=48)
-    elif cmd_id == "corpus prepare":
-        p.add_argument("--worker",default=None)
-        p.add_argument("--deduplicate",action="store_true")
-    elif cmd_id in ("corpus preparation","corpus prepstop"):
-        pass
+    elif cmd_id in ("corpus prepare","corpus preparation","corpus prepstop"):
+        add_operator_arguments(p,cmd_id)
     elif cmd_id == "corpus status":
         p.add_argument("--id",default="")
     elif cmd_id == "corpus inspect":

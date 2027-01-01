@@ -111,9 +111,12 @@ class H:
             if not server_auth.is_admin_token():return s.send({"error":"Invalid token"},code=403)
             import server_preprocessing as sp
             try:
-                if request.method=="GET":return s.send(sp.status())
+                if request.method=="GET":
+                    if "ref" in request.args:return s.send({"preparations":sp.library_variants(request.args["ref"])})
+                    return s.send(sp.status())
                 if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
                 d=request.get_json(force=True)
+                if "recipe" in d:return s.send(sp.library_action(d.get("action"),d["recipe"],d.get("worker"),d.get("deduplicate",False)))
                 if d.get("action")=="cancel":return s.send(sp.cancel())
                 if d.get("action")=="prepare":return s.send(sp.start(d.get("worker"),d.get("deduplicate",False)))
                 raise ValueError("Unknown preparation action")
