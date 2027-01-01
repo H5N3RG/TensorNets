@@ -506,9 +506,13 @@ def active_summary():
     with _journal_lock:
         ex=_active.get(_root_key())
         if not ex:return None
-        row=job_events.graph_snapshot(ex.wid)
+        row=job_events.graph_snapshot(ex.wid,ex.row["event_id"])
         if not row:return None
-        return {k:row.get(k) for k in ("workflow_id","event_id","revision","stage","worker","run_id","current_node")}
+        nodes=row.get("node_results",{})
+        return {**{k:row.get(k) for k in ("workflow_id","event_id","revision","stage","worker","run_id","current_node")},
+                "completed_stages":sum(v.get("status")=="completed" for v in nodes.values()),
+                "total_stages":len(nodes),
+                "queued_nodes":[{"id":k,"label":v.get("label",k)} for k,v in nodes.items() if v.get("status")=="queued"]}
 
 
 def node_metrics(workflow_id,event_id,node_key):

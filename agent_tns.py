@@ -236,7 +236,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"graph save-as","mode":"write","topic":"graph","aliases":(),"usage":"tns graph save-as <name>","summary":"Clone the saved active workflow into a new independent workflow."},
     {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Acquire Dataset or Original Dataset Library outputs RawDataset into Prepare Dataset; connect both PreparedDataset tokens and matching Tokenizer outputs to trainer/model. Or use Prepared Dataset Library with exact preparation ID and result SHA-256 from tns corpus preparation --library. Do not instantiate legacy:true nodes in new workflows. Single/coordinator and explicit FlexOlmo worker assignments are supported; remote artifact operations remain unavailable."},
     {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including acquisition, explicit data preparation, training, saved models, merge, download preparation and inference. Returns an exact durable graph event ID to monitor; no arbitrary Python execution."},
-    {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status [--workflow <id>] [--event <id> | --history | --event <id> --node <key>] [--limit N] [--before N]","summary":"Read latest or exact graph receipt, paged workflow history, or exact training-node metrics. Also reports the active graph across workflows."},
+    {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status [--workflow <id>] [--event <id> | --history | --jobs | --event <id> --node <key>] [--limit N] [--before N]","summary":"Read latest or exact graph receipt, paged workflow history, or exact training-node metrics. Also reports active graph progress and remaining stages across workflows; --jobs reads the shared running/queued/finished job ledger."},
     {"id":"graph stop","mode":"write","topic":"graph","aliases":(),"usage":"tns graph stop --workflow <id> --event <id>","summary":"Stop the exact active graph and cancel queued successors; an already executing worker/model operation may still finish."},
     {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: instantiate_core, define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace, group, edit_subgraph. No execution.","details":"instantiate_core: {op:instantiate_core,operation,id,x?,y?,params?}; consult graph get core_catalog for contracts and Torch variants; legacy:true nodes load old workflows only. For new training graphs connect Prepare Dataset or Prepared Dataset Library directly to the trainer tokens and model tokenizer ports. define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:2,name,nodes,edges,library}}. group: {op:group,ids:[node IDs],id,label} collapses selected nodes, preserves internal and external wires, exposes typed boundary nodes. edit_subgraph: {op:edit_subgraph,id,operations:[...]} applies the same operations inside a subgraph. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
@@ -686,6 +686,7 @@ def add_operator_arguments(p, cmd_id):
         p.add_argument("--event",default=None)
         g=p.add_mutually_exclusive_group()
         g.add_argument("--history",action="store_true")
+        g.add_argument("--jobs",action="store_true")
         g.add_argument("--node",default=None)
         p.add_argument("--limit",type=int,default=None)
         p.add_argument("--before",type=int,default=None)
@@ -753,10 +754,15 @@ def operator_request(cmd_id, args):
         if action=="list":return "GET","/api/graph?view="+("workflows" if args.get("previews") else "status"),None
         if action=="status":
             from urllib.parse import urlencode
+            if args.get("jobs"):
+                if args.get("workflow") or args.get("event"):raise TnsParseError("Job manager is instance-wide; do not select a workflow or event")
+                if args.get("limit") is not None and not 1<=args["limit"]<=100 or args.get("before") is not None and args["before"]<1:raise TnsParseError("Invalid job history page")
+                query={k:args[k] for k in ("limit","before") if args.get(k) is not None}
+                return "GET","/api/jobs"+("?" + urlencode(query) if query else ""),None
             query={"view":"history" if args.get("history") else "node_metrics" if args.get("node") else "run"}
             if args.get("history") and args.get("event"):raise TnsParseError("History does not select an event")
             if args.get("node") and not args.get("event"):raise TnsParseError("Node metrics require --event")
-            if not args.get("history") and (args.get("limit") is not None or args.get("before") is not None):raise TnsParseError("Pagination requires --history")
+            if not args.get("history") and (args.get("limit") is not None or args.get("before") is not None):raise TnsParseError("Pagination requires --history or --jobs")
             if args.get("limit") is not None and not 1<=args["limit"]<=100 or args.get("before") is not None and args["before"]<1:raise TnsParseError("Invalid graph history page")
             for key,flag in (("workflow","workflow"),("event_id","event"),("node","node"),("limit","limit"),("before","before")):
                 if args.get(flag) is not None:query[key]=args[flag]

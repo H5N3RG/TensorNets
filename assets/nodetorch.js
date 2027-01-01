@@ -7,6 +7,7 @@ window.NodeTorch=(()=>{
   const invalidFields=new Map(),workflowPreviews=new Map();
   let previewLoading=false,previewEpoch=0,workflowMenuTarget=null,compactInspector=false;
   let activeGraph=null,watchedEvent=null,historyWorkflow=null,historyCursor=null,historySelected=null,historyEpoch=0;
+  let jobsCursor=null,jobsNext=null,jobsEpoch=0,jobsFetching=false,jobsSignature=null;
   const metricCache=new Map(),metricPending=new Set();
   // Presentation-only state: never modifies a saved graph or interferes with
   // revision checks. Include the workflow + nested path to avoid ID collisions.
@@ -20,7 +21,7 @@ window.NodeTorch=(()=>{
     try{localStorage.setItem(expandedKey,JSON.stringify([...expandedNodes]))}catch{}
   }
   function selectNode(n){
-    multi.clear();selected={kind:'node',id:n.id};pending=null;compactInspector=true;
+    setJobsOpen(false);multi.clear();selected={kind:'node',id:n.id};pending=null;compactInspector=true;
     el('graph-nodes').querySelectorAll('.graph-port.pending,.graph-port.incompatible').forEach(x=>x.classList.remove('pending','incompatible'));
     el('graph-nodes').querySelectorAll('.graph-node').forEach(x=>x.classList.toggle('selected',x.dataset.node===n.id));
     inspector();refreshMetrics()
@@ -271,8 +272,70 @@ window.NodeTorch=(()=>{
       badge.hidden=!yes;badge.textContent=yes?'Running · '+(activeGraph.worker||'Coordinator'):''
     }
     const stopper=el('graph-stop');stopper.hidden=!activeGraph;
+    const badge=el('graph-jobs-badge');badge.hidden=!activeGraph;badge.textContent=activeGraph?'Running':'';
     const owner=workflows.find(w=>w.id===activeGraph?.workflow_id)?.name;
     stopper.title=activeGraph?'Stop '+(owner||'active graph')+'; a running worker job may finish':'Stop graph execution';
+  }
+  function setJobsOpen(open){
+    open=!!open&&openNow();
+    const panel=el('graph-jobs'),toggle=el('graph-jobs-toggle');
+    if(open===!panel.hidden)return;
+    panel.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+    jobsEpoch++;jobsFetching=false;jobsSignature=null;
+    if(open){
+      closeHistory();clearSelection();inspector();
+      jobsCursor=null;jobsNext=null;el('graph-jobs-content').replaceChildren();
+      el('graph-jobs-status').textContent='Loading jobs…';
+      refreshJobs();
+    }
+  }
+  function jobManagerRow(j){
+    const isGraph=j.kind==='graph'&&j.workflow_id;
+    const name=isGraph?(workflows.find(w=>w.id===j.workflow_id)?.name||'Graph workflow'):jobTitle(j);
+    const row=make(isGraph?'button':'div',null,'graph-job-entry '+(isGraph?'subtle':''));
+    row.dataset.eventId=j.event_id;
+    if(isGraph){row.type='button';row.onclick=async()=>{setJobsOpen(false);await openHistory({id:j.workflow_id,name});await viewHistoryRun(j.workflow_id,j.event_id)}}
+    const head=make('span',null,'graph-job-entry-head');
+    head.append(make('strong',name),make('span',jobStateLabels[j.status]||j.status,'pill '+(j.status==='completed'?'good':j.status==='running'||j.status==='queued'?'warn':'')));
+    row.append(head);
+    const meta=[j.node?workerLabel(j.node):null,jobProgress(j),jobDate(j.finished_at||j.created_at)].filter(Boolean).join(' · ');
+    if(meta)row.append(make('span',meta,'small muted'));
+    if(j.message)row.append(make('span',j.message,'small muted'));
+    return row
+  }
+  async function refreshJobs(){
+    if(el('graph-jobs').hidden||!openNow()||jobsFetching)return;
+    const epoch=jobsEpoch; jobsFetching=true;
+    try{
+      const data=await api('/api/jobs?limit=15'+(jobsCursor?'&before='+encodeURIComponent(jobsCursor):''));
+      if(epoch!==jobsEpoch)return;
+      if(!Array.isArray(data.active)||!Array.isArray(data.finished))throw Error('Job ledger unavailable');
+      const queue=activeGraph?.queued_nodes||[];
+      const signature=JSON.stringify([data,queue,activeGraph?.event_id]);
+      jobsNext=data.next_cursor;el('graph-jobs-older').hidden=jobsNext==null;
+      el('graph-jobs-latest').disabled=jobsCursor==null;
+      if(signature!==jobsSignature){
+        jobsSignature=signature;
+        const content=el('graph-jobs-content'),scroll=el('graph-jobs').scrollTop,focus=document.activeElement?.dataset?.eventId;
+        content.replaceChildren();
+        const groups=[['Running',data.active.filter(j=>j.status==='running')],['Queue',data.active.filter(j=>j.status!=='running')],['Finished',data.finished]];
+        for(const [name,rows] of groups){
+          const group=make('section',null,'graph-job-group'),title=make('h4',name);
+          title.append(make('span',String(rows.length),'pill'));group.append(title);
+          for(const j of rows)group.append(jobManagerRow(j));
+          if(!rows.length)group.append(make('p','No '+name.toLowerCase()+' jobs.','small muted'));
+          if(name==='Queue'&&queue.length){
+            group.append(make('strong','Remaining workflow stages · '+queue.length,'small'));
+            for(const q of queue)group.append(make('div',q.label,'graph-job-queue-node'));
+          }
+          content.append(group);
+        }
+        el('graph-jobs').scrollTop=scroll;
+        if(focus)[...content.querySelectorAll('button[data-event-id]')].find(x=>x.dataset.eventId===focus)?.focus({preventScroll:true});
+      }
+      el('graph-jobs-status').textContent=jobsCursor?'Older finished jobs · live queue still shown':'Live coordinator jobs · queued worker jobs and remaining workflow stages';
+    }catch(e){if(epoch===jobsEpoch)el('graph-jobs-status').textContent=e.message}
+    finally{if(epoch===jobsEpoch)jobsFetching=false}
   }
   async function stopGraph(){
     if(!activeGraph||busy)return;
@@ -284,7 +347,7 @@ window.NodeTorch=(()=>{
       msg(r.message||'Stop requested')
     }catch(e){msg(e.message)}
     finally{busy=false;lockEditor(false)}
-    await refreshRun().catch(()=>{})
+    await refreshRun().catch(()=>{});await refreshJobs()
   }
   function closeHistory(){
     historyEpoch++;historyWorkflow=null;historyCursor=null;historySelected=null;watchedEvent=null;
@@ -497,7 +560,7 @@ window.NodeTorch=(()=>{
   function setWorkflows(open,restoreFocus=false){leftDrawer('workflows',open,restoreFocus)}
   function closeLeftDrawers(){setPalette(false);setWorkflows(false)}
   function leaveGraph(){
-    wireDrag?.cancel?.();closeContext();closeWireMenu();closeLeftDrawers();closePreflight();closeHistory();
+    wireDrag?.cancel?.();closeContext();closeWireMenu();closeLeftDrawers();closePreflight();closeHistory();setJobsOpen(false);
     el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=true
   }
   function newNode(kind,x,y,native=false){
@@ -1318,7 +1381,7 @@ window.NodeTorch=(()=>{
       }
     }
     if(runInfo&&runInfo.revision===revision&&!dirty&&!executionErrors.length&&!remoteRevision)msg('Run '+(runInfo.run_id||'workflow')+' · '+runInfo.status+(runInfo.stage?' · '+runInfo.stage:'')+(runInfo.message?' · '+runInfo.message:''));
-    el('graph-run').disabled=busy||!!activeGraph||runInfo?.status==='pending';refreshMetrics();
+    el('graph-run').disabled=busy||!!activeGraph||runInfo?.status==='pending';refreshMetrics();refreshJobs();
   }
   async function executeGraph(run){
     if(busy||!rootGraph||gesture)return;
@@ -1348,10 +1411,10 @@ window.NodeTorch=(()=>{
     panel.setAttribute('aria-label',title.textContent);
     if(multi.size>1){box.append(make('p',multi.size+' nodes selected. All crossing connections will be retained.','small muted'));groupControls(box);return}
     if(selected?.kind==='edge'){
-      const e=graph.edges.find(x=>x.id===selected.id);if(!e){selected=null;return inspector()}
+      setJobsOpen(false);const e=graph.edges.find(x=>x.id===selected.id);if(!e){selected=null;return inspector()}
       box.append(make('p',nodeBy(e.from.node).label+' · '+e.from.port+' → '+nodeBy(e.to.node).label+' · '+e.to.port),button('Remove connection',()=>{graph.edges=graph.edges.filter(x=>x.id!==e.id);selected=null;mark();render();inspector()},'subtle danger-action'));return
     }
-    if(compact)nodeFields(box,n)
+    if(compact){setJobsOpen(false);nodeFields(box,n)}
   }
   function nodeFields(box,n){
     if(n.kind.startsWith('boundary_')){box.append(make('p','Subgraph interface. Its typed ports correspond to the parent node. Connect the ports to inner operations.','small muted'));return}
@@ -1440,6 +1503,10 @@ window.NodeTorch=(()=>{
   }
   el('graph-run').onclick=()=>executeGraph(true);el('graph-preflight').onclick=()=>executeGraph(false);el('graph-preflight-close').onclick=closePreflight;
   el('graph-stop').onclick=stopGraph;
+  el('graph-jobs-toggle').onclick=()=>setJobsOpen(el('graph-jobs').hidden);
+  el('graph-jobs-close').onclick=()=>{setJobsOpen(false);el('graph-jobs-toggle').focus()};
+  el('graph-jobs-latest').onclick=()=>{jobsCursor=null;jobsSignature=null;jobsEpoch++;jobsFetching=false;refreshJobs()};
+  el('graph-jobs-older').onclick=()=>{if(jobsNext!=null){jobsCursor=jobsNext;jobsSignature=null;jobsEpoch++;jobsFetching=false;refreshJobs()}};
   el('graph-history-close').onclick=()=>{closeHistory();refreshRun().catch(()=>{})};
   el('graph-history-more').onclick=()=>readHistory(true);
   el('graph-history-latest').onclick=()=>{watchedEvent=null;historySelected=null;readHistory(false);refreshRun().catch(()=>{})};
@@ -1493,7 +1560,7 @@ window.NodeTorch=(()=>{
   el('graph-create-def').onclick=()=>{el('graph-definition-form').hidden=!el('graph-definition-form').hidden};
   el('graph-definition-generate').onclick=generate;
   el('graph-inspector-close').onclick=()=>{clearSelection();render();inspector()};
-  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();closeLeftDrawers();closePreflight();closeHistory();clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
+  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();closeLeftDrawers();closePreflight();closeHistory();setJobsOpen(false);clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
   el('graph-import').onclick=()=>el('graph-import-file').click();
   el('graph-import-file').onchange=async e=>{
     const f=e.target.files?.[0];e.target.value='';if(!f||!graph||busy)return;

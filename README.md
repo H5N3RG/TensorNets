@@ -810,6 +810,16 @@ Graph opens directly on Coordinator instances. Saved workflows persist in
 Schema 2 deliberately starts a clean workspace when upgrading from schema 1;
 old workflow documents and the former `nodetorch.json` remain untouched, as do
 models, checkpoints, data and run history.
+The **Jobs** button at the upper-right of the canvas opens the live job
+manager. Running and queued jobs come from the same coordinator job ledger as
+the retained history view; remaining stages of the active graph are listed
+separately, rather than inventing additional worker jobs. Finished receipts can
+be paged; select a graph receipt for its exact execution history and metrics.
+**Abort active workflow** requires confirmation and targets its exact execution
+ID; queued successors are cancelled, while an in-flight operation may finish.
+The runtime currently accepts one active workflow at a time; the displayed
+queue is the actual worker queue and the current workflow's remaining stages,
+not a separate queue for simultaneous workflow submissions.
 Use Graph → Workflows to open a vertical gallery of saved graphs, including
 miniature vector previews derived from the actual node coordinates and links.
 The plus creates a named empty workflow; the import icon creates an independent
@@ -1079,6 +1089,7 @@ tns graph get --core torch-optimizer
 tns graph preflight --revision <sha-from-get>
 tns graph run --revision <sha-from-get>
 tns graph status
+tns graph status --jobs --limit 15
 tns graph status --history --workflow <workflow-id>
 tns graph status --workflow <workflow-id> --event <event-id> --node <trainer-id>
 tns graph stop --workflow <workflow-id> --event <active-event-id>

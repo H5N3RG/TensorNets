@@ -227,5 +227,20 @@
 .graph-workflow-card .graph-live-badge{color:var(--accent);font-weight:700}
 
 .graph-node-metrics{padding:4px 8px 7px;border-top:1px solid var(--line);font-size:10px}
-.graph-editor:has(#graph-stop:not([hidden])) .graph-breadcrumb{left:270px}
-@container(max-width:550px){.graph-editor:has(#graph-stop:not([hidden])) .graph-breadcrumb{left:17px}}
+
+
+/* Canvas-local job manager shares the real scheduler ledger. */
+.graph-jobs-toggle{position:absolute;top:17px;right:17px;height:42px;padding:0 12px;border-radius:12px;z-index:5;display:flex;align-items:center;gap:6px}
+.graph-jobs-toggle[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+.graph-jobs{top:68px;right:17px;width:min(360px,calc(100% - 34px));z-index:7}
+.graph-inspector{top:68px;max-height:calc(100% - 102px)}
+.graph-jobs #graph-stop{width:100%;margin-bottom:10px}
+.graph-job-group{margin:10px 0}
+.graph-job-group h4{display:flex;justify-content:space-between;font-size:12px;margin:0 0 6px}
+.graph-job-entry{border:1px solid var(--line);border-radius:8px;padding:7px 8px;display:grid;gap:4px;margin-bottom:5px;width:100%;text-align:left;overflow-wrap:anywhere;font-size:12px}
+.graph-job-entry-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.graph-job-entry .pill{white-space:nowrap;flex-shrink:0}
+.graph-job-queue-node{padding:5px 8px;border-left:2px solid var(--line);margin:3px 0;font-size:12px}
+.graph-jobs .graph-history-toolbar{margin-top:8px}
+.graph-editor:has(.graph-jobs:not([hidden])) .graph-map{right:390px}
+@container(max-width:550px){.graph-editor:has(.graph-jobs:not([hidden])) .graph-map{display:none}.graph-jobs-toggle{top:17px;right:17px}}

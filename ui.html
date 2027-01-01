@@ -898,7 +898,15 @@
     <div id="graph-scroll" class="graph-scroll" aria-label="Node canvas" tabindex="0">
       <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
     </div>
-    <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button><button id="graph-stop" type="button" class="subtle danger-action" aria-label="Stop graph execution" title="Stop further operations; a running worker job may finish" hidden>Stop</button></div>
+    <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button></div>
+    <button id="graph-jobs-toggle" type="button" class="subtle graph-jobs-toggle" aria-controls="graph-jobs" aria-expanded="false">Jobs <span id="graph-jobs-badge" class="pill" hidden></span></button>
+    <aside id="graph-jobs" class="graph-popover graph-jobs" aria-label="Job manager" hidden>
+      <div class="graph-popover-head"><h3>Job manager</h3><button type="button" id="graph-jobs-close" class="subtle" aria-label="Close job manager">×</button></div>
+      <button id="graph-stop" type="button" class="subtle danger-action" aria-label="Abort active workflow" title="Stop further operations; a running worker job may finish" hidden>Abort active workflow</button>
+      <div id="graph-jobs-content" role="region" aria-label="Jobs"></div>
+      <div class="graph-history-toolbar"><button id="graph-jobs-latest" type="button" class="subtle">Latest</button><button id="graph-jobs-older" type="button" class="subtle" hidden>Older finished jobs</button></div>
+      <div id="graph-jobs-status" class="small muted" role="status"></div>
+    </aside>
     <div id="graph-preflight-report" class="graph-popover graph-preflight-report" hidden aria-label="Preflight report" role="region">
       <div class="graph-popover-head"><h3>Preflight</h3><button type="button" id="graph-preflight-close" class="subtle" aria-label="Close preflight">×</button></div>
       <span id="graph-diag-count" class="pill">Not checked</span>
