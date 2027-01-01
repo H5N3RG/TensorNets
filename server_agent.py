@@ -878,7 +878,7 @@ def _tns_corpus_build(args):
 
 
 def _tns_operator(cmd_id,args):
-    if cmd_id.startswith("web ") or cmd_id in ("graph apply","graph new","graph save-as"):
+    if cmd_id.startswith(("web ","custom-node ")) or cmd_id in ("graph apply","graph new","graph save-as"):
         serialized=json.dumps(args,ensure_ascii=False)
         if any(secret in serialized for secret in _runtime_secrets()) or agent_tns._SECRET_VALUE_RE.search(serialized):
             raise ValueError("Credentials must not be sent to web providers or stored in workflow graphs")
@@ -934,7 +934,7 @@ _TNS_HANDLERS = {
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
     **{c["id"]: _tns_arch for c in agent_tns.list_commands() if c["id"].startswith("arch ")},
-    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model ","graph ","board "))},
+    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model ","graph ","board ","custom-node "))},
 }
 
 

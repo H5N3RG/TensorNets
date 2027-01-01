@@ -1696,6 +1696,10 @@ def register_routes(app):
     import server_posttraining
     import server_model_import
     import server_nodetorch
+    from tensornets.extensions import custom_nodes
+    from tensornets.extensions import server as custom_node_server
+    custom_nodes.refresh(server_state.ROOT)
+    app.add_url_rule("/api/custom-nodes",endpoint="custom_nodes",methods=["GET","POST"],view_func=custom_node_server.api)
     from tensornets.network import server_board
     app.add_url_rule("/api/network/board",endpoint="network_board",methods=["GET","POST"],view_func=server_board.api)
     app.add_url_rule("/api/graph", endpoint="nodetorch_api", methods=["GET","POST"], view_func=server_nodetorch.api)

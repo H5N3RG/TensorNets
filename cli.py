@@ -1354,7 +1354,7 @@ _UPDATE_TOP_FILES = (
 # flat until pre-package copied installers have an explicit upgrade path.
 _UPDATE_DIRS = ("docs", "tests", "samples", "assets", "tensornets")
 _UPDATE_EXECUTABLES = ("setup.sh", "tns", "cli.py", "hardware.py")
-_PROTECTED_NAMES = {".tensornets", "run", "training_data", "model_imports", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
+_PROTECTED_NAMES = {".tensornets", "run", "training_data", "model_imports", "custom_nodes", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
 
 
 def _install_metadata_path() -> Path:
@@ -1869,6 +1869,11 @@ def add_update_arguments(parser):
 def build_parser():
     ap = argparse.ArgumentParser(prog="cli.py", description="Inspect and change TensorNets configuration.")
     sub = ap.add_subparsers(dest="command", required=True)
+    try:
+        from tensornets.extensions.custom_nodes import add_cli
+    except ModuleNotFoundError as ex:
+        if (Path(__file__).resolve().parent / "server.py").is_file():raise
+    else:add_cli(sub)
     cfg = sub.add_parser("config", help="Show or change .tensornets/config.json")
     cfg.set_defaults(func=cmd_show, json=False)
     csub = cfg.add_subparsers(dest="action", required=False)

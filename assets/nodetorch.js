@@ -3,7 +3,7 @@ window.NodeTorch=(()=>{
   const el=id=>document.getElementById(id);
   const copy=x=>JSON.parse(JSON.stringify(x));
   let revision=null,graph=null,catalog={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,panX=0,panY=0,gesture=null;
-  let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
+  let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},pluginRevision=null,executionErrors=[],runInfo=null;
   const invalidFields=new Map(),workflowPreviews=new Map();
   let previewLoading=false,previewEpoch=0,workflowMenuTarget=null,compactInspector=false;
   let activeGraph=null,watchedEvent=null,historyWorkflow=null,historyCursor=null,historySelected=null,historyEpoch=0;
@@ -590,7 +590,7 @@ window.NodeTorch=(()=>{
   function accept(r){
     closeContext();closeWireMenu();
     const changed=workflowId!==r.workflow_id;
-    revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
+    revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;pluginRevision=r.plugin_revision??pluginRevision;catalog=r.catalog||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null;watchedEvent=null;closeHistory()}
     restorePath();
     if(selected?.kind==='node'&&!nodeBy(selected.id))clearSelection();
@@ -643,6 +643,9 @@ window.NodeTorch=(()=>{
     if(openNow()&&r.revision!==revision){
       if(dirty){remoteRevision=r.revision;msg('Conflict: the agent or another browser saved a newer revision. Export your draft or reload.')}
       else await load();
+    }
+    if(openNow()&&r.plugin_revision!==pluginRevision&&!busy&&!gesture){
+      const full=await api('/api/graph');coreCatalog=full.core_catalog||coreCatalog;pluginRevision=full.plugin_revision;palette();render();inspector()
     }
     if(openNow())await refreshRun();
   }
@@ -1234,6 +1237,31 @@ window.NodeTorch=(()=>{
       else{i=make('input');i.type=typeof value==='number'?'number':'text';i.value=String(value??'');if(i.type==='number')i.step='any';i.onchange=()=>set(i.type==='number'?Number(i.value):i.value)}
       i.setAttribute('aria-label',title);label.append(i);box.append(label);return i
     };
+    if(spec.custom_package){
+      box.append(make('p','Custom package '+spec.custom_package+' · '+spec.custom_version+' · '+(spec.custom_ready?'locally trusted':'unavailable or not trusted'),'small muted'));
+      for(const [k,v] of Object.entries(p)){
+        const schema=spec.parameter_schema?.[k]||{};
+        const set=x=>{p[k]=x;mark()};
+        if(schema.choices){
+          const label=make('label',k),i=make('select');i.setAttribute('aria-label',k);
+          schema.choices.forEach((value,index)=>{const o=make('option',JSON.stringify(value));o.value=String(index);i.append(o)});
+          i.value=String(schema.choices.findIndex(x=>JSON.stringify(x)===JSON.stringify(v)));
+          i.onchange=()=>set(copy(schema.choices[Number(i.value)]));label.append(i);box.append(label);
+        }else if(schema.type==='array'||schema.type==='object'){
+          const key=trail.map(x=>x.id).join('/')+'/'+n.id+':custom:'+k;
+          const holder=input(k,invalidFields.get(key)??JSON.stringify(v,null,2),()=>{},{area:true,rows:4});
+          const area=holder.querySelector('textarea');area.setAttribute('aria-invalid',String(invalidFields.has(key)));
+          area.onchange=()=>{try{const value=JSON.parse(area.value);if(schema.type==='array'?!Array.isArray(value):!value||Array.isArray(value)||typeof value!=='object')throw Error('Use a JSON '+schema.type);invalidFields.delete(key);area.setAttribute('aria-invalid','false');set(value)}catch(e){invalidFields.set(key,area.value);area.setAttribute('aria-invalid','true');mark();msg(e.message)}};
+          box.append(holder);
+        }else{
+          const control=field(k,v,set);
+          if(schema.type==='integer')control.step='1';
+          if(schema.minimum!==undefined)control.min=schema.minimum;
+          if(schema.maximum!==undefined)control.max=schema.maximum;
+        }
+      }
+      return
+    }
     box.append(make('p','Native operation · '+spec.role,'small muted'));
     if(spec.variants){
       field('Implementation',p.implementation,v=>{p.implementation=v;p.options=copy(spec.variants[v]?.defaults||{});mark();render();inspector()},Object.keys(spec.variants));
@@ -1501,6 +1529,8 @@ window.NodeTorch=(()=>{
         }else if(result.preparation){
           progress.append(make('span','Prepared dataset · '+result.dataset_ref));
           if(result.preparation_id)progress.append(make('span',result.preparation_id.slice(0,12)));
+        }else if(coreCatalog[n.operation]?.custom_package&&result.outputs){
+          progress.append(make('pre',JSON.stringify(result.outputs,null,2).slice(0,2000),'graph-playground-result'));
         }else if(result.outputs?.adapter){
           progress.append(make('span',result.outputs.adapter.filename+' · '+result.outputs.adapter.run_id));
         }else if(result.outputs?.prepared){

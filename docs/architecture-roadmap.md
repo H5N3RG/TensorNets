@@ -30,9 +30,10 @@ silos or forcing the user into a single hardcoded model topology.
   coherent parameter categories instead of introducing redundant nodes.
 - Improve preflight, node placement, runtime diagnostics and executable
   standalone exports for more operation combinations.
-- Design an explicit, isolated custom-code execution boundary before allowing
-  agent-generated arbitrary Python to run. The existing AST/definition
-  mechanism is design-only, not a security sandbox.
+- Expand the initial local, digest-authorized custom-node SDK to richer typed
+  artifacts, reviewed dependency environments and worker compatibility.
+  Embedded Python remains design-only; the current local process boundary
+  is not a security sandbox.
 - Preserve the same workflow representation across editor, agent and runtime,
   including revision conflicts, subgraphs and reproducible export.
 

@@ -9,9 +9,8 @@ is identified separately in the [roadmap](architecture-roadmap.md).
 
 The application is a Python service with a web UI, independent Coordinator,
 Worker and Broker roles, a normal CLI and an in-panel Agent harness. The web UI
-is now Graph-first. Graph, Training data, Model Gallery, Network and Settings
-are primary workspaces; the latter four use internal views of a single
-workspace. Agent and Log console are independent drawers. Compatibility
+is now Graph-first. Graph, Training data, Model Gallery, Network, Custom nodes and Settings
+are primary workspaces; management pages use a coherent workspace layout. Agent and Log console are independent drawers. Compatibility
 training and saved-run controls remain in Settings' Workspace tools.
 
 The Coordinator owns graph validation, execution planning, artifact registration
@@ -71,7 +70,7 @@ representation, not an FX trace or arbitrary Python reverse compiler.
 - Applying a structural edit, grouping, creating a custom definition or
   editing a subgraph goes through the same graph operation API. Python
   definitions are inspected statically for annotations and literal defaults;
-  uploaded/generated source is inert and not automatically executed.
+  embedded workflow source is inert and not automatically executed. Installed local custom-node packages use separately authorized, digest-pinned native operation entries.
 - Preflight compiles against available capabilities and the exact saved graph
   revision. It resolves execution placement, architecture, data, tokenizer,
   objective, model and optimizer/scheduler constraints. Preflight cannot
@@ -107,6 +106,26 @@ enabled and compatible; a missing explicitly designated specialist is not
 silently substituted. Currently, independent trainer branches execute in
 sequence and only one graph workflow is active at a Coordinator. Coordinator
 operations remain local unless a distinct supported contract delegates them.
+
+### Local custom-node extension SDK
+
+SDK v1 discovers bounded package metadata and Python syntax from
+`custom_nodes/<package>/` without importing modules. Each operation identity pins
+package version and content SHA-256 by embedding the digest in its ID. Its
+schema is registered into the existing CORE, PLANNERS and RUNNERS registries;
+there is no separate workflow engine. Previously seen contracts remain
+structurally available to saved graphs after edits, revocation or removal, but
+cannot run until the exact package revision is present and approved.
+
+A local terminal explicitly authorizes reviewed bytes; UI and Agent may
+scaffold/edit/inspect but cannot grant trust. The planner checks requirements,
+typed parameters, current digest and permission; the runner snapshots matching
+bytes and executes one node as a separate local process with bounded JSON
+inputs/outputs. Dependency installation is manual. This is process isolation,
+not a security sandbox: approved Python has OS-user privileges. It cannot be
+delegated to remote workers in SDK v1; incompatible execution contexts are
+blocked at preflight. Embedded Python source nodes remain design-only. See
+[Custom-node development](custom-nodes.md).
 
 ### Export
 
@@ -285,6 +304,7 @@ Key storage locations relative to the installed application:
 | `.tensornets/` | Configuration, local credentials, peer/source/graph/board registry, provider authorization and state. |
 | `training_data/` | Local training-data library and managed data artifacts. |
 | `model_imports/` | Staging for compatible local model imports. |
+| `custom_nodes/` | User-managed SDK packages; normal updates do not overwrite them. |
 | `run/<run_id>/` | Run manifest/history, tokenizer/config metadata, checkpoints/exports and measured logs. |
 | `.venv/` | Managed isolated runtime. |
 

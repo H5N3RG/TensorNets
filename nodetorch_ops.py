@@ -1,7 +1,7 @@
 """Declarative native operation contracts and installed Torch module families.
 
-Only trusted public Torch constructors are executable. A Python source node is
-still an inert design until an independently isolated execution runtime exists.
+Native operations and explicitly trusted local package contracts share this
+registry. Embedded Python source nodes remain inert designs.
 """
 import copy
 import inspect

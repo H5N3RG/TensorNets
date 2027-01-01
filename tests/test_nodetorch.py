@@ -214,7 +214,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-nav")).to_be_visible()
             expect(page.locator("#page-graph")).to_be_visible()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
-            assert page.locator("#primary-navigation button[data-page]:visible").evaluate_all("(nodes)=>nodes.map(n=>n.dataset.page)")==["graph","network","data","inference","settings"]
+            assert page.locator("#primary-navigation button[data-page]:visible").evaluate_all("(nodes)=>nodes.map(n=>n.dataset.page)")==["graph","network","data","inference","custom-nodes","settings"]
             assert page.locator("#graph-mode-enabled").count()==0
             page.locator("nav [data-page=settings]").click()
             expect(page.locator("#page-settings")).to_be_visible()

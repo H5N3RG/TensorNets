@@ -64,10 +64,11 @@ def _list(doc, *, previews=False):
 
 def response(doc, graph, *, view="full", node=None, definition=None, core_operation=None):
     wid = doc["active"]
+    plugin_revision=nodetorch.revision({k:v.get("custom_ready",False) for k,v in nodetorch_ops.CORE.items() if "custom_package" in v})
     info = {"enabled": True, "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
             "workflow_id": wid, "workflows": _list(doc, previews=view=="workflows"),
             "execution_supported": True, "export_formats":["json","python"], "name": graph["name"],
-            "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
+            "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"]),"plugin_revision":plugin_revision}
     if view in ("status", "workflows"):
         return info
     if core_operation is not None:
@@ -192,6 +193,9 @@ def api():
     if err:
         return err
     try:
+        if request.method!="GET" or request.args.get("view") not in ("run","download","history","node_metrics"):
+            from tensornets.extensions.custom_nodes import refresh
+            refresh(state.ROOT)
         if request.method=="GET" and request.args.get("view")=="export":
             return _saved_export()
         if request.method=="GET" and request.args.get("view") in ("run","download","history","node_metrics"):

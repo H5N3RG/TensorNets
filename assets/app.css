@@ -2626,3 +2626,16 @@ button.danger-action:disabled{opacity:.5}
   .network-workspace .net-split > .card:first-child {border-right:0;border-bottom:1px solid var(--line)}
   .network-workspace .net-split {grid-template-columns:1fr}
 }
+
+/* Custom nodes share the data/settings workspace layout. */
+.custom-node-workspace #custom-list{display:flex;flex-direction:column;gap:6px;max-height:42vh;overflow:auto}
+.custom-node-workspace .custom-package-row{text-align:left;overflow-wrap:anywhere;white-space:normal}
+.custom-node-workspace .custom-package-row[aria-pressed=true]{background:var(--surface2);font-weight:600}
+.custom-node-workspace #custom-source,.custom-node-workspace #custom-trust-command,.custom-node-workspace #custom-revoke-command{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.custom-node-workspace #custom-source{resize:vertical;min-height:180px;white-space:pre;overflow:auto}
+.custom-node-workspace pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.custom-node-workspace .dataset-split{grid-template-columns:minmax(190px,.7fr) minmax(0,1.4fr) minmax(215px,.9fr)}
+.custom-node-workspace #custom-preview{border-left:1px solid var(--line);min-width:0}
+.custom-node-workspace #custom-contract-preview{max-height:30vh;overflow:auto}
+@container dataset-workspace (max-width:950px){.custom-node-workspace .dataset-split{grid-template-columns:1fr}.custom-node-workspace #custom-preview{border-left:0;border-top:1px solid var(--line)}}

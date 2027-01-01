@@ -381,6 +381,8 @@ PLANNERS={
 
 def compile_graph(graph):
     """Validate all connected paths before any work is queued."""
+    from tensornets.extensions.custom_nodes import refresh
+    refresh(state.ROOT)
     graph,_=nodetorch.validate(graph)
     nodes,links=_flatten(graph)
     errors=[]

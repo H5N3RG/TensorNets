@@ -51,6 +51,7 @@ CPU is the baseline. CUDA, ROCm, XPU and MPS depend on a working compatible inst
 | **Network** | Configure local roles and direct peers; optionally join a Broker board, offer jobs, apply as a worker and inspect member information. |
 | **Training data** | Library of original/prepared datasets; Sources registry; Preparation recipes; Acquisition jobs. |
 | **Model Gallery** | Library and lifecycle management, text Inference, API exposure. |
+| **Custom nodes** | Local SDK package creation, source/manifest/example editing, validation and explicit trust status. |
 | **Settings** | Providers, Agent harness, MCP, Workspace tools (saved runs and compatibility editors). |
 
 Agent and Log console are separate sidebar drawers. The Graph is the default production workspace for a coordinator, not an experimental mode. The classic editors remain accessible as compatibility tools rather than the primary training workflow.
@@ -88,7 +89,36 @@ Worker Pool ──→ Distribution Strategy ──→ Execution Context (where n
 
 Supported model families include Native Dense, Qwen3 Dense (upstream Transformers implementation) and FlexOlmo (upstream independent-expert architecture). Model construction from configuration does not silently download pretrained weights. Optimizer and scheduler choices are exposed from compatible registered implementations, with typed inputs and validation.
 
-The agent can build/edit graphs, create typed custom node definitions and manage registered operations. Custom Python source is currently stored/exported as **inert design material**: arbitrary Python execution, unsandboxed shell access and automatic conversion of arbitrary training scripts into executable graphs are not implemented. Python export can produce standalone executable PyTorch for supported local dense graphs. Unsupported operations instead produce source/design export; remote placement, distributed assembly, arbitrary custom nodes and all posttraining paths are not automatically portable.
+The agent can build/edit graphs, create typed custom node definitions and manage registered operations. Embedded workflow Python remains **inert design material**. Separately installed local SDK packages can execute only after the operator authorizes an exact reviewed digest; they share the native typed graph registry. Arbitrary graph-embedded Python execution, unrestricted agent shell access and automatic conversion of arbitrary training scripts into executable graphs are not implemented. Python export can produce standalone executable PyTorch for supported local dense graphs. Unsupported operations instead produce source/design export; remote placement, distributed assembly, arbitrary custom nodes and all posttraining paths are not automatically portable.
+
+### Develop custom nodes
+
+The **Custom nodes** workspace scaffolds a versioned package under the installation's
+`custom_nodes/<package>/` directory and provides a file editor, typed contract
+preview, validation and actual example results. The same package can be edited in
+an external IDE or with the Agent's inert `custom-node list/inspect/scaffold/save`
+commands. Normal updates do not overwrite user packages.
+
+```bash
+tns custom-node scaffold my-node --role operation
+tns custom-node inspect my-node
+# Review the entire package locally, then use its exact reported digest:
+tns custom-node trust my-node --sha256 REVIEWED_DIGEST
+tns custom-node test my-node
+tns custom-node revoke my-node
+```
+
+Trusted revisions appear in the existing Graph Node library. The source/digest
+must still match at preflight and execution. Remote workflow imports cannot
+install or grant trust, and changed code requires renewed local authorization.
+**Approved Python runs with your ordinary OS-user permissions**; a separate
+process protects the panel from typical failures but is not a security sandbox.
+Only the local Coordinator and bounded typed JSON I/O are supported in SDK v1;
+custom Torch objects, distributed custom execution and portable executable Python
+export are not yet supported. Dependencies are installed manually.
+
+For the SDK contract, a working external example consuming native inference
+output, and the complete threat model, see [Custom-node development](docs/custom-nodes.md).
 
 ### Execution and monitoring
 
@@ -231,7 +261,7 @@ python -m pip install -r requirements.txt
 python -m pip install pytest playwright
 # Use the appropriate PyTorch wheel/runtime for your hardware.
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
-  python -m pytest -q
+  python -m pytest -q tests
 ```
 
 Browser tests need a compatible Chromium installation; set `TNS_UI_BROWSER=/path/to/chromium` when needed. Offline tests check pipeline contracts using deterministic/local fixtures; they are not proof that a public source, a given GPU or a remote network is currently available.

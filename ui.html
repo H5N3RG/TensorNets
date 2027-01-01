@@ -30,7 +30,7 @@
   </g>
 </svg></div><div class="brand-label"><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div>
 <button type="button" id="sidebar-toggle" aria-label="Collapse navigation" aria-expanded="true" aria-controls="primary-navigation" title="Collapse navigation"><span aria-hidden="true">«</span></button></div>
-<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
+<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span></button><button data-page="custom-nodes" aria-label="Custom nodes" title="Custom nodes"><span class="nav-icon" aria-hidden="true">⌘</span><span class="nav-label">Custom nodes</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
 <div class="sidebar-tools" role="group" aria-label="Workspace tools">
   <button id="agent-toggle" class="sidebar-command" type="button" aria-controls="agent-drawer" aria-expanded="false" aria-label="Agent" title="Agent"><span class="nav-icon" aria-hidden="true">⚡︎</span><span class="nav-label">Agent</span></button>
   <button id="log-toggle" class="sidebar-command" type="button" aria-controls="log-drawer" aria-expanded="false" aria-label="Log console" title="Log console"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">Log console</span></button>
@@ -770,6 +770,47 @@
     <label class="field">Selected model ID<input id="gallery-api-model" class="gallery-reference" readonly></label>
     <p class="small muted" id="gallery-api-model-note"></p>
     <p class="small muted">Text chat and completions only; multimodal inputs, diffusion inference and streaming are not yet supported. Remote models require their own endpoint and credentials.</p>
+  </div>
+</div>
+</section>
+<section class="page" id="page-custom-nodes" hidden>
+<div class="dataset-workspace custom-node-workspace" aria-label="Custom node development">
+  <header class="dataset-workspace-header"><div><h2>Custom node development</h2><p class="small muted">Local Python extensions · SDK v1 · Coordinator execution</p></div><button id="custom-refresh" type="button" class="subtle">Refresh</button></header>
+  <div class="dataset-workspace-status"><span id="custom-status" class="small status-text" role="status"></span></div>
+  <div class="dataset-view dataset-split">
+    <div class="dataset-pane dataset-index">
+      <div class="dataset-pane-title"><h3>Installed packages</h3></div>
+      <p class="small muted">Each package lives in <code>custom_nodes/</code> and survives normal updates.</p>
+      <div id="custom-list"></div>
+      <div class="dataset-section-divider"><h3>New package</h3>
+        <label class="field">Package ID<input id="custom-package" placeholder="my-custom-node"></label>
+        <label class="field">Role<select id="custom-role"><option value="init">Source</option><option value="operation" selected>Operation</option><option value="exit">Output</option></select></label>
+        <button id="custom-create" type="button" class="primary">Create scaffold</button>
+      </div>
+    </div>
+    <div class="dataset-pane">
+      <p id="custom-empty" class="muted">Select or create a package to edit its manifest, Python code and test fixture.</p>
+      <div id="custom-editor" hidden>
+        <div class="dataset-pane-title"><h3 id="custom-title"></h3><span class="pill" id="custom-trust-status"></span></div>
+        <div class="controls"><label class="field">File<select id="custom-file"><option>node.py</option><option>manifest.json</option><option>example.json</option></select></label></div>
+        <label class="field">Source<textarea id="custom-source" rows="18" spellcheck="false" aria-label="Custom node source"></textarea></label>
+        <div class="controls"><button id="custom-save" type="button" class="primary">Save and validate</button><button id="custom-test" type="button" disabled>Run example</button></div>
+      </div>
+    </div>
+    <div class="dataset-pane" id="custom-preview" hidden>
+      <h3>Contract &amp; validation</h3>
+      <p id="custom-validation" class="small muted"></p>
+      <pre id="custom-contract-preview" class="small"></pre>
+      <h3>Example result</h3>
+      <pre id="custom-test-result" class="small"></pre>
+      <div class="dataset-section-divider"><h3>Local trust</h3>
+          <p>Review the package locally before granting its exact digest permission to execute. Approved code has the same OS permissions as the TensorNets user; subprocess execution is not a security sandbox. Imported workflows cannot grant trust, and edits invalidate approval.</p>
+          <label class="field">Authorize reviewed revision in a local terminal<input id="custom-trust-command" readonly></label>
+          <label class="field">Revoke authorization in a local terminal<input id="custom-revoke-command" readonly></label>
+          <p class="small muted">Install additional dependencies explicitly in your application environment. Reload after trust or dependency changes; trusted packages appear in the existing Graph Node library.</p>
+          <button type="button" class="subtle" data-page="graph">Return to Graph</button>
+      </div>
+    </div>
   </div>
 </div>
 </section>

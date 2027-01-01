@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Graph'};
+const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Graph','custom-nodes':'Custom nodes'};
 const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',training:'Compatibility editor for existing direct training configurations. Create new training workflows in Graph.',posttraining:'Compatibility editor for direct posttraining. New workflows use the corresponding Graph nodes.'};
 let userNavigated=false,initialRoleRouted=false;
 let settingsView='providers';
@@ -347,6 +347,7 @@ function page(p) {
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
 if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='settings'){showSettingsView(settingsView);$('settings-status').textContent='';loadAgentConfig().catch(e=>$('settings-status').textContent=e.message);window.NodeTorch?.refresh(true).catch(()=>{});}
   if(p==='graph')window.NodeTorch?.open().catch(e=>$('graph-status').textContent=e.message);
+  if(p==='custom-nodes')loadCustomNodes().catch(e=>customStatus(e.message));
   if(p==='inference'){renderGalleryLibrary();loadInferenceCatalog(false).catch(()=>{});loadModelImports().catch(e=>$('model-import-status').textContent=e.message);}
   if(p==='posttraining')loadPosttraining().catch(e=>$('post-status').textContent=e.message);
   requestAnimationFrame(refreshVisibleTileGrids)
@@ -5099,3 +5100,72 @@ $('page-network').addEventListener('click',e=>{
   else boardWrite({action:a,offer_id:id});
 });
 setInterval(()=>{if(!$('page-network').hidden&&!document.hidden)loadBoard()},10000);
+
+
+// Local custom-node development. Metadata and editable source are inert;
+// the trust state can only be changed by an explicit local terminal action.
+let customSelected=null,customDirty=false,customBusy=false;
+function customStatus(text){$('custom-status').textContent=text||''}
+function customAllowDiscard(){return !customDirty||confirm('Discard unsaved custom-node edits?')}
+function showCustomNode(row){
+  customSelected=row;customDirty=false;
+  $('custom-editor').hidden=!row;$('custom-empty').hidden=!!row;$('custom-preview').hidden=!row;
+  if(!row)return;
+  $('custom-title').textContent=row.package;
+  $('custom-trust-status').textContent=row.ready?'Trusted · ready':row.trusted?'Trusted · dependencies missing':'Not trusted';
+  $('custom-validation').textContent=row.error||('SDK manifest valid · version '+row.manifest.version+(row.missing_dependencies?.length?' · missing: '+row.missing_dependencies.join(', '):''));
+  $('custom-contract-preview').textContent=row.manifest?JSON.stringify({role:row.manifest.role,inputs:row.manifest.inputs,outputs:row.manifest.outputs,parameters:row.manifest.parameters,dependencies:row.manifest.dependencies},null,2):'Invalid contract';
+  $('custom-test').disabled=!row.ready;
+  $('custom-source').value=row.files[$('custom-file').value]||'';
+  $('custom-trust-command').value=row.error?'Fix validation errors first':'tns custom-node trust '+row.package+' --sha256 '+row.digest;
+  $('custom-revoke-command').value='tns custom-node revoke '+row.package;
+  $('custom-test-result').textContent='';
+}
+async function loadCustomNodes(){
+  if(customBusy)return;
+  const r=await api('/api/custom-nodes');
+  const box=$('custom-list');box.replaceChildren();
+  for(const entry of r.packages||[]){
+    const b=document.createElement('button');b.type='button';b.className='custom-package-row';
+    b.textContent=entry.package+' · '+(entry.manifest?.version||'Draft')+' · '+(entry.ready?'Trusted':entry.error?'Invalid draft':'Not ready');
+    b.setAttribute('aria-pressed',String(customSelected?.package===entry.package));
+    b.addEventListener('click',async()=>{
+      if(customBusy||!customAllowDiscard())return;
+      try{showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(entry.package)));customStatus('');await loadCustomNodes()}catch(e){customStatus(e.message)}
+    });box.append(b);
+  }
+  if(!(r.packages||[]).length){const p=document.createElement('p');p.className='small muted';p.textContent='No local packages yet.';box.append(p)}
+}
+$('custom-file').addEventListener('change',()=>{
+  if(!customSelected)return;
+  if(!customAllowDiscard()){$('custom-file').value=$('custom-file').dataset.last||'node.py';return}
+  $('custom-file').dataset.last=$('custom-file').value;
+  $('custom-source').value=customSelected.files[$('custom-file').value]||'';customDirty=false;
+});
+$('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;customStatus('Unsaved draft')});
+async function customAction(fn){
+  if(customBusy)return;customBusy=true;
+  const controls=['custom-create','custom-save','custom-refresh','custom-test'];
+  controls.forEach(id=>$(id).disabled=true);
+  try{await fn()}catch(e){customStatus(e.message)}finally{
+    customBusy=false;controls.forEach(id=>$(id).disabled=false);
+    $('custom-test').disabled=customDirty||!customSelected?.ready;
+    await loadCustomNodes().catch(e=>customStatus(e.message));
+  }
+}
+$('custom-refresh').addEventListener('click',()=>{if(customAllowDiscard())customAction(async()=>{if(customSelected)showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(customSelected.package)));customStatus('Refreshed')})});
+$('custom-create').addEventListener('click',()=>{if(customAllowDiscard())customAction(async()=>{
+  showCustomNode(await api('/api/custom-nodes',{action:'scaffold',package:$('custom-package').value.trim(),role:$('custom-role').value}));
+  $('custom-package').value='';customStatus('Scaffold created. Review and authorize the exact revision locally.')
+})});
+$('custom-save').addEventListener('click',()=>customAction(async()=>{
+  if(!customSelected)return;
+  showCustomNode(await api('/api/custom-nodes',{action:'save',package:customSelected.package,file:$('custom-file').value,content:$('custom-source').value,digest:customSelected.digest}));
+  customStatus(customSelected.error?'Draft saved; correct the validation error.':'Saved and validated. Reauthorize changed code locally.')
+}));
+$('custom-test').addEventListener('click',()=>customAction(async()=>{
+  if(!customSelected?.ready)return;
+  $('custom-test-result').textContent='Running approved example…';
+  try{const result=await api('/api/custom-nodes',{action:'test',package:customSelected.package,digest:customSelected.digest});
+    $('custom-test-result').textContent=JSON.stringify(result.outputs,null,2);customStatus('Example passed')}catch(e){$('custom-test-result').textContent='Example failed';throw e}
+}));

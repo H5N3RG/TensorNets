@@ -27,11 +27,12 @@ _NETWORK_LAYOUT = (
     *(f"tensornets/network/{name}.py" for name in _NETWORK_MODULES),
 )
 
+_EXTENSION_LAYOUT = tuple(f"tensornets/extensions/{name}.py" for name in ("__init__", "sdk", "custom_nodes", "runner", "server"))
 
-def missing_network_layout(root=None):
+def missing_network_layout(root=None, *, include_extensions=True):
     """Check managed source files locally, without importing a package."""
     base = Path(root) if root is not None else Path(__file__).resolve().parent
-    return tuple(name for name in _NETWORK_LAYOUT if not (base / name).is_file())
+    return tuple(name for name in (*_NETWORK_LAYOUT,*(_EXTENSION_LAYOUT if include_extensions else ())) if not (base / name).is_file())
 
 
 def network_layout_error(missing, root=None):
@@ -61,7 +62,9 @@ def validate_package_copy(source_root, target_root):
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise ValueError(f"Unsafe TensorNets package destination: {target}")
     if (source / "network").is_dir():
-        missing = missing_network_layout(source.parent)
+        source_config=source.parent/"config.py"
+        needs_extensions=(source/"extensions").exists() or (source_config.is_file() and "_EXTENSION_LAYOUT" in source_config.read_text(encoding="utf-8"))
+        missing = missing_network_layout(source.parent,include_extensions=needs_extensions)
         if missing:
             raise ValueError(network_layout_error(missing, source.parent))
     for path in source.rglob("*"):
