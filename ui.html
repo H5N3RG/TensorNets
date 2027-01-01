@@ -822,7 +822,7 @@
   </header>
   <div class="dataset-workspace-tabs" role="group" aria-label="Settings views">
     <button type="button" data-settings-view="providers" aria-pressed="true">Providers</button>
-    <button type="button" data-settings-view="harness" aria-pressed="false">Agent harness</button>
+    <button type="button" data-settings-view="harness" aria-pressed="false">Agent</button>
     <button type="button" data-settings-view="mcp" aria-pressed="false">MCP</button>
     <button type="button" data-settings-view="workspace" aria-pressed="false">Workspace tools</button>
   </div>
@@ -967,7 +967,7 @@
 
     </div>
     <div class="dataset-pane">
-    <h3>Enabled Harness Tools</h3>
+    <h3>Enabled Agent Tools</h3>
     <div id="agent-tools-grid" class="tools-check-grid"></div>
     <div class="controls" style="margin-top:10px">
       <button type="submit" class="primary">Save agent settings</button>
@@ -1080,10 +1080,10 @@
 
 </div></main></div>
 <aside id="log-drawer" class="console-drawer" aria-label="Live log console" aria-hidden="true"><div id="log-resize" class="drawer-resize" role="separator" aria-label="Resize log console" title="Drag to resize" aria-orientation="vertical" aria-controls="log-drawer" tabindex="0"></div><div class="console-head"><div><h2>Live console</h2><div class="small">Coordinator and worker events</div></div><button id="log-close" aria-label="Close console">✕</button></div><div class="console-toolbar"><select id="log-filter" aria-label="Log level"><option value="all">All levels</option><option value="DEBUG">Debug</option><option value="TRAIN">Training</option><option value="INFO">Info</option><option value="WARN">Warning</option><option value="ERROR">Error</option></select><select id="log-category" aria-label="Log category"><option value="all">All categories</option><option value="worker">Worker</option><option value="training">Training</option><option value="dataset">Dataset</option><option value="swarm">Swarm</option><option value="transfer">Transfer</option><option value="checkpoint">Checkpoint</option><option value="merge">Merge</option><option value="system">System</option></select><input id="log-search" type="search" aria-label="Search logs" placeholder="Worker, run, error, event…"><select id="log-run" aria-label="Run logs"><option value="">Live stream</option></select><button id="log-pause">Pause</button><button id="log-clear">Clear</button><button id="log-save">.txt</button><button id="log-json">JSONL</button><label><input id="log-scroll" type="checkbox" checked> Auto-Scroll</label></div><div id="log-body" class="console-body" role="log" aria-live="off">No events yet.</div><div id="log-state" class="console-foot">Console closed</div></aside>
-<aside id="agent-drawer" class="agent-drawer" aria-label="Agent chat harness" aria-hidden="true">
+<aside id="agent-drawer" class="agent-drawer" aria-label="Agent chat" aria-hidden="true">
   <div id="agent-resize" class="drawer-resize" role="separator" aria-label="Resize agent chat" title="Drag to resize" aria-orientation="vertical" aria-controls="agent-drawer" tabindex="0"></div>
   <div class="agent-head">
-    <div><h2>⚡ Agent Harness</h2><div class="small muted" id="agent-drawer-subtitle">Built-in training assistant</div></div>
+    <div><h2>⚡ Agent</h2><div class="small muted" id="agent-drawer-subtitle">Built-in training assistant</div></div>
     <div class="controls">
       <button id="agent-new-chat" type="button" class="subtle" title="Start a new chat session">New</button>
       <button id="agent-delete-chat" type="button" class="subtle danger" title="Delete the active chat session">Delete</button>

@@ -52,7 +52,7 @@ CPU is the baseline. CUDA, ROCm, XPU and MPS depend on a working compatible inst
 | **Training data** | Library of original/prepared datasets; Sources registry; Preparation recipes; Acquisition jobs. |
 | **Model Gallery** | Library and lifecycle management, text Inference, API exposure. |
 | **Custom nodes** | Local SDK package creation, source/manifest/example editing, validation and explicit trust status. |
-| **Settings** | Providers, Agent harness, MCP, Workspace tools (saved runs and compatibility editors). |
+| **Settings** | Providers, Agent, MCP, Workspace tools (saved runs and compatibility editors). |
 
 Agent and Log console are separate sidebar drawers. The Graph is the default production workspace for a coordinator, not an experimental mode. The classic editors remain accessible as compatibility tools rather than the primary training workflow.
 
