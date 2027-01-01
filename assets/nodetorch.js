@@ -490,6 +490,11 @@ window.NodeTorch=(()=>{
       if(k==='ref'){
         const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'},{value:'current',label:'Currently configured dataset'}]);
         api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
+      }else if(k==='model_ref'){
+        const i=field('Saved model',v,x=>{p[k]=x;mark()},[{value:'',label:'Select a saved model'}]);
+        api('/api/inference/models').then(r=>{if(!i.isConnected)return;for(const m of r.data||[]){if(!['merged','trunk'].includes(m.variant)||m.id!==m.run_id+':'+m.variant||[...i.options].some(o=>o.value===m.id))continue;const o=make('option',m.run_id+' · '+m.variant);o.value=m.id;i.append(o)}i.value=p[k]}).catch(()=>{});
+      }else if(k==='prompt'){
+        const f=input('Prompt',v,x=>{p[k]=x;mark()},{area:true,rows:4});box.append(f);
       }else if(k==='worker'){
         const i=field('Worker',v,x=>{p[k]=x;mark()},['auto','local']);
         api('/api/state?include_curves=0').then(r=>{if(!i.isConnected)return;for(const name of Object.keys(r.nodes||{})){if([...i.options].some(o=>o.value===name))continue;const o=make('option',name);o.value=name;i.append(o)}i.value=p[k]}).catch(()=>{});
@@ -499,29 +504,78 @@ window.NodeTorch=(()=>{
       }
     }
   }
+  function runResult(key){
+    return runInfo?.revision===revision&&!dirty?runInfo.node_results?.[key]:null
+  }
+  async function downloadArtifact(key,control){
+    const query=new URLSearchParams({view:'download',workflow:workflowId,event_id:runInfo.event_id,node:key});
+    control.disabled=true;
+    try{
+      const response=await fetch('/api/graph?'+query,{headers:{'X-Token':token}});
+      if(!response.ok){const error=await response.json();throw Error(error.error||'Download failed')}
+      const url=URL.createObjectURL(await response.blob()),a=make('a');
+      a.href=url;a.download=(runResult(key)?.download?.run_id||'tensornets')+'-model.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(e){msg(e.message)}
+    finally{control.disabled=false}
+  }
+  function playground(box,n){
+    const key=[...trail.map(x=>x.id),n.id].join('/'),result=runResult(key);
+    if(!result?.input_artifact||result.status!=='completed')return;
+    const prompt=input('Try another prompt',n.params.prompt,()=>{},{area:true,rows:4});
+    const output=make('pre',result.inference?.continuation||'(No generated tokens)','graph-playground-result');
+    const generate=button('Generate from saved model',async()=>{
+      generate.disabled=true;output.textContent='Generating…';
+      try{
+        const r=await api('/api/graph',{action:'playground',workflow:workflowId,event_id:runInfo.event_id,node:key,
+          params:{...n.params,prompt:prompt.querySelector('textarea').value}});
+        output.textContent=r.continuation||'(No generated tokens)';
+      }catch(e){output.textContent=e.message}
+      finally{generate.disabled=false}
+    },'primary');
+    box.append(make('p','Saved artifact: '+result.input_artifact.model_ref,'small muted'),prompt,generate,output);
+  }
   function paintExecution(){
     const path=trail.map(x=>x.id).join('/');
     for(const n of graph?.nodes||[]){
       const eln=el('graph-node-'+n.id);if(!eln)continue;
       const key=(path?path+'/':'')+n.id;
+      const visible=runInfo&&runInfo.revision===revision&&!dirty;
+      const entries=visible?Object.entries(runInfo.node_results||{}).filter(([id])=>id===key||id.startsWith(key+'/')):[];
+      const result=runResult(key);
+      const failures=entries.filter(([,v])=>['failed','stopped','interrupted'].includes(v.status));
       const errors=executionErrors.filter(x=>x.node===key||x.node?.startsWith(key+'/'));
-      eln.classList.toggle('invalid',errors.length>0);
-      const old=eln.querySelector('.graph-node-error');if(old)old.remove();
-      if(errors.length){eln.append(make('div',errors[0].message,'graph-node-error'))}
-      const roles=runInfo&&runInfo.revision===revision&&!dirty?Object.entries(runInfo.roles||{}).filter(([,v])=>v===key||v.startsWith(key+'/')).map(([k])=>k):[];
-      const running=roles.length&&runInfo.status==='pending'&&((roles.includes('tns-train')&&runInfo.stage==='trunk')||(roles.includes('tns-export')&&runInfo.stage==='merge'));
-      eln.classList.toggle('executing',!!running);
-      eln.classList.toggle('done',!!(roles.length&&runInfo.status==='completed'));
+      eln.classList.toggle('invalid',errors.length>0||failures.length>0);
+      eln.querySelector('.graph-node-error')?.remove();
+      if(errors.length||failures.length)eln.append(make('div',errors[0]?.message||failures[0][1].message||'Execution stopped','graph-node-error'));
+      const roles=visible?Object.entries(runInfo.roles||{}).filter(([,v])=>v===key||v.startsWith(key+'/')).map(([k])=>k):[];
+      const running=runInfo?.status==='pending'&&(entries.length?entries.some(([,v])=>v.status==='running'):roles.includes('tns-train')&&runInfo.stage==='trunk');
+      const done=entries.length?entries.every(([,v])=>v.status==='completed'):roles.length&&runInfo.status==='completed';
+      eln.classList.toggle('executing',!!running);eln.classList.toggle('done',!!done);
       eln.querySelector('.graph-node-progress')?.remove();
-      if(running){const p=runInfo.progress;eln.append(make('div',runInfo.stage==='merge'?'Evaluating / exporting':p?.total?'Step '+p.step+'/'+p.total+' · loss '+Number(p.loss).toFixed(3):'Worker '+runInfo.worker+' · queued / running','graph-node-progress'))}
-      else if(roles.includes('tns-export')&&runInfo.status==='completed'&&runInfo.artifact)eln.append(make('div',runInfo.artifact,'graph-node-progress'));
+      if(running){
+        const p=runInfo.progress,training=runInfo.stage==='trunk';
+        eln.append(make('div',training&&p?.total?'Step '+p.step+'/'+p.total+' · loss '+Number(p.loss).toFixed(3):
+          training?'Worker '+runInfo.worker+' · queued / running':runInfo.stage==='tns-export'?'Saving model…':'Running…','graph-node-progress'));
+      }else if(result?.status==='completed'){
+        const progress=make('div',null,'graph-node-progress');
+        if(result.download){
+          const download=button('Download model ZIP',()=>downloadArtifact(key,download),'subtle graph-node-download');
+          progress.append(make('span',result.download.filename),download);
+        }else if(result.inference){
+          progress.append(make('pre',result.inference.continuation||'(No generated tokens)','graph-playground-result'),make('span','Open node to try another prompt.'));
+        }else if(result.outputs?.artifact||result.outputs?.checkpoint){
+          const artifact=result.outputs.artifact||result.outputs.checkpoint;
+          progress.append(make('span',artifact.filename+' · '+artifact.model_ref));
+        }
+        if(progress.childNodes.length)eln.append(progress);
+      }else if(!entries.length&&roles.includes('tns-export')&&runInfo.status==='completed'&&runInfo.artifact)eln.append(make('div',runInfo.artifact,'graph-node-progress'));
     }
   }
   async function refreshRun(){
     const expected=workflowId;const r=await api('/api/graph?view=run');if(expected!==workflowId)return;
     const old=runInfo;runInfo=r.run;
     if(JSON.stringify(old)!==JSON.stringify(runInfo)&&!gesture){paintExecution();drawEdges()}
-    if(runInfo&&runInfo.revision===revision&&!dirty&&!executionErrors.length&&!remoteRevision)msg('Run '+runInfo.run_id+' · '+runInfo.status+(runInfo.stage?' · '+runInfo.stage:'')+(runInfo.message?' · '+runInfo.message:''));
+    if(runInfo&&runInfo.revision===revision&&!dirty&&!executionErrors.length&&!remoteRevision)msg('Run '+(runInfo.run_id||'workflow')+' · '+runInfo.status+(runInfo.stage?' · '+runInfo.stage:'')+(runInfo.message?' · '+runInfo.message:''));
     el('graph-run').disabled=busy||runInfo?.status==='pending';
   }
   async function executeGraph(run){
@@ -532,9 +586,9 @@ window.NodeTorch=(()=>{
       const p=await api('/api/graph',{action:'preflight',revision,...(!run&&dirty?{graph:rootGraph}:{})});
       executionErrors=p.errors||[];
       if(!p.ready){showDiagnostics({diagnostics:executionErrors});msg('Cannot run: '+executionErrors.map(e=>e.message).join(' · '));paintExecution();drawEdges();return}
-      if(!run){msg('Ready: '+p.worker+' · '+p.format);return}
+      if(!run){msg('Ready: '+(p.order?.length||0)+' operations · '+p.worker);return}
       const result=await api('/api/graph',{action:'run',revision});runInfo=result.run;
-      msg('Run '+runInfo.run_id+' · queued on '+runInfo.worker);paintExecution()
+      msg('Run '+(runInfo.run_id||'workflow')+' · queued on '+runInfo.worker);paintExecution()
     }catch(e){msg(e.message)}
     finally{busy=false;lockEditor(false);el('graph-run').disabled=runInfo?.status==='pending'}
   }
@@ -572,7 +626,7 @@ window.NodeTorch=(()=>{
       if(!v.trim()||v.length>120){invalidFields.set(token,v);e.target.setAttribute('aria-invalid','true');mark();return}
       invalidFields.delete(token);e.target.setAttribute('aria-invalid','false');n.label=v;mark();render()
     });
-    box.append(label);if(n.kind==='core')coreFields(box,n);else box.append(editJson('Parameters (JSON)','params'));
+    box.append(label);if(n.kind==='core'){coreFields(box,n);if(n.operation==='tns-inference')playground(box,n)}else box.append(editJson('Parameters (JSON)','params'));
     if(n.kind==='python'){
       box.append(make('p','Custom ports are objects mapping name to type, e.g. {"model":"model"}. Python remains inert until a future executor.','small muted'));
       box.append(editJson('Inputs','inputs',{ports:true}),editJson('Outputs','outputs',{ports:true}));

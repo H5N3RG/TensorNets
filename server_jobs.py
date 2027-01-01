@@ -45,7 +45,9 @@ def _live():
                                      "dispatched_experts": dict(pipe.get("dispatched_experts", {}))}
         if server_state.merge_running and server_state.merge_event_id:
             live[server_state.merge_event_id] = {"status": "running", "phase": server_state.result.get("status")}
-        return live
+        import server_graph_runtime
+    live.update(server_graph_runtime.live_receipts())
+    return live
 
 
 def _corpus(receipt):

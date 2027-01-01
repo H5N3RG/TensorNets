@@ -104,7 +104,7 @@
     {
       "id": "export",
       "kind": "core",
-      "label": "Model output",
+      "label": "Save Model",
       "x": 800,
       "y": 380,
       "params": {

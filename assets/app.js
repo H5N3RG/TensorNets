@@ -1342,6 +1342,7 @@ function jobTitle(j){
   if(j.kind==='corpus')return 'Corpus acquisition';
   if(j.kind==='preprocessing')return j.type==='posttraining_data'?'Posttraining data preparation':'Data preparation';
   if(j.type==='posttrain')return 'Posttraining';
+  if(j.kind==='graph')return 'Graph workflow';
   if(j.kind==='pipeline')return j.experts_only?'Expert pipeline':'Training pipeline';
   if(j.kind==='merge')return j.dense?'Evaluate & export':'Evaluate & merge';
   if(j.type==='expert')return 'Expert '+j.slot;
@@ -1360,7 +1361,7 @@ function jobProgress(j){
   const p=j.progress||j;
   if(j.kind==='training'&&jobNumber(p.step)&&jobNumber(p.total))return jobFmt(p.step,0)+' / '+jobFmt(p.total,0)+' steps'+(j.status==='running'&&j.phase&&j.phase!=='train_start'?' · '+workerPhase({busy:j}):'');
   if(j.kind==='training'&&j.steps!=null)return jobFmt(j.steps,0)+' requested steps';
-  if(j.kind==='pipeline'&&jobNumber(j.completed_stages)&&jobNumber(j.total_stages))return j.completed_stages+' / '+j.total_stages+' stages';
+  if(['pipeline','graph'].includes(j.kind)&&jobNumber(j.completed_stages)&&jobNumber(j.total_stages))return j.completed_stages+' / '+j.total_stages+' stages';
   if(j.kind==='preprocessing'&&j.shards_total!=null)return (j.shards_done||0)+' / '+j.shards_total+' token shards';
   if(j.kind==='corpus'&&jobNumber(j.stored_bytes??j.clean_bytes))return jobBytes(j.stored_bytes??j.clean_bytes)+(j.target_bytes!=null?' / '+jobBytes(j.target_bytes):j.text_mode==='original-v1'?' original files':' text');
   return j.phase?String(j.phase).replaceAll('_',' '):'';

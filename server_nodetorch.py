@@ -4,7 +4,7 @@ import json
 import uuid
 from pathlib import Path
 
-from flask import request
+from flask import request, send_file
 from corpus_builder import atomic_json
 import nodetorch
 import nodetorch_ops
@@ -93,13 +93,37 @@ def api():
     if err:
         return err
     try:
-        if request.method=="GET" and request.args.get("view")=="run":
-            with state.lock:wid=_read()["active"]
-            return server_auth.json_response({"run":server_graph_runtime.latest(wid)})
+        if request.method=="GET" and request.args.get("view") in ("run","download"):
+            with state.lock:
+                doc=_read();wid=request.args.get("workflow",doc["active"])
+                if wid not in doc["workflows"]:raise ValueError("Unknown workflow")
+            if request.args.get("view")=="run":
+                return server_auth.json_response({"run":server_graph_runtime.latest(wid)})
+            ref=server_graph_runtime.output_for(wid,request.args.get("event_id"),request.args.get("node"),"download")
+            from server_graph_artifacts import bundle
+            package,size=bundle(ref)
+            try:
+                result=send_file(package,as_attachment=True,download_name=ref["run_id"]+"-model.zip",
+                                 mimetype="application/zip",max_age=0)
+                result.content_length=size
+                return result
+            except BaseException:
+                package.close();raise
         if request.method=="POST":
             if request.content_length is not None and request.content_length > 5 * 1024**2:
                 return server_auth.json_response({"error":"Graph request too large"},code=413)
             d=request.get_json(force=True)
+            if isinstance(d,dict) and d.get("action")=="playground":
+                if set(d)!={"action","workflow","event_id","node","params"} or not isinstance(d["params"],dict):
+                    raise ValueError("Playground requires a completed graph node and sampling parameters")
+                with state.lock:
+                    doc=_read()
+                    if not doc["enabled"] or d["workflow"] not in doc["workflows"]:raise ValueError("Enable Graph Mode and select a workflow")
+                from server_graph_artifacts import generate
+                ref=server_graph_runtime.output_for(d["workflow"],d["event_id"],d["node"],"input_artifact")
+                defaults=nodetorch_ops.CORE["tns-inference"]["params"]
+                if set(d["params"])-set(defaults):raise ValueError("Unknown playground parameter")
+                return server_auth.json_response(generate(ref,{**defaults,**d["params"]}))
             if isinstance(d,dict) and d.get("action") in ("preflight","run"):
                 if set(d)-{"action","revision","graph"} or (d["action"]=="run" and "graph" in d):
                     raise ValueError("Run requires a saved workflow revision")
@@ -111,7 +135,7 @@ def api():
                     if not doc["enabled"] or (d["action"]=="run" and d.get("revision")!=rev) or ("revision" in d and d["revision"]!=rev):
                         return server_auth.json_response({"error":"Enable Graph Mode and reload the saved revision"},code=409)
                 if d["action"]=="preflight":
-                    result=server_graph_runtime.compile_graph(d.get("graph",graph))
+                    result=server_graph_runtime.public_plan(server_graph_runtime.compile_graph(d.get("graph",graph)))
                 else:result=server_graph_runtime.start(graph,wid,rev)
                 if not result["ready"] and d["action"]=="run":
                     return server_auth.json_response({**result,"error":"Graph blocked: "+"; ".join(x["message"] for x in result["errors"])},code=409)

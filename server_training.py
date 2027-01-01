@@ -940,6 +940,10 @@ def stop_training_jobs(node_filter: str = ""):
         target = server_workers._resolve_worker_id(target)
     # Freeze pipeline dispatch before removing queued jobs. Workers already
     # dispatched are deliberately not marked terminal until their receipts arrive.
+    graph_stopped = False
+    if not target:
+        import server_graph_runtime
+        graph_stopped=server_graph_runtime.request_stop()
     pipeline_stopped = stop_pipeline("Stopped by user") if not target else False
     cancelled_queued = []
     active_list = []
@@ -963,16 +967,18 @@ def stop_training_jobs(node_filter: str = ""):
         cancel_queued_job(job, "Cancelled before worker dispatch")
         if target and job:
             advance_pipeline(completed_job=job, error="Queued worker job cancelled", worker_name=target)
-    if cancelled_queued or active_list or pipeline_stopped:
+    if cancelled_queued or active_list or pipeline_stopped or graph_stopped:
         server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list}, pipeline_stopped={pipeline_stopped})")
     return {
         "cancelled_queued": cancelled_queued,
         "active_jobs_running": active_list,
         "merge_running": mr,
         "pipeline_stopped": pipeline_stopped,
+        "graph_stopped": graph_stopped,
         "message": (
             f"Cancelled {len(cancelled_queued)} queued job(s)."
             + (" Pipeline stopped." if pipeline_stopped else "")
+            + (" Graph stop requested; any current model operation finishes without launching successors." if graph_stopped else "")
             + (f" {len(active_list)} active worker job(s) remain running until completion; active cancellation is not supported." if active_list else "")
         ),
     }

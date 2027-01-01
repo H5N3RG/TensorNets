@@ -768,9 +768,9 @@ Node duplication retains pinned source, parameters and inner subgraphs, but deli
 rejected rather than silently altering execution order. Save/export the entire
 workflow, including nested graphs.
 
-**Executable graph (first vertical slice):** Create a Dataset library node, Prepared tokens / tokenizer,
+**Executable training graph:** Create a Dataset library node, Prepared tokens / tokenizer,
 Causal LM architecture, Optimizer, Learning rate scheduler, Worker delegation,
-Causal LM training and Model output. The optimizer and scheduler variant lists
+Causal LM training and Save Model. The optimizer and scheduler variant lists
 are discovered from the installed public PyTorch classes, with incompatible
 closure/sparse/callback-based implementations excluded. Parameters are derived
 from their signatures. Connect the typed ports (or import `samples/graph-dense.json` as an example workflow
@@ -789,9 +789,30 @@ a checkpoint or evaluated Safetensors. The existing worker and Overview job stat
 run directory, progress logs, event receipt and inference Model Manager are used.
 The run pins the workflow, optimizer, scheduler and training configuration;
 classic training configuration is not rewritten. Update workers to protocol 14.
-Custom arbitrary Python execution, posttraining, multi-trainer graphs and
-FlexOlmo orchestration remain future runtime adapters; invalid or unsupported
-graphs stay editable but do not run. The older UX remains fully available.
+The executor follows the graph's typed dependency order, rather than requiring
+one globally fixed training recipe. Each trainer independently compiles its
+upstream recipe, and independent trainer branches execute sequentially through
+the shared worker scheduler. **Save Model** (the compatible operation ID
+`tns-export`) is an optional terminal with a `ModelArtifact` output. Connect
+it to **Inference Playground**, **Download Model** or **Merge Models (linear)**.
+Import `samples/graph-artifacts.json` for a ready-to-run training → Save Model
+→ inference/download fan-out example.
+**Load Saved Model** is a source for exact run/variant IDs (also usable without
+training). Linear merge requires matching dense architecture, tensor layout
+and tokenizer; it publishes a separate immutable Safetensors run, not an
+overwrite or a guarantee of merge quality. Download prepares an authenticated
+ZIP with the original checkpoint/Safetensors, matching tokenizer and architecture
+metadata. Inference displays generated text on the node; open its inspector
+to try another prompt against the saved artifact without retraining.
+The graph receives one final durable completion event (all connected branches
+must finish); progress and node-specific results are visible in Graph and
+`tns graph status`. Stop prevents further operations; the coordinator cannot
+preempt an already executing model operation. A restart interrupts the graph
+without deleting previously committed model artifacts.
+
+Custom arbitrary Python execution, posttraining and FlexOlmo orchestration
+remain future runtime adapters; invalid or unsupported graphs stay editable
+but do not run. The older UX remains fully available.
 
 The GUI and agent both use the same authenticated `/api/graph` revisioned
 transaction. Clean views refresh when another client saves; a dirty view must
@@ -830,7 +851,7 @@ The versioned workflow schema is `{schema:1,name,nodes,edges,library}`. The serv
 input/output name-to-type mappings and code. Do not put credentials in the workflow;
 its source is data, not an executable permission grant. A future executor must compile a pinned workflow revision
 into isolated, capability-checked tasks using the existing worker scheduler,
-CAS and checkpoint contracts. Native graph execution is implemented using the existing pipeline; arbitrary Python execution is not yet implemented.
+CAS and checkpoint contracts. Native graph execution delegates each registered operation to the existing training, model and inference services; arbitrary Python execution is not yet implemented.
 
 ### Agent command surface
 

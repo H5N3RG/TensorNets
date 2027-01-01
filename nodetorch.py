@@ -231,6 +231,7 @@ def _node(raw, depth=0):
                 raise ValueError("Invalid Python entrypoint")
             n["entrypoint"] = raw["entrypoint"]
     elif kind == "core":
+        if operation=="tns-export" and n["label"]=="Model output":n["label"]=spec["label"]
         n["operation"]=operation
         if set(params)-set(spec["params"]):raise ValueError("Unknown core operation parameter")
         n["params"]={**copy.deepcopy(spec["params"]),**params}

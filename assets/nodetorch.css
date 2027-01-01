@@ -111,3 +111,6 @@
 .graph-context-menu button:hover:not(:disabled),.graph-context-menu button:focus-visible{background:var(--accent-soft);outline:none}
 .graph-context-menu .context-separator{border-top:1px solid var(--line);margin:3px 4px}
 .graph-node.context-target{outline:2px solid var(--accent);outline-offset:2px}
+
+.graph-node-download{display:block;width:100%;margin-top:5px;font-size:11px;padding:5px 6px}
+.graph-playground-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;margin:4px 0;font:inherit;color:var(--ink)}

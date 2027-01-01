@@ -17,7 +17,13 @@ CORE = {
     "torch-scheduler": dict(label="Learning rate scheduler",category="Torch",role="operation",inputs={"optimizer":"Optimizer"},outputs={"scheduler":"Scheduler"},params={"implementation":"None","options":{}}),
     "tns-worker": dict(label="Worker delegation",category="Network",role="init",inputs={},outputs={"worker":"Worker"},params={"worker":"auto"}),
     "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","worker":"Worker"},outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
-    "tns-export": dict(label="Model output",category="Output",role="exit",inputs={"checkpoint":"Checkpoint"},outputs={},params={"format":"safetensors"}),
+    # A terminal-capable operation is not necessarily a sink: saving creates a
+    # reusable model artifact with a pinned architecture and tokenizer.
+    "tns-export": dict(label="Save Model",category="Model",role="exit",inputs={"checkpoint":"Checkpoint"},outputs={"artifact":"ModelArtifact"},params={"format":"safetensors"}),
+    "tns-load-model": dict(label="Load Saved Model",category="Model",role="init",inputs={},outputs={"artifact":"ModelArtifact"},params={"model_ref":""}),
+    "tns-merge-models": dict(label="Merge Models (linear)",category="Model",role="exit",inputs={"a":"ModelArtifact","b":"ModelArtifact"},outputs={"artifact":"ModelArtifact"},params={"weight_b":0.5}),
+    "tns-download-model": dict(label="Download Model",category="Output",role="exit",inputs={"artifact":"ModelArtifact"},outputs={},params={}),
+    "tns-inference": dict(label="Inference Playground",category="Inference",role="exit",inputs={"artifact":"ModelArtifact"},outputs={"text":"Text"},params={"prompt":"The sun rises", "max_tokens":64,"temperature":0.8,"top_k":40,"top_p":1.0,"seed":42}),
 }
 
 # Exceptions are capability constraints, not a menu of optimizer names. These
