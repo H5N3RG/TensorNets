@@ -229,9 +229,10 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Verify base, matching prepared data and compatible idle worker."},
     {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Fine-tune a new child model using the saved configuration and prepared data; never overwrite the base."},
     {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id> | --definition <id> | --core <operation>]","summary":"Inspect the shared graph, revision, generated node library and code; --summary lists nodes and edges, --node fetches one operation; --definition fetches a generated type; --core inspects a native contract and installed variants. Source code is inert data."},
-    {"id":"graph list","mode":"read","topic":"graph","aliases":(),"usage":"tns graph list","summary":"List saved workflows and the active shared workflow ID."},
+    {"id":"graph list","mode":"read","topic":"graph","aliases":(),"usage":"tns graph list [--previews]","summary":"List saved workflows, their individual revisions and the active shared workflow ID; --previews also returns top-level thumbnail geometry."},
     {"id":"graph new","mode":"write","topic":"graph","aliases":(),"usage":"tns graph new <name>","summary":"Create and open an independent empty workflow, preserving all saved graphs."},
     {"id":"graph open","mode":"write","topic":"graph","aliases":(),"usage":"tns graph open <id>","summary":"Open a saved workflow by its ID; the user and agent share the active selection."},
+    {"id":"graph delete","mode":"write","topic":"graph","aliases":(),"usage":"tns graph delete <id> --revision <sha> --confirm","summary":"Delete only the named saved workflow after confirming its exact revision from tns graph list. Running workflows cannot be removed. Historical runs, models and datasets remain intact."},
     {"id":"graph save-as","mode":"write","topic":"graph","aliases":(),"usage":"tns graph save-as <name>","summary":"Clone the saved active workflow into a new independent workflow."},
     {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Optional trainer ExecutionContext: tns-worker-pool (workers list, empty auto) → tns-distribution (single/coordinator) → trainer execution. Unconnected trainer uses automatic worker selection. Coordinator-only artifact operations reject remote context. Other distribution strategies are not implemented."},
     {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including training, saved models, merge, download preparation and inference. Returns one durable graph event after all operations; no arbitrary Python execution."},
@@ -660,10 +661,15 @@ def add_operator_arguments(p, cmd_id):
         g.add_argument("--node",default=None)
         g.add_argument("--definition",default=None)
         g.add_argument("--core",default=None)
+    elif cmd_id=="graph list":
+        p.add_argument("--previews",action="store_true")
     elif cmd_id in ("graph new","graph save-as"):
         p.add_argument("name")
-    elif cmd_id=="graph open":
+    elif cmd_id in ("graph open","graph delete"):
         p.add_argument("id")
+        if cmd_id=="graph delete":
+            p.add_argument("--revision",required=True)
+            p.add_argument("--confirm",action="store_true",required=True)
     elif cmd_id=="graph mode":
         p.add_argument("setting",choices=("on","off"))
     elif cmd_id in ("graph preflight","graph run"):
@@ -705,7 +711,7 @@ def operator_request(cmd_id, args):
             from urllib.parse import quote
             suffix="?core="+quote(args["core"],safe="") if args.get("core") else "?node="+quote(args["node"],safe="") if args.get("node") else "?definition="+quote(args["definition"],safe="") if args.get("definition") else "?view=summary" if args.get("summary") else ""
             return "GET","/api/graph"+suffix,None
-        if action=="list":return "GET","/api/graph?view=workflows",None
+        if action=="list":return "GET","/api/graph?view="+("workflows" if args.get("previews") else "status"),None
         if action=="status":return "GET","/api/graph?view=run",None
         if action in ("preflight","run"):
             rev=args.get("revision")
@@ -713,6 +719,10 @@ def operator_request(cmd_id, args):
             return "POST","/api/graph",{"action":action,**({"revision":rev} if rev is not None else {})}
         if action in ("new","save-as"):return "POST","/api/graph",{"action":action.replace("-","_"),"name":args["name"]}
         if action=="open":return "POST","/api/graph",{"action":"open","id":args["id"]}
+        if action=="delete":
+            if args.get("confirm") is not True:raise TnsParseError("Explicit --confirm is required to delete a workflow")
+            if not isinstance(args.get("revision"),str) or not re.fullmatch(r"[a-f0-9]{64}",args["revision"]):raise TnsParseError("Workflow revision must be a SHA-256")
+            return "POST","/api/graph",{"action":"delete","id":args["id"],"revision":args["revision"],"confirm":True}
         if action=="mode":return "POST","/api/graph",{"action":"mode","enabled":args["setting"]=="on"}
         if action=="apply":
             try:ops=json.loads(args["operations_json"])
@@ -969,7 +979,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     # Command-specific argument normalization & validation
     if cmd_id.startswith("arch "):
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
-    elif cmd_id in ("posttrain config","graph apply","graph preflight","graph run"):
+    elif cmd_id in ("posttrain config","graph apply","graph preflight","graph run","graph delete"):
         operator_request(cmd_id,parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}

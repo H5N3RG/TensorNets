@@ -748,13 +748,19 @@ disable or alter pretraining, posttraining, inference, data or the Agent drawer.
 Agent configuration now lives in Settings. Saved workflows and the enabled flag
 persist in the instance's `.tensornets/nodetorch.json`; disabling hides the tab,
 not the workflows. The original single saved workflow is migrated without loss.
-Use Graph → Node library → Workflow actions to create a named empty workflow,
-open one of the saved workflows, or save the current draft as a separate copy.
+Use Graph → Workflows to open a vertical gallery of saved graphs, including
+miniature vector previews derived from the actual node coordinates and links.
+The plus creates a named empty workflow or saves the current draft as a copy.
+Click a preview to switch workflows; current-workflow actions include rename,
+apply, reload, validation and JSON import/export. Deleting a workflow requires
+explicit confirmation and its saved revision; in-progress executions are
+protected, and models, training datasets, checkpoints and historical runs are
+not deleted. Deleting the last workflow creates a fresh empty workflow.
 Each workflow has its own revision and graph; switching retains the others.
 The active workflow is shared with the agent.
 
 The internal node core uses a **shared, revisioned intermediate representation (IR)**. Native operations have an executable typed contract; custom Python source remains inert.
-The canvas starts blank, with Run, zoom controls and transient popovers rather than permanent cards. The smaller Node library subentry appears directly below Graph only while the graph is open. It opens a left-hand sliding drawer flush with the main sidebar (including compact navigation), containing the generated node library and workflow actions. On narrow workspaces it overlays the canvas instead of squeezing it. The library closes when leaving Graph; on desktop the remaining canvas stays usable next to the library, Agent and Log console. Generated definitions have a compact delete control independent of the label width; removing a definition retains existing instances. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. The library includes native TNS operations and separate user/agent-generated Python definitions; subgraph interfaces are generated from grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
+The canvas starts blank, with Run, zoom controls and transient popovers rather than permanent cards. The smaller Node library subentry appears directly below Graph only while the graph is open. It opens a left-hand sliding drawer flush with the main sidebar (including compact navigation), containing only native and custom node definitions and Python node generation. The separate Workflows subentry opens the matching left-hand gallery; only one left-hand drawer is open at a time. On narrow workspaces it overlays the canvas instead of squeezing it. The library closes when leaving Graph; on desktop the remaining canvas stays usable next to the library, Agent and Log console. Generated definitions have a compact delete control independent of the label width; removing a definition retains existing instances. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. The library includes native TNS operations and separate user/agent-generated Python definitions; subgraph interfaces are generated from grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
 expand a node to edit its parameters and Python source directly on the canvas, collapse it to recover space, right-click a node for its context menu (edit, rename, center, duplicate, group, disconnect or delete), drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
 custom typed ports and source, import/export a workflow JSON, and explicitly Apply
 to save. Import validates into a draft without replacing the saved workflow. Python code
@@ -856,6 +862,10 @@ inert Python source and native operation instances; no new parallel training bac
 ```bash
 tns graph mode on
 tns graph list
+# Optional: include miniature node and link geometry.
+tns graph list --previews
+# Delete only a saved workflow definition after explicit confirmation:
+tns graph delete <workflow-id> --revision <target-sha-from-list> --confirm
 tns graph new "Experiment A"
 tns graph get
 tns graph get --summary

@@ -322,7 +322,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator('#graph-palette-list button[data-kind=export_model]')).to_be_visible()
             page.locator('#graph-palette-list button[data-kind=export_model]').click()
             expect(page.locator(".graph-node")).to_have_count(3)
-            page.locator("#graph-library-toggle").click()
+            page.locator("#graph-workflows-toggle").click()
             page.locator(".graph-actions > summary").click()
             page.locator("#graph-name").fill("User workflow")
             page.locator("#graph-save").click()
@@ -349,7 +349,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
             with page.expect_download() as downloaded:page.locator("#graph-export").click()
             assert downloaded.value.suggested_filename=="nodetorch-workflow.json"
-            page.locator("#graph-palette-close").click()
+            page.locator("#graph-workflows-close").click()
             page.keyboard.press("Escape")
             page.screenshot(path=str(tmp_path/"graph.png"))
             page.locator("nav [data-page=settings]").click()
@@ -362,9 +362,10 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator("#graph-mode-enabled").check()
             page.locator("#graph-nav").click()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
-            page.locator("#graph-library-toggle").click()
+            page.locator("#graph-workflows-toggle").click()
             page.locator(".graph-actions > summary").click()
             expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
+            page.locator("#graph-workflows-close").click()
             expect(page.locator(".graph-node")).to_have_count(3)
             # Generate additional types through the agent, not a canned catalog.
             current=client.get("/api/graph",headers=headers).json
@@ -401,17 +402,16 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator("#graph-locate").click()
             expect(page.locator("#graph-map")).to_be_hidden()
             # Create an independent workspace and reopen the saved graph.
-            page.locator("#graph-library-toggle").click()
-            if not page.locator(".graph-actions").evaluate("n=>n.open"):
-                page.locator(".graph-actions > summary").click()
+            page.locator("#graph-workflows-toggle").click()
+            page.locator("#graph-add-workflow").click()
             page.locator("#graph-new-name").fill("Independent workflow")
             page.locator("#graph-new-workflow").click()
             expect(page.locator(".graph-node")).to_have_count(0)
             expect(page.locator("#graph-status")).to_contain_text("Independent workflow")
-            page.locator("#graph-library-toggle").click()
-            page.locator("#graph-workflows").select_option(final["workflow_id"])
-            page.locator("#graph-open-workflow").click()
+            page.locator('[data-workflow-id="'+final["workflow_id"]+'"]').click()
             expect(page.locator(".graph-node")).to_have_count(18)
+            page.locator("#graph-workflows-close").click()
+            page.locator("#graph-zoom-fit").click()
             # Collapse two real nodes with a crossing edge to the outer graph.
             # The first two original nodes are linked to each other.
             page.locator(".graph-node").nth(0).locator(".graph-node-head").click()
@@ -445,7 +445,8 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator("#graph-palette-close").click()
             page.screenshot(path=str(tmp_path/"graph-subgraph.png"))
             page.locator("#graph-breadcrumb button").first.click()
-            page.locator("#graph-library-toggle").click()
+            page.locator("#graph-workflows-toggle").click()
+            page.locator("#graph-add-workflow").click()
             page.locator("#graph-new-name").fill("Copy with subgraph")
             page.locator("#graph-save-as").click()
             expect(page.locator("#graph-status")).to_contain_text("Copy with subgraph")

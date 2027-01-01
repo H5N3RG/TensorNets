@@ -41,9 +41,21 @@ def _revision(workflow_id, graph):
     return hashlib.sha256((workflow_id + ":" + nodetorch.revision(graph)).encode()).hexdigest()
 
 
-def _list(doc):
-    return [{"id": wid, "name": g["name"], "node_count": len(g["nodes"]), "edge_count": len(g["edges"])}
-            for wid, g in doc["workflows"].items()]
+def _list(doc, *, previews=False):
+    """Stable per-workflow CAS revisions; geometry only on the explicit gallery view."""
+    rows=[]
+    for wid,g in doc["workflows"].items():
+        # A workflow saved under an older core contract may need normalization
+        # (e.g. newly added default parameters). Use the same hash as open/delete.
+        g=nodetorch.validate(g)[0]
+        row={"id":wid,"name":g["name"],"node_count":len(g["nodes"]),
+             "edge_count":len(g["edges"]),"revision":_revision(wid,g)}
+        if previews:
+            row["preview"]={
+                "nodes":[{k:n[k] for k in ("id","kind","x","y","label") if k in n} for n in g["nodes"]],
+                "edges":[{"from":e["from"]["node"],"to":e["to"]["node"]} for e in g["edges"]]}
+        rows.append(row)
+    return rows
 
 
 def _legacy(graph):
@@ -59,7 +71,7 @@ def _legacy(graph):
 def response(doc, graph, *, view="full", node=None, definition=None, core_operation=None):
     wid = doc["active"]
     info = {"enabled": doc["enabled"], "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
-            "workflow_id": wid, "workflows": _list(doc),
+            "workflow_id": wid, "workflows": _list(doc, previews=view=="workflows"),
             "execution_supported": True, "name": graph["name"],
             "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
     if view in ("status", "workflows"):
@@ -88,6 +100,40 @@ def response(doc, graph, *, view="full", node=None, definition=None, core_operat
             "legacy_ports": _legacy(graph), "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
 
 
+def _delete(d, view):
+    """Remove only a saved graph after explicit target revision confirmation."""
+    if set(d)!={"action","id","revision","confirm"} or d.get("confirm") is not True:
+        raise ValueError("Confirm workflow deletion with its ID and current revision")
+    if not isinstance(d["id"],str) or not isinstance(d["revision"],str):
+        raise ValueError("Invalid workflow ID or revision")
+    wid=d["id"]
+    # Run snapshots are taken under the same guard. A concurrently starting
+    # run therefore either claims this workflow first or sees it removed.
+    with server_graph_runtime.workflow_launch_guard(), state.lock:
+        doc=_read()
+        if not doc["enabled"]:
+            return server_auth.json_response({"error":"Enable Graph Mode in Settings first"},code=409)
+        if wid not in doc["workflows"]:
+            raise ValueError("Unknown workflow ID")
+        target=nodetorch.validate(doc["workflows"][wid])[0]
+        rev=_revision(wid,target)
+        if d["revision"]!=rev:
+            return server_auth.json_response({"error":"Workflow changed; reload its current revision before deleting","revision":rev},code=409)
+        if server_graph_runtime.workflow_running(wid):
+            return server_auth.json_response({"error":"Wait for this workflow execution to finish before deleting it"},code=409)
+        del doc["workflows"][wid]
+        if doc["active"]==wid:
+            if not doc["workflows"]:
+                replacement="workflow-"+uuid.uuid4().hex
+                doc["workflows"][replacement]=nodetorch.empty()
+            doc["active"]=next(iter(doc["workflows"]))
+        graph=nodetorch.validate(doc["workflows"][doc["active"]])[0]
+        result=response(doc,graph,view=view)
+        # Never touch graph-runs.json, training runs, checkpoints or datasets.
+        atomic_json(path(),doc)
+        return server_auth.json_response({**result,"deleted":wid})
+
+
 def api():
     err = server_auth._require_api_token()
     if err:
@@ -96,9 +142,15 @@ def api():
         if request.method=="GET" and request.args.get("view") in ("run","download"):
             with state.lock:
                 doc=_read();wid=request.args.get("workflow",doc["active"])
-                if wid not in doc["workflows"]:raise ValueError("Unknown workflow")
+                known=wid in doc["workflows"]
+            # Removing the editable definition does not erase the durable
+            # execution receipt. A caller with the exact previous workflow ID
+            # can still inspect it (or retrieve its exact download result).
             if request.args.get("view")=="run":
-                return server_auth.json_response({"run":server_graph_runtime.latest(wid)})
+                receipt=server_graph_runtime.latest(wid)
+                if not known and receipt is None:raise ValueError("Unknown workflow")
+                return server_auth.json_response({"run":receipt})
+            if not known and server_graph_runtime.latest(wid) is None:raise ValueError("Unknown workflow")
             ref=server_graph_runtime.output_for(wid,request.args.get("event_id"),request.args.get("node"),"download")
             from server_graph_artifacts import bundle
             package,size=bundle(ref)
@@ -124,19 +176,25 @@ def api():
                 defaults=nodetorch_ops.CORE["tns-inference"]["params"]
                 if set(d["params"])-set(defaults):raise ValueError("Unknown playground parameter")
                 return server_auth.json_response(generate(ref,{**defaults,**d["params"]}))
+            if isinstance(d,dict) and d.get("action")=="delete":
+                return _delete(d,request.args.get("view","status"))
             if isinstance(d,dict) and d.get("action") in ("preflight","run"):
                 if set(d)-{"action","revision","graph"} or (d["action"]=="run" and "graph" in d):
                     raise ValueError("Run requires a saved workflow revision")
-                with state.lock:
-                    doc=_read();wid=doc["active"];graph=nodetorch.validate(doc["workflows"][wid])[0]
-                    rev=_revision(wid,graph)
-                    if d["action"]=="preflight" and not doc["enabled"]:
-                        return server_auth.json_response({"ready":False,"errors":[{"node":"","message":"Enable Graph Mode first"}]})
-                    if not doc["enabled"] or (d["action"]=="run" and d.get("revision")!=rev) or ("revision" in d and d["revision"]!=rev):
-                        return server_auth.json_response({"error":"Enable Graph Mode and reload the saved revision"},code=409)
+                # Serialize a run’s revision lookup with deletion and claim of
+                # execution (the runtime also takes this re-entrant guard).
+                with server_graph_runtime.workflow_launch_guard():
+                    with state.lock:
+                        doc=_read();wid=doc["active"];graph=nodetorch.validate(doc["workflows"][wid])[0]
+                        rev=_revision(wid,graph)
+                        if d["action"]=="preflight" and not doc["enabled"]:
+                            return server_auth.json_response({"ready":False,"errors":[{"node":"","message":"Enable Graph Mode first"}]})
+                        if not doc["enabled"] or (d["action"]=="run" and d.get("revision")!=rev) or ("revision" in d and d["revision"]!=rev):
+                            return server_auth.json_response({"error":"Enable Graph Mode and reload the saved revision"},code=409)
+                    if d["action"]=="run":
+                        result=server_graph_runtime.start(graph,wid,rev)
                 if d["action"]=="preflight":
                     result=server_graph_runtime.public_plan(server_graph_runtime.compile_graph(d.get("graph",graph)))
-                else:result=server_graph_runtime.start(graph,wid,rev)
                 if not result["ready"] and d["action"]=="run":
                     return server_auth.json_response({**result,"error":"Graph blocked: "+"; ".join(x["message"] for x in result["errors"])},code=409)
                 return server_auth.json_response(result)

@@ -4,7 +4,8 @@ window.NodeTorch=(()=>{
   const copy=x=>JSON.parse(JSON.stringify(x));
   let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
   let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
-  const invalidFields=new Map();
+  const invalidFields=new Map(),workflowPreviews=new Map();
+  let previewLoading=false,previewEpoch=0;
   // Presentation-only state: never modifies a saved graph or interferes with
   // revision checks. Include the workflow + nested path to avoid ID collisions.
   const expandedKey='tns.graph.expanded.v1';
@@ -41,7 +42,7 @@ window.NodeTorch=(()=>{
   function lockEditor(value){
     if(value){wireDrag?.cancel?.();closeContext();closeWireMenu()}
     document.querySelector('.graph-editor').inert=value;
-    el('graph-library-toggle').disabled=value;
+    el('graph-library-toggle').disabled=el('graph-workflows-toggle').disabled=value;
     el('graph-name').disabled=value||!graph;
     for(const key of ['graph-import','graph-reload','graph-definition-generate'])el(key).disabled=value;
     el('graph-save').disabled=value||!dirty||!enabled||invalidFields.size>0
@@ -49,13 +50,13 @@ window.NodeTorch=(()=>{
   function mode(value){
     enabled=value===true;el('graph-mode-enabled').checked=enabled;el('graph-mode-enabled').disabled=false;
     el('graph-nav').hidden=!enabled;el('graph-open').hidden=!enabled;
-    el('graph-library-toggle').hidden=!(enabled&&openNow());
-    if(!enabled)setPalette(false);
+    el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=!(enabled&&openNow());
+    if(!enabled)closeLeftDrawers();
     el('graph-mode-pill').textContent=enabled?'Enabled · Experimental':'Classic mode';
     if(!enabled&&openNow())page('settings');
   }
   function mark(){
-    executionErrors=[];dirty=true;paintExecution();el('graph-save').disabled=busy||!enabled||invalidFields.size>0;
+    executionErrors=[];dirty=true;updateWorkflowDraftBadge();paintExecution();el('graph-save').disabled=busy||!enabled||invalidFields.size>0;
     el('graph-diag-count').textContent='Draft';
     el('graph-diagnostic-list').textContent='Apply the current draft to validate it.';
     msg(remoteRevision?'Conflict: the saved graph changed. Export this draft or reload before applying.':invalidFields.size?'Fix invalid node fields before applying.':'Unsaved draft');
@@ -91,11 +92,86 @@ window.NodeTorch=(()=>{
     else box.append(make('p','No missing connections or Python syntax issues. This is a draft check, not execution validation.'));
     if(r.order?.length){const p=make('p','Topological order: '+r.order.map(n=>nodeBy(n)?.label||n).join(' → '));box.append(p)}
   }
+  function svgElement(tag,attrs={},label=null){
+    const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));
+    if(label!==null)e.textContent=label;
+    return e
+  }
+  function workflowPreview(w){
+    const svg=svgElement('svg',{viewBox:'0 0 300 138',class:'graph-workflow-preview','aria-hidden':'true'});
+    const cached=workflowPreviews.get(w.id),data=cached?.revision===w.revision?cached.preview:null;
+    const nodes=(data?.nodes||[]).filter(n=>Number.isFinite(n.x)&&Number.isFinite(n.y));
+    if(!nodes.length){
+      svg.append(svgElement('rect',{x:128,y:38,width:44,height:26,rx:5,fill:'none',stroke:'var(--muted)','stroke-dasharray':'4 3'}));
+      svg.append(svgElement('text',{x:150,y:89,'text-anchor':'middle','font-size':11},w.node_count?(data?'Preview unavailable':'Loading preview…'):'Empty workflow'));
+      return svg
+    }
+    const nw=196,nh=90,left=Math.min(...nodes.map(n=>n.x)),top=Math.min(...nodes.map(n=>n.y));
+    const right=Math.max(...nodes.map(n=>n.x+nw)),bottom=Math.max(...nodes.map(n=>n.y+nh)),scale=Math.min(270/(right-left),112/(bottom-top),.82);
+    const ox=(300-(right-left)*scale)/2,oy=(138-(bottom-top)*scale)/2;
+    const points=new Map(nodes.map(n=>[n.id,{...n,x:ox+(n.x-left)*scale,y:oy+(n.y-top)*scale,w:nw*scale,h:nh*scale}]));
+    for(const edge of data.edges||[]){
+      const a=points.get(edge.from),b=points.get(edge.to);if(!a||!b)continue;
+      const x=a.x+a.w,y=a.y+a.h*.6,tx=b.x,ty=b.y+b.h*.6,dx=Math.max(8,Math.abs(tx-x)*.45);
+      svg.append(svgElement('path',{d:`M${x},${y} C${x+dx},${y} ${tx-dx},${ty} ${tx},${ty}`,fill:'none',stroke:'var(--accent)','stroke-width':1.3,opacity:.8}))
+    }
+    for(const n of points.values()){
+      const r=Math.min(4,n.h*.12);
+      svg.append(svgElement('rect',{x:n.x,y:n.y,width:n.w,height:n.h,rx:r,fill:'var(--surface)',stroke:'var(--accent)','stroke-width':Math.max(.35,Math.min(1,scale*2)),...(n.kind==='subgraph'?{'stroke-dasharray':'3 2'}:{})}));
+      svg.append(svgElement('rect',{x:n.x+.5,y:n.y+.5,width:Math.max(0,n.w-1),height:n.h*.34,rx:r,fill:'var(--accent-soft)'}));
+      if(scale>=.28&&n.label)svg.append(svgElement('text',{x:n.x+4*scale,y:n.y+n.h*.26,'font-size':Math.min(10,14*scale)},String(n.label).slice(0,20)))
+    }
+    return svg
+  }
+  function updateWorkflowDraftBadge(){
+    const active=el('graph-workflow-list').querySelector('.graph-workflow-card.active [data-workflow-meta]');
+    const row=workflows.find(w=>w.id===workflowId);
+    if(active&&row)active.textContent=(dirty?'Unsaved draft · ':'Active · ')+row.node_count+' nodes · '+row.edge_count+' links'
+  }
   function workflowMenu(){
-    const select=el('graph-workflows'),old=select.value||workflowId;
-    select.replaceChildren();
-    for(const w of workflows){const o=make('option',w.name+' · '+w.node_count+' nodes');o.value=w.id;select.append(o)}
-    select.value=workflows.some(w=>w.id===old)?old:workflowId;
+    const list=el('graph-workflow-list'),scroll=list.parentElement,oldTop=scroll.scrollTop,focused=document.activeElement?.dataset?.workflowId;
+    list.replaceChildren();
+    for(const w of workflows){
+      const active=w.id===workflowId,card=make('article',null,'graph-workflow-card'+(active?' active':''));
+      const tab=button('',()=>switchWorkflow('open',w.id),'graph-workflow-tab');tab.dataset.workflowId=w.id;
+      tab.setAttribute('aria-label','Open workflow '+w.name);if(active)tab.setAttribute('aria-current','true');
+      const caption=make('div',null,'graph-workflow-caption'),meta=make('span',(active?(dirty?'Unsaved draft · ':'Active · '):'')+w.node_count+' nodes · '+w.edge_count+' links','small');
+      meta.dataset.workflowMeta='true';caption.append(make('strong',w.name),meta);
+      tab.append(workflowPreview(w),caption);
+      const del=button('',()=>deleteWorkflow(w),'graph-workflow-delete');del.setAttribute('aria-label','Delete workflow '+w.name);del.title='Delete workflow';del.disabled=!w.revision;
+      const icon=svgElement('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'});
+      icon.append(svgElement('path',{d:'M4 7h16m-14 0 1 14h10l1-14M9 7V4h6v3m-5 4v6m4-6v6'}));del.append(icon);
+      card.append(tab,del);list.append(card)
+    }
+    scroll.scrollTop=oldTop;
+    if(focused)list.querySelectorAll('[data-workflow-id]').forEach(x=>{if(x.dataset.workflowId===focused)x.focus({preventScroll:true})});
+    el('graph-workflow-status').textContent=workflows.length?workflows.length+' saved workflow'+(workflows.length===1?'':'s'):'No saved workflows';
+  }
+  function updateWorkflows(rows){
+    if(!Array.isArray(rows))return false;
+    const next=rows.map(({preview,...row})=>row);
+    const changed=JSON.stringify(next)!==JSON.stringify(workflows);
+    workflows=next;
+    for(const key of workflowPreviews.keys())if(!workflows.some(w=>w.id===key))workflowPreviews.delete(key);
+    if(changed)previewEpoch++;
+    return changed
+  }
+  async function loadWorkflowPreviews(force=false){
+    if(!workflowsOpen()||previewLoading||(!force&&workflows.every(w=>workflowPreviews.get(w.id)?.revision===w.revision)))return;
+    const epoch=previewEpoch;previewLoading=true;
+    try{
+      const data=await api('/api/graph?view=workflows');
+      if(epoch!==previewEpoch)return;
+      updateWorkflows(data.workflows);
+      for(const row of data.workflows||[])if(row.preview)workflowPreviews.set(row.id,{revision:row.revision,preview:row.preview});
+      workflowMenu()
+    }catch(e){if(workflowsOpen())el('graph-workflow-status').textContent=e.message}
+    finally{previewLoading=false;if(epoch!==previewEpoch&&workflowsOpen()&&workflows.some(w=>workflowPreviews.get(w.id)?.revision!==w.revision))loadWorkflowPreviews()}
+  }
+  function showNewWorkflow(open){
+    el('graph-new-form').hidden=!open;el('graph-add-workflow').setAttribute('aria-expanded',String(open));
+    if(open)el('graph-new-name').focus({preventScroll:true})
   }
   function refreshCatalog(){
     catalog=Object.create(null);libraryOwners=Object.create(null);
@@ -129,29 +205,46 @@ window.NodeTorch=(()=>{
   function accept(r){
     closeContext();closeWireMenu();
     const changed=workflowId!==r.workflow_id;
-    mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;workflows=r.workflows||[];rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
+    mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null}
     restorePath();
     if(selected?.kind==='node'&&!nodeBy(selected.id))clearSelection();
     if(selected?.kind==='edge'&&!graph.edges.some(e=>e.id===selected.id))clearSelection();
     multi=new Set([...multi].filter(n=>nodeBy(n)));
     el('graph-name').value=rootGraph.name;el('graph-name').disabled=false;el('graph-save').disabled=true;
-    workflowMenu();palette();render();inspector();breadcrumb();showDiagnostics(r);
-    if(changed){el('graph-workflows').value=workflowId;if(graph.nodes.length)fit()}
+    workflowMenu();loadWorkflowPreviews();palette();render();inspector();breadcrumb();showDiagnostics(r);
+    if(changed&&graph.nodes.length)fit()
     msg('Saved revision '+revision.slice(0,10)+' · '+rootGraph.name+' · '+rootGraph.nodes.length+' nodes · '+rootGraph.edges.length+' connections');
   }
-  async function switchWorkflow(action){
+  async function switchWorkflow(action,target=null){
     if(busy||!rootGraph||gesture)return;
+    if(action==='open'&&target===workflowId)return;
     if(action!=='save_as'&&dirty&&!confirm('Discard unsaved changes in this workflow? Save it or save a copy first.'))return;
     if(action==='save_as'&&invalidFields.size){msg('Fix invalid fields before saving a copy.');return}
-    const name=el('graph-new-name').value.trim(),target=el('graph-workflows').value;
+    const name=el('graph-new-name').value.trim();
     if(action!=='open'&&!name){msg('Enter a workflow name first.');el('graph-new-name').focus();return}
-    if(action==='open'&&target===workflowId&&!dirty&&!remoteRevision)return;
     busy=true;lockEditor(true);
     try{
       const payload=action==='open'?{action,id:target}:{action,name,...(action==='save_as'?{graph:rootGraph}:{})};
-      accept(await api('/api/graph?view=full',payload));el('graph-new-name').value='';setPalette(false)
+      accept(await api('/api/graph?view=full',payload));el('graph-new-name').value='';showNewWorkflow(false)
     }catch(e){msg(e.message)}
+    finally{busy=false;lockEditor(false)}
+  }
+  async function deleteWorkflow(w){
+    if(busy||gesture||!w.revision)return;
+    const active=w.id===workflowId;
+    const warning='Delete workflow "'+w.name+'"? This removes its saved graph and custom definitions. Models, checkpoints, training data and other workflows are kept.'+(active&&dirty?' Your unsaved draft will also be lost.':'');
+    if(!confirm(warning))return;
+    busy=true;lockEditor(true);
+    try{
+      const r=await api('/api/graph?view=full',{action:'delete',id:w.id,revision:w.revision,confirm:true});
+      workflowPreviews.delete(w.id);
+      if(active||!dirty)accept(r);
+      else{
+        updateWorkflows(r.workflows);workflowMenu();loadWorkflowPreviews();
+        if(r.workflow_id!==workflowId||r.revision!==revision){remoteRevision=r.revision;msg('Conflict: the saved graph changed. Export your draft or reload before applying.')}
+      }
+    }catch(e){el('graph-workflow-status').textContent=e.message}
     finally{busy=false;lockEditor(false)}
   }
   async function load(){
@@ -162,14 +255,14 @@ window.NodeTorch=(()=>{
   async function refresh(force=false){
     if(busy||fetching||gesture||(!force&&Date.now()-lastCheck<(openNow()?3000:8000)))return;
     lastCheck=Date.now();
-    const epoch=modeEpoch,r=await api('/api/graph?view=status');if(busy||gesture||epoch!==modeEpoch)return;mode(r.enabled);if(JSON.stringify(r.workflows||[])!==JSON.stringify(workflows)){workflows=r.workflows||workflows;workflowMenu()}
+    const epoch=modeEpoch,r=await api('/api/graph?view=status');if(busy||gesture||epoch!==modeEpoch)return;mode(r.enabled);if(updateWorkflows(r.workflows||workflows)){workflowMenu();loadWorkflowPreviews()}
     if(openNow()&&r.revision!==revision){
       if(dirty){remoteRevision=r.revision;msg('Conflict: the agent or another browser saved a newer revision. Export your draft or reload.')}
       else await load();
     }
     if(openNow())await refreshRun();
   }
-  async function open(){el('graph-library-toggle').hidden=!enabled;if(!graph){await load();if(graph?.nodes.length)fit();await refreshRun()}else{await refresh(true);render();inspector()}}
+  async function open(){el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=!enabled;if(!graph){await load();if(graph?.nodes.length)fit();await refreshRun()}else{await refresh(true);render();inspector()}}
   async function setMode(){
     const want=el('graph-mode-enabled').checked;modeEpoch++;el('graph-mode-enabled').disabled=true;busy=true;
     try{const r=await api('/api/graph',{action:'mode',enabled:want});mode(r.enabled);el('graph-mode-status').textContent=want?'Graph workspace enabled.':'Graph workspace hidden; saved workflow retained.'}
@@ -177,26 +270,31 @@ window.NodeTorch=(()=>{
     finally{busy=false}
   }
   function paletteOpen(){return el('graph-library-toggle').getAttribute('aria-expanded')==='true'}
-  function setPalette(open,restoreFocus=false){
+  function workflowsOpen(){return el('graph-workflows-toggle').getAttribute('aria-expanded')==='true'}
+  function leftDrawer(kind,open,restoreFocus=false){
     open=!!open&&enabled&&openNow();
-    const drawer=el('graph-palette'),toggle=el('graph-library-toggle'),editor=drawer.closest('.graph-editor');
-    if(open){wireDrag?.cancel?.();closeContext();closeWireMenu()}
-    if(!open&&drawer.contains(document.activeElement))document.activeElement.blur();
-    editor.classList.toggle('library-open',open);
-    drawer.inert=!open;drawer.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open));
+    const library=kind==='library',drawer=el(library?'graph-palette':'graph-workflow-drawer'),toggle=el(library?'graph-library-toggle':'graph-workflows-toggle'),editor=drawer.closest('.graph-editor');
     if(open){
+      leftDrawer(library?'workflows':'library',false);
+      wireDrag?.cancel?.();closeContext();closeWireMenu()
+    }
+    if(!open&&drawer.contains(document.activeElement))document.activeElement.blur();
+    editor.classList.toggle(library?'library-open':'workflows-open',open);
+    drawer.inert=!open;drawer.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open));
+    if(open&&library){
       palette();
       const focusSearch=()=>{if(paletteOpen()&&!toggle.disabled&&(document.activeElement===toggle||document.activeElement===document.body))el('graph-search').focus({preventScroll:true})};
-      requestAnimationFrame(focusSearch);
-      // Visibility/geometry changes are animated; retry only if focus has
-      // remained on the opener (never steal it from a control the user chose).
-      setTimeout(focusSearch,200)
-    }
-    else if(restoreFocus&&!toggle.hidden)toggle.focus({preventScroll:true});
+      requestAnimationFrame(focusSearch);setTimeout(focusSearch,200)
+    }else if(open){
+      workflowMenu();loadWorkflowPreviews(true)
+    }else if(restoreFocus&&!toggle.hidden)toggle.focus({preventScroll:true});
   }
+  function setPalette(open,restoreFocus=false){leftDrawer('library',open,restoreFocus)}
+  function setWorkflows(open,restoreFocus=false){leftDrawer('workflows',open,restoreFocus)}
+  function closeLeftDrawers(){setPalette(false);setWorkflows(false)}
   function leaveGraph(){
-    wireDrag?.cancel?.();closeContext();closeWireMenu();setPalette(false);
-    el('graph-library-toggle').hidden=true
+    wireDrag?.cancel?.();closeContext();closeWireMenu();closeLeftDrawers();
+    el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=true
   }
   function newNode(kind,x,y,native=false){
     if(native){const spec=coreCatalog[kind];return {id:id('node'),kind:'core',operation:kind,label:spec.label,x,y,params:copy(spec.params)}}
@@ -1033,14 +1131,17 @@ window.NodeTorch=(()=>{
   el('graph-mode-enabled').onchange=setMode;
   el('graph-name').oninput=e=>{if(rootGraph){rootGraph.name=e.target.value;mark();breadcrumb()}};
   el('graph-new-workflow').onclick=()=>switchWorkflow('new');
-  el('graph-open-workflow').onclick=()=>switchWorkflow('open');
   el('graph-save-as').onclick=()=>switchWorkflow('save_as');
+  el('graph-add-workflow').onclick=()=>showNewWorkflow(el('graph-new-form').hidden);
+  el('graph-new-name').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();switchWorkflow('new')}};
   el('graph-locate').onclick=fit;
   el('graph-minimap').onclick=e=>{const svg=el('graph-minimap'),ctm=svg.getScreenCTM();if(!ctm)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(ctm.inverse());panX=viewport.clientWidth/2-p.x*zoom;panY=viewport.clientHeight/2-p.y*zoom;canvasSize()};
   el('graph-save').onclick=save;
   el('graph-library-toggle').onclick=()=>setPalette(!paletteOpen(),true);
   el('graph-palette-close').onclick=()=>setPalette(false,true);
-  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&paletteOpen()&&e.target.closest('.graph-canvas,#graph-palette,#graph-library-toggle')&&!wireMenu&&!wireDrag&&!contextNode){e.preventDefault();e.stopPropagation();setPalette(false,true)}},true);
+  el('graph-workflows-toggle').onclick=()=>setWorkflows(!workflowsOpen(),true);
+  el('graph-workflows-close').onclick=()=>setWorkflows(false,true);
+  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(paletteOpen()||workflowsOpen())&&e.target.closest('.graph-canvas,#graph-palette,#graph-library-toggle,#graph-workflow-drawer,#graph-workflows-toggle')&&!wireMenu&&!wireDrag&&!contextNode){e.preventDefault();e.stopPropagation();if(paletteOpen())setPalette(false,true);else setWorkflows(false,true)}},true);
   el('graph-search').oninput=palette;
   el('graph-wire-search').oninput=renderWireOptions;
   el('graph-wire-close').onclick=closeWireMenu;
@@ -1057,7 +1158,7 @@ window.NodeTorch=(()=>{
   el('graph-create-def').onclick=()=>{el('graph-definition-form').hidden=!el('graph-definition-form').hidden};
   el('graph-definition-generate').onclick=generate;
   el('graph-inspector-close').onclick=()=>{clearSelection();render();inspector()};
-  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();setPalette(false);clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
+  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();closeLeftDrawers();clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
   el('graph-reload').onclick=async()=>{if(dirty&&!confirm('Discard unsaved graph changes and reload?'))return;try{await load()}catch(e){msg(e.message)}};
   el('graph-import').onclick=()=>el('graph-import-file').click();
   el('graph-import-file').onchange=async e=>{

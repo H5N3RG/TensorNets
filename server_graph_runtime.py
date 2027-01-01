@@ -364,7 +364,18 @@ def public_plan(plan):
 
 
 _journal_lock=threading.RLock()
-_launch_lock=threading.Lock()
+# The workflow API uses the same guard when resolving the run's revision and
+# before removing a workflow. Always acquire it BEFORE state.lock.
+_launch_lock=threading.RLock()
+
+
+def workflow_launch_guard():
+    return _launch_lock
+
+
+def workflow_running(workflow_id):
+    ex=_active_for_root()
+    return ex is not None and ex.wid==workflow_id
 _active={}
 
 
