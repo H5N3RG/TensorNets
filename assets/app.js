@@ -2513,8 +2513,9 @@ function renderAgentSession(sess){
   lastAgentRenderSig=sig;
   lastAgentRenderedSid=sid;
 
-  const openDetails=new Set();
+  const openDetails=new Set(),openTrajectories=new Set();
   if(!sessionSwitched){
+    stream.querySelectorAll('details.tool-trajectory[open]').forEach(d=>{if(d.dataset.trajectoryKey)openTrajectories.add(d.dataset.trajectoryKey)});
     stream.querySelectorAll('details.tool-card[open]').forEach(d=>{if(d.dataset.tcKey)openDetails.add(d.dataset.tcKey)});
   }
   const nearBottom=sessionSwitched||(stream.scrollHeight-stream.scrollTop-stream.clientHeight)<80;
@@ -2533,7 +2534,10 @@ function renderAgentSession(sess){
       +'</div></div>';
   }else{
     stream.innerHTML=msgs.map((m,mIdx)=>{
-      const tcHtml=(m.tool_calls||[]).length?'<div class="tool-list">'+(m.tool_calls||[]).map((tc,tcIdx)=>{
+      const calls=m.tool_calls||[];
+      const trajectoryKey=String(mIdx);
+      const trajectoryOpen=openTrajectories.has(trajectoryKey)?' open':'';
+      const tcHtml=calls.length?'<details class="tool-trajectory" data-trajectory-key="'+trajectoryKey+'"'+trajectoryOpen+'><summary>'+calls.length+' Tool calls</summary><div class="tool-list">'+calls.map((tc,tcIdx)=>{
         const tcKey=mIdx+':'+tcIdx;
         const dur=tc.duration_ms!=null?(' · '+tc.duration_ms+' ms'):'';
         const cmdLabel=tc.command||(tc.args&&tc.args.command)||tc.name;
@@ -2545,8 +2549,8 @@ function renderAgentSession(sess){
         const isOpen=openDetails.has(tcKey)?' open':'';
         return '<details class="tool-card" data-tc-key="'+tcKey+'"'+isOpen+'><summary><span><code>'+esc(cmdLabel)+'</code> <span class="badge '+esc(tc.mode)+'">'+esc(modeText)+'</span></span><span class="badge '+esc(tc.status)+'">'+esc(tc.status)+esc(dur)+'</span></summary>'
           +'<div class="tool-card-body"><b>Command:</b>\n'+esc(argsStr)+(fmtOut.preview?'\n\n<b>Output:</b>\n<span class="tool-output-text">'+esc(fmtOut.preview)+'</span>'+expandBtn:'')+'</div></details>';
-      }).join('')+'</div>':'';
-      const body=m.content?(m.role==='assistant'?'<div class="md-body">'+renderMarkdown(m.content)+'</div>':esc(m.content)):(m.tool_calls&&m.tool_calls.length?'<span class="small muted">Running tool calls …</span>':'');
+      }).join('')+'</div></details>':'';
+      const body=m.content?(m.role==='assistant'?'<div class="md-body">'+renderMarkdown(m.content)+'</div>':esc(m.content)):'';
       return '<div class="agent-msg '+esc(m.role)+'">'+body+tcHtml+(m.model?'<div class="agent-meta">'+esc(m.model)+(m.latency_ms!=null?' · '+m.latency_ms+' ms':'')+'</div>':'')+'</div>';
     }).join('');
     if(nearBottom)stream.scrollTop=stream.scrollHeight;

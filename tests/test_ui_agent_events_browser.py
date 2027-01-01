@@ -24,7 +24,10 @@ def test_waiting_agent_wakes_in_drawer_and_can_be_stopped():
                 "base_url":"http://localhost:9000/v1","model":"test","auth":{}}
     session = {"id":sid,"title":"Training","created_at":time.time(),"updated_at":time.time(),
                "provider":"mock","autonomy_mode":"ask","status":"waiting_for_jobs","error":None,
-               "messages":[{"role":"user","content":"Train and report on completion","tool_calls":[]}],
+               "messages":[{"role":"user","content":"Train and report on completion","tool_calls":[]},
+                           {"role":"assistant","content":"","tool_calls":[
+                               {"id":"tc-1","name":"tns","args":{"command":"tns status"},"mode":"read","status":"done","duration_ms":9,"result":{"ok":True}},
+                               {"id":"tc-2","name":"tns","args":{"command":"tns graph status"},"mode":"read","status":"done","duration_ms":7,"result":{"ready":True}}]}],
                "pending_approval":None,
                "job_wake":{"enabled":True,"suspended":False,"auto_turns":0,
                             "pending":[{"event_id":"training-42","kind":"training","job_id":"j-42","run_id":"run-42",
@@ -74,6 +77,31 @@ def test_waiting_agent_wakes_in_drawer_and_can_be_stopped():
             page.locator("#agent-toggle").click()
             page.wait_for_function("document.getElementById('agent-turn-state').textContent.toLowerCase().includes('wait')")
             assert page.locator("#agent-stop").is_visible()
+            # Only the count is exposed until the operator explicitly expands.
+            trajectory=page.locator("details.tool-trajectory")
+            summary=trajectory.locator(":scope > summary")
+            assert summary.inner_text()=="2 Tool calls"
+            assert not trajectory.locator(".tool-card").first.is_visible()
+            assert not trajectory.evaluate("el => el.open")
+            summary.click()
+            assert trajectory.locator(".tool-card").count()==2
+            assert trajectory.locator(".tool-card").first.is_visible()
+            trajectory.locator(".tool-card summary").first.click()
+            assert trajectory.locator(".tool-card-body").first.is_visible()
+            # Live polling must keep the group and detailed result open, while
+            # updating the count when another actual call arrives.
+            session["messages"][-1]["tool_calls"].append(
+                {"id":"tc-3","name":"tns","args":{"command":"tns metrics"},"mode":"read","status":"running"})
+            session["updated_at"]=time.time()
+            page.wait_for_function("document.querySelector('.tool-trajectory > summary').textContent === '3 Tool calls'")
+            assert trajectory.locator(".tool-card").first.is_visible()
+            assert trajectory.locator(".tool-card-body").first.is_visible()
+            summary.click()
+            assert not trajectory.locator(".tool-card").first.is_visible()
+            session["messages"][-1]["tool_calls"][-1].update(status="done",result={"ok":True})
+            session["updated_at"]=time.time()
+            page.wait_for_function("document.querySelectorAll('.tool-trajectory .badge.done').length === 3")
+            assert not trajectory.locator(".tool-card").first.is_visible()
             # No manual refresh/new prompt: a terminal status and assistant reply
             # arrive via the session polling already started in waiting state.
             session.update(status="idle",updated_at=time.time())

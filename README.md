@@ -54,7 +54,7 @@ CPU is the baseline. CUDA, ROCm, XPU and MPS depend on a working compatible inst
 | **Custom nodes** | Local SDK package creation, source/manifest/example editing, validation and explicit trust status. |
 | **Settings** | Providers, Agent, MCP, Workspace tools (saved runs and compatibility editors). |
 
-Agent and Log console are separate sidebar drawers. The Graph is the default production workspace for a coordinator, not an experimental mode. The classic editors remain accessible as compatibility tools rather than the primary training workflow.
+Agent and Log console are separate sidebar drawers. Tool call groups are collapsed by default; their count is visible and clicking it reveals the existing detailed tool traces. The Graph is the default production workspace for a coordinator, not an experimental mode. The classic editors remain accessible as compatibility tools rather than the primary training workflow.
 
 ### First workflow
 
