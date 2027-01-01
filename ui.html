@@ -632,7 +632,7 @@
 <section class="page" id="page-settings" hidden>
 <article class="card graph-settings-card">
   <div class="cardhead"><div><h2>Interface &amp; experimental features</h2><p class="small muted">Classic training and inference remain available and unchanged.</p></div><span class="pill" id="graph-mode-pill">Loading…</span></div>
-  <div class="graph-setting-row"><div><strong>Graph Mode</strong><p class="small muted">Open the experimental workflow canvas for shared visual and agent editing. Saving a graph does not execute training or Python.</p></div><label class="infer-switch"><input id="graph-mode-enabled" type="checkbox" role="switch" aria-label="Enable Graph Mode" disabled><span aria-hidden="true"></span></label></div>
+  <div class="graph-setting-row"><div><strong>Graph Mode</strong><p class="small muted">Open the experimental workflow canvas for native training pipelines and shared visual/agent editing. Run starts only validated native operations.</p></div><label class="infer-switch"><input id="graph-mode-enabled" type="checkbox" role="switch" aria-label="Enable Graph Mode" disabled><span aria-hidden="true"></span></label></div>
   <div class="controls"><button id="graph-open" type="button" class="subtle" data-page="graph" hidden>Open Graph Workspace</button><span id="graph-mode-status" class="small muted" role="status"></span></div>
 </article>
 <h2 class="settings-section-heading">Agent configuration</h2>
@@ -804,6 +804,7 @@
       <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
     </div>
     <button id="graph-plus" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Add node or open workflow actions">+</button>
+    <button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶ Run</button>
     <div id="graph-palette" class="graph-palette graph-popover" hidden aria-label="Node library">
       <div class="graph-popover-head"><h3>Node library</h3><button type="button" id="graph-palette-close" class="subtle" aria-label="Close library">×</button></div>
       <details class="graph-actions"><summary>Workflow actions</summary>
@@ -814,7 +815,8 @@
         <label>Workflow <input id="graph-name" maxlength="120" type="text" value="Untitled workflow" aria-label="Workflow name" disabled></label>
         <div class="controls"><button id="graph-import" type="button" class="subtle">Import JSON</button><input id="graph-import-file" type="file" accept=".json,application/json" hidden><button id="graph-export" type="button" class="subtle">Export JSON</button><button id="graph-reload" type="button" class="subtle">Reload</button><button id="graph-save" type="button" class="primary" disabled>Apply graph</button></div>
         <details class="graph-diagnostics"><summary>Validation <span id="graph-diag-count" class="pill">–</span></summary><div id="graph-diagnostic-list" class="small muted">Apply the graph to validate its structure.</div></details>
-        <p class="small muted">Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Design only; Python code is not executed.</p>
+        <button id="graph-preflight" type="button" class="subtle">Validate execution</button>
+        <p class="small muted">Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Native operations run through the worker scheduler. Custom Python source remains design-only.</p>
       </details>
       <input id="graph-search" type="search" placeholder="Search generated nodes" aria-label="Search nodes">
       <div id="graph-palette-list"></div>

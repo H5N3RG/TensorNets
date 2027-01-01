@@ -7,6 +7,8 @@ from pathlib import Path
 from flask import request
 from corpus_builder import atomic_json
 import nodetorch
+import nodetorch_ops
+import server_graph_runtime
 import server_auth
 import server_state as state
 
@@ -54,14 +56,18 @@ def _legacy(graph):
     return result
 
 
-def response(doc, graph, *, view="full", node=None, definition=None):
+def response(doc, graph, *, view="full", node=None, definition=None, core_operation=None):
     wid = doc["active"]
     info = {"enabled": doc["enabled"], "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
             "workflow_id": wid, "workflows": _list(doc),
-            "execution_supported": False, "name": graph["name"],
+            "execution_supported": True, "name": graph["name"],
             "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
     if view in ("status", "workflows"):
         return info
+    if core_operation is not None:
+        spec=nodetorch_ops.catalog().get(core_operation)
+        if spec is None:raise ValueError("Unknown native operation")
+        return {**info,"operation":core_operation,"contract":spec}
     if definition is not None:
         d=nodetorch.library_catalog(graph).get(definition)
         if d is None:raise ValueError("Unknown definition ID")
@@ -74,10 +80,11 @@ def response(doc, graph, *, view="full", node=None, definition=None):
         return {**info, "node": selected, "ports": {"inputs": inputs, "outputs": outputs},
                 "edges": [e for e in graph["edges"] if node in (e["from"]["node"], e["to"]["node"])]}
     if view == "summary":
-        return {**info, "nodes": [{k: n[k] for k in ("id", "kind", "label", "x", "y")} for n in graph["nodes"]], "edges": graph["edges"], "definitions": [{k:d[k] for k in ("id","label","entrypoint")} for d in graph["library"]]}
+        return {**info, "nodes": [{k: n[k] for k in ("id", "kind", "label", "x", "y", "operation") if k in n} for n in graph["nodes"]], "edges": graph["edges"], "definitions": [{k:d[k] for k in ("id","label","entrypoint")} for d in graph["library"]],
+                "core_operations":list(nodetorch_ops.CORE)}
     if view != "full":
         raise ValueError("Invalid graph view")
-    return {**info, "graph": graph, "catalog": nodetorch.library_catalog(graph),
+    return {**info, "graph": graph, "catalog": nodetorch.library_catalog(graph),"core_catalog":nodetorch_ops.catalog(),
             "legacy_ports": _legacy(graph), "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
 
 
@@ -86,11 +93,34 @@ def api():
     if err:
         return err
     try:
+        if request.method=="GET" and request.args.get("view")=="run":
+            with state.lock:wid=_read()["active"]
+            return server_auth.json_response({"run":server_graph_runtime.latest(wid)})
+        if request.method=="POST":
+            if request.content_length is not None and request.content_length > 5 * 1024**2:
+                return server_auth.json_response({"error":"Graph request too large"},code=413)
+            d=request.get_json(force=True)
+            if isinstance(d,dict) and d.get("action") in ("preflight","run"):
+                if set(d)-{"action","revision","graph"} or (d["action"]=="run" and "graph" in d):
+                    raise ValueError("Run requires a saved workflow revision")
+                with state.lock:
+                    doc=_read();wid=doc["active"];graph=nodetorch.validate(doc["workflows"][wid])[0]
+                    rev=_revision(wid,graph)
+                    if d["action"]=="preflight" and not doc["enabled"]:
+                        return server_auth.json_response({"ready":False,"errors":[{"node":"","message":"Enable Graph Mode first"}]})
+                    if not doc["enabled"] or (d["action"]=="run" and d.get("revision")!=rev) or ("revision" in d and d["revision"]!=rev):
+                        return server_auth.json_response({"error":"Enable Graph Mode and reload the saved revision"},code=409)
+                if d["action"]=="preflight":
+                    result=server_graph_runtime.compile_graph(d.get("graph",graph))
+                else:result=server_graph_runtime.start(graph,wid,rev)
+                if not result["ready"] and d["action"]=="run":
+                    return server_auth.json_response({**result,"error":"Graph blocked: "+"; ".join(x["message"] for x in result["errors"])},code=409)
+                return server_auth.json_response(result)
         with state.lock:
             doc = _read()
             graph = nodetorch.validate(doc["workflows"][doc["active"]])[0]
             if request.method == "GET":
-                return server_auth.json_response(response(doc, graph, view=request.args.get("view", "full"), node=request.args.get("node"), definition=request.args.get("definition")))
+                return server_auth.json_response(response(doc, graph, view=request.args.get("view", "full"), node=request.args.get("node"), definition=request.args.get("definition"),core_operation=request.args.get("core")))
             if request.content_length is not None and request.content_length > 5 * 1024**2:
                 return server_auth.json_response({"error": "Graph request too large"}, code=413)
             d = request.get_json(force=True)
@@ -135,5 +165,5 @@ def api():
             result = response(doc, graph, view=request.args.get("view", "status"))
             atomic_json(path(), doc)
             return server_auth.json_response(result)
-    except (ValueError, TypeError, KeyError, OSError, RecursionError, OverflowError) as ex:
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, RecursionError, OverflowError) as ex:
         return server_auth.json_response({"error": str(ex)}, code=400)

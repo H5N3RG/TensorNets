@@ -263,7 +263,7 @@ def detect_initial_run():
                 from server_training_config import _data_identity
                 try:
                     pinned=load_run_meta(r["run_id"])
-                    if (pinned.get("posttraining") or pinned.get("imported")) or _data_identity(pinned["training"])!=_data_identity(server_state.settings["training"]):
+                    if (pinned.get("posttraining") or pinned.get("imported") or pinned.get("graph_run")) or _data_identity(pinned["training"])!=_data_identity(server_state.settings["training"]):
                         continue
                     if not run_has_artifacts(run_dir_for(r["run_id"])):
                         continue
@@ -319,7 +319,7 @@ def _create_fresh_run(training, ah):
         "arch_hash": ah,
         "architecture_manifest_sha256":pinned["manifest_sha256"],
         "training": training,
-        "corpus_sha256": corpus_sha256(),
+        "corpus_sha256": corpus_sha256(training),
         "created_at": ts,
     }
     (rdir / "run.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -348,6 +348,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
             raise ValueError(f"Cannot resume unknown run: {rid}") from ex
         except Exception:
             raise ValueError(f"Cannot resume run {rid}: unreadable run metadata")
+        if meta.get("graph_run"):raise ValueError("Graph runs use a pinned optimizer/scheduler and cannot resume through classic training")
         if meta.get("posttraining") or meta.get("imported"):raise ValueError("Use Posttraining Configuration to continue this model; pretraining resume requires a pretraining checkpoint")
         if meta["arch_hash"] != ah:
             raise ValueError(
@@ -365,7 +366,7 @@ def ensure_active_run(*, fresh=False, resume_run_id=None):
     if server_state.active_run_id is not None:
         try:
             meta = load_run_meta(server_state.active_run_id)
-            if meta["arch_hash"] == ah and not meta.get("obsolete_remote_corpus") and not meta.get("posttraining") and not meta.get("imported"):
+            if meta["arch_hash"] == ah and not meta.get("obsolete_remote_corpus") and not meta.get("posttraining") and not meta.get("imported") and not meta.get("graph_run"):
                 rdir = run_dir_for(server_state.active_run_id)
                 rdir.mkdir(parents=True, exist_ok=True)
                 return server_state.active_run_id, rdir, meta["training"]
@@ -403,7 +404,7 @@ def shards(training=None, *, run_dir=None):
     t = training or server_state.settings["training"]
     n = architecture.data_shard_count(t)
     hp = t["hyperparameters"]
-    rdir=run_dir or active_run_dir()
+    rdir=active_run_dir() if run_dir is None else run_dir
     if rdir and (Path(rdir)/"token-preparation.json").is_file():
         import preprocessing,server_corpus,corpus_store
         pinned=token_preparation(t,rdir)
@@ -977,7 +978,7 @@ def stop_training_jobs(node_filter: str = ""):
     }
 
 
-def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
+def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_override=None, graph_context=None, workflow=None):
     """Validate and queue a trunk, expert, baseline, or merge job.
 
     Returns (response_dict, http_status_code). Raises ValueError on invalid input.
@@ -987,7 +988,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     requested = d["type"]
     if not isinstance(requested,str):raise ValueError("Unknown job type")
     typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
-    selected_training=server_state.settings["training"]
+    selected_training=training_override if training_override is not None else server_state.settings["training"]
     if selected_training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
         return {"error":f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}; update dependencies"},409
     current_plan=architecture.manifest_for_training(selected_training)["plan"]
@@ -1012,8 +1013,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             token_preparation(candidate,pinned_dir)
         except (ValueError,OSError) as ex:return {"error":str(ex)},409
     else:
-        if not corpus_ready():return {"error":"Upload a corpus in the panel first"},409
-        shards(selected_training)
+        if not corpus_ready(selected_training):return {"error":"Upload a corpus in the panel first"},409
+        shards(selected_training,run_dir=False if training_override is not None else None)
     if typ == "merge":
         with server_state.lock:
             if not server_state.settings["roles"]["coordinator"]:
@@ -1021,6 +1022,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             if pipeline_id and ((server_state.pipeline or {}).get("id") != pipeline_id or (server_state.pipeline or {}).get("status") != "running"):
                 return {"error": "Pipeline is no longer running"}, 409
             rdir = active_run_dir()
+            if pipeline_id and (server_state.pipeline or {}).get("graph_context") and server_state.active_run_id!=(server_state.pipeline or {}).get("run_id"):
+                return {"error":"Graph run identity changed"},409
             if rdir is None or not (rdir / "trunk.pt").exists():
                 return {"error": "Train the trunk first"}, 409
             if server_state.merge_running or server_state.active or server_state.jobs or server_state.inference_lock.locked():
@@ -1036,6 +1039,9 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
     with server_state.lock:
         if not server_state.settings["roles"]["coordinator"]:
             return {"error": "This instance's coordinator role is disabled"}, 409
+        if graph_context and (server_state.preparing_jobs or server_state.jobs or server_state.active or server_state.merge_running
+                              or (server_state.pipeline or {}).get("status")=="running" or server_state.inference_lock.locked()):
+            return {"error":"Another job started before the graph could be queued"},409
         if typ == "expert":
             rdir = active_run_dir()
             if rdir is None or not (rdir / "trunk.pt").exists():
@@ -1046,7 +1052,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             if name not in server_state.settings["workers"] and name.lower() in ("local","localhost","local worker"):
                 name = server_state.local_worker_name
         else:
-            available = _available_enabled_workers_locked()
+            available = _available_enabled_workers_locked(selected_training,min_protocol=14 if graph_context else 1)
             if not available:
                 return {"error": "No online, enabled, compatible and idle worker available"}, 409
             name = available[0]
@@ -1063,7 +1069,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         import server_corpus
         if name in server_state.active or name in server_state.jobs or server_state.merge_running or server_corpus.worker_busy(name):
             return {"error": "Worker or merge is busy"}, 409
-        t = server_state.settings["training"]
+        classic_before=server_state.settings["training"]
+        t = selected_training if training_override is not None else classic_before
+        if graph_context and server_state.nodes[name].get("protocol",1)<14:
+            return {"error":"Graph training requires worker protocol 14"},409
         if dense != (not t["experts"]):
             return {"error":"Architecture changed during job preparation; retry"},409
         ah = config.arch_hash(t)
@@ -1113,7 +1122,18 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         if new_run_flag and (resume_flag or resume_run_id):
             raise ValueError("Use either 'new_run' or 'resume'/'resume_run_id', not both")
         resumed = False
-        if resume_run_id:
+        if graph_context:
+            if typ!="trunk" or not dense or not new_run_flag or resume_flag or resume_run_id:
+                raise ValueError("Graph training must start a fresh dense run")
+            rid,rdir_active,run_training=_create_fresh_run(t,ah)
+            from corpus_builder import atomic_json
+            raw=json.loads((rdir_active/"run.json").read_text())
+            raw["graph_run"]=graph_context
+            raw["corpus_ref"]=graph_context["dataset_ref"]
+            if graph_context["dataset_ref"].startswith("upload:"):raw["corpus_upload_id"]=graph_context["dataset_ref"]
+            atomic_json(rdir_active/"run.json",raw)
+            atomic_json(rdir_active/"graph-workflow.json",workflow)
+        elif resume_run_id:
             rid, rdir_active, run_training = ensure_active_run(resume_run_id=resume_run_id)
             resumed = True
             server_state.event("Coordinator", f"Resumed existing run {rid}")
@@ -1148,7 +1168,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
         if type(steps) is not int or not 1 <= steps <= 500_000:
             raise ValueError("Steps: 1–500000")
         start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot, "strategy":current_plan["strategy"], "requested_type":requested}
-        record_run_corpus_ref(rdir_active)
+        if not graph_context:record_run_corpus_ref(rdir_active)
         run_training_copy = copy.deepcopy(run_training)
         precision_val = server_state.settings["hardware"].get("precision", "auto")
         prep_key=secrets.token_hex(12)
@@ -1227,6 +1247,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             "artifacts": job_artifacts,
             "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
         }
+        if graph_context:
+            job_payload["graph_recipe"]={k:copy.deepcopy(graph_context[k]) for k in ("optimizer","scheduler")}
         if dataset_manifest is not None:
             job_payload["dataset_manifest"] = dataset_manifest
         if token_product is not None:job_payload["token_preparation"]=token_product
@@ -1235,7 +1257,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
                 return {"error": "This instance's coordinator role is disabled"}, 409
             if pipeline_id and on_queued is None and ((server_state.pipeline or {}).get("id") != pipeline_id or (server_state.pipeline or {}).get("status") != "running"):
                 return {"error": "Pipeline is no longer running"}, 409
-            if server_state.active_run_id != rid or server_state.settings["training"] != t:
+            if server_state.active_run_id != rid or server_state.settings["training"] != classic_before:
                 return {"error": "Configuration changed during job preparation; review and start again"}, 409
             if server_state.settings["workers"].get(name) != pref:
                 return {"error": "Worker assignment changed during job preparation; retry"}, 409
@@ -1267,9 +1289,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None):
             server_state.preparing_jobs.pop(prep_key,None)
 
 
-def _available_enabled_workers_locked():
+def _available_enabled_workers_locked(training=None, *, min_protocol=1):
     """Return enabled, online, idle worker names (caller holds server_state.lock)."""
     now = time.time()
+    t=training if training is not None else server_state.settings["training"]
     out = []
     for wn, pref in server_state.settings.get("workers", {}).items():
         if not pref.get("enabled"):
@@ -1277,7 +1300,7 @@ def _available_enabled_workers_locked():
         roles = server_state.settings["roles"]
         if wn == server_state.local_worker_name and (not roles["worker"] or roles["worker_target"] != "local" or server_state.inference_lock.locked()):
             continue
-        experts = server_state.settings["training"]["experts"]
+        experts = t["experts"]
         if experts and (type(pref.get("slot")) is not int or not 0 <= pref["slot"] < len(experts)):
             continue
         node_info = server_state.nodes.get(wn)
@@ -1286,7 +1309,7 @@ def _available_enabled_workers_locked():
         import server_corpus
         if wn in server_state.active or wn in server_state.jobs or server_corpus.worker_busy(wn):
             continue
-        t=server_state.settings["training"]
+        if node_info.get("protocol",1)<min_protocol:continue
         if core.model_backends.worker_error(t,node_info):continue
         if not t["experts"] and node_info.get("protocol",1)<7:
             continue
@@ -1370,7 +1393,7 @@ def _dispatch_pipeline_experts():
     return dispatched
 
 
-def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=None, no_merge=False, experts_only=False):
+def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=None, no_merge=False, experts_only=False, training_override=None, graph_context=None, workflow=None, worker=None):
     """Start an automated training pipeline (trunk -> all experts -> merge, or experts_only)."""
     with server_state.lock:
         if not server_state.settings["roles"]["coordinator"]:
@@ -1380,10 +1403,13 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             raise RuntimeError("A training pipeline is already running. Wait for it or run 'tns stop' first.")
         if server_state.merge_running or server_state.active or server_state.jobs:
             raise RuntimeError("Jobs or merge are currently running. Wait or run 'tns stop' before starting a pipeline.")
-        free_workers = _available_enabled_workers_locked()
+        selected=training_override if training_override is not None else server_state.settings["training"]
+        if graph_context and (server_state.preparing_jobs or server_state.inference_lock.locked()):raise RuntimeError("Wait for active jobs or inference")
+        free_workers = _available_enabled_workers_locked(selected,min_protocol=14 if graph_context else 1)
+        if worker:free_workers=[n for n in free_workers if n==worker]
         if not free_workers:
             raise ValueError("No online enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
-        partition=architecture.manifest_for_training(server_state.settings["training"])["plan"]
+        partition=architecture.manifest_for_training(selected)["plan"]
         slots=[st["slot"] for st in partition["stages"] if st["type"]=="expert"]
         n_exp=len(slots)
         if experts_only and not slots:raise ValueError("Native dense has no expert stages")
@@ -1407,7 +1433,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
                 "completed_stages": [],
                 "remaining_experts":list(slots),
                 "partition_strategy":partition["strategy"],
-                "partition_manifest_sha256":architecture.manifest_for_training(server_state.settings["training"])["manifest_sha256"],
+                "partition_manifest_sha256":architecture.manifest_for_training(selected)["manifest_sha256"],
                 "dispatched_experts": {},
                 "no_merge": True,
                 "steps": int(steps) if steps is not None else None,
@@ -1446,7 +1472,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             "completed_stages": [],
             "remaining_experts":list(slots),
             "partition_strategy":partition["strategy"],
-            "partition_manifest_sha256":architecture.manifest_for_training(server_state.settings["training"])["manifest_sha256"],
+            "partition_manifest_sha256":architecture.manifest_for_training(selected)["manifest_sha256"],
             "dispatched_experts": {},
             "no_merge": bool(no_merge or not any(st["type"]=="merge" for st in partition["stages"])),
             "steps": int(steps) if steps is not None else None,
@@ -1458,7 +1484,11 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             "error": None,
         }
 
-    body, code = enqueue_training_job(trunk_payload, pipeline_id=pid, on_queued=_install_pipeline)
+        if graph_context:
+            server_state.pipeline["graph_context"]=graph_context
+
+    body, code = enqueue_training_job(trunk_payload, pipeline_id=pid, on_queued=_install_pipeline,
+        training_override=training_override,graph_context=graph_context,workflow=workflow)
     if code >= 400:
         raise RuntimeError(body.get("error", f"Failed to start trunk ({code})"))
     rid = body.get("run_id")
@@ -1537,7 +1567,8 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
     if dispatch_experts:
         _dispatch_pipeline_experts()
     elif trigger_merge:
-        body, code = enqueue_training_job({"type": "merge"}, pipeline_id=pipe["id"])
+        pinned_training=load_run_meta(pipe["run_id"])["training"] if pipe.get("graph_context") else None
+        body, code = enqueue_training_job({"type": "merge"}, pipeline_id=pipe["id"],training_override=pinned_training)
         if code >= 400:
             err = body.get("error", f"Failed to start merge ({code})")
             with server_state.lock:

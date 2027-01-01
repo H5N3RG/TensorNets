@@ -86,3 +86,16 @@
 @media(max-width:660px){.graph-breadcrumb{right:12px}.graph-map{bottom:52px}}
 
 @media(min-width:850px){.graph-editor:has(.graph-inspector:not([hidden])) .graph-map{right:320px}}
+
+#graph-run{position:absolute;top:17px;left:67px;height:42px;padding:0 12px;z-index:5;font-size:13px;border-radius:12px}
+.graph-breadcrumb{left:155px}
+#graph-palette-list button[data-core]{display:block;text-align:left;width:100%;margin-bottom:5px}
+.graph-node.invalid{border:2px solid #d34b4b!important}
+.graph-node.executing{outline:2px solid var(--accent);outline-offset:3px}
+.graph-node.done .graph-node-head{box-shadow:inset 4px 0 var(--accent)}
+.graph-port.incompatible{opacity:.35}
+.graph-core-field{display:block;width:100%}
+.graph-inspector select{width:100%;min-width:0}
+.graph-node-error{font-size:11px;color:#c53d3d;padding:5px;overflow-wrap:anywhere}
+
+.graph-node-progress{font-size:11px;padding:5px 8px;color:var(--accent);border-top:1px solid var(--line);overflow-wrap:anywhere}

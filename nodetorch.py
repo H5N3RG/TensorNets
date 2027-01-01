@@ -1,8 +1,7 @@
-"""NodeTorch v0: declarative, editable workflow IR. No Python execution.
+"""Node workflow IR: declarative, editable and typed. No custom Python execution.
 
 The same graph document is consumed by the canvas and the agent. Nodes describe
-pipeline-level operations rather than individual tensors. An eventual executor
-can compile validated graph revisions into plans; saving one does not train.
+pipeline-level operations rather than individual tensors. Native operations compile into a validated worker pipeline; saving alone does not train.
 """
 import ast
 import copy
@@ -10,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+from nodetorch_ops import CORE
 
 SCHEMA = 1
 MAX_BYTES = 2 * 1024**2
@@ -165,6 +165,9 @@ def instantiate(definition, node_id, x=40, y=40):
 
 
 def ports(node):
+    if node["kind"] == "core":
+        spec=CORE[node["operation"]]
+        return spec["inputs"],spec["outputs"]
     if node["kind"] == "python":
         return node["inputs"], node["outputs"]
     if node["kind"] == "boundary_in":
@@ -183,11 +186,13 @@ def _node(raw, depth=0):
     if not isinstance(raw, dict):
         raise ValueError("Node must be an object")
     kind = raw.get("kind")
-    if not isinstance(kind, str) or kind not in (*LEGACY_CATALOG, "subgraph", *BOUNDARIES):
+    if not isinstance(kind, str) or kind not in (*LEGACY_CATALOG, "core", "subgraph", *BOUNDARIES):
         raise ValueError("Unknown node kind")
     keys = {"id", "kind", "label", "x", "y", "params"}
     if kind == "python":
         keys |= {"inputs", "outputs", "code", "definition_id", "entrypoint"}
+    elif kind == "core":
+        keys.add("operation")
     elif kind == "subgraph":
         keys.add("graph")
     elif kind in BOUNDARIES:
@@ -197,6 +202,10 @@ def _node(raw, depth=0):
     if set(raw) - keys:
         raise ValueError("Unknown node fields")
     spec = LEGACY_CATALOG.get(kind, {"label": {"subgraph": "Subgraph", "boundary_in": "Inputs", "boundary_out": "Outputs"}.get(kind), "params": {}})
+    if kind=="core":
+        operation=raw.get("operation")
+        if not isinstance(operation,str) or operation not in CORE:raise ValueError("Unknown core operation")
+        spec=CORE[operation]
     n = {"id": identifier(raw.get("id"), "node ID"), "kind": kind,
          "label": short_text(raw.get("label", spec["label"]), "node label", 120)}
     for k in ("x", "y"):
@@ -221,6 +230,10 @@ def _node(raw, depth=0):
             if not isinstance(raw["entrypoint"], str) or not raw["entrypoint"].isidentifier():
                 raise ValueError("Invalid Python entrypoint")
             n["entrypoint"] = raw["entrypoint"]
+    elif kind == "core":
+        n["operation"]=operation
+        if set(params)-set(spec["params"]):raise ValueError("Unknown core operation parameter")
+        n["params"]={**copy.deepcopy(spec["params"]),**params}
     elif kind == "subgraph":
         n["graph"], _ = validate(raw.get("graph"), depth=depth+1)
     elif kind in BOUNDARIES:
@@ -429,6 +442,9 @@ def apply(graph, operations, *, depth=0, inherited=None):
                 raise ValueError("Unknown definition ID")
             # Existing instances retain pinned code, ports and parameters.
             graph["library"] = [d for d in graph["library"] if d["id"] != did]
+        elif kind == "instantiate_core" and {"op","operation","id"} <= set(op) <= {"op","operation","id","x","y","params"}:
+            if any(n["id"]==op["id"] for n in graph["nodes"]):raise ValueError("Duplicate core node instance")
+            graph["nodes"].append(_node({"id":op["id"],"kind":"core","operation":op["operation"],"x":op.get("x",40),"y":op.get("y",40),"params":op.get("params",{})},depth))
         elif kind == "instantiate" and set(op) <= {"op", "definition_id", "id", "x", "y"} and {"definition_id", "id"} <= set(op):
             d = next((d for d in graph.get("library", []) if d["id"] == op["definition_id"]), None)
             if d is None:

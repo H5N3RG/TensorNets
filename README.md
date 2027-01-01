@@ -753,8 +753,8 @@ open one of the saved workflows, or save the current draft as a separate copy.
 Each workflow has its own revision and graph; switching retains the others.
 The active workflow is shared with the agent.
 
-The internal node core uses a **design-only** shared intermediate representation (IR).
-The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. No predefined operation types are offered; subgraph interfaces are generated from the grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
+The internal node core uses a **shared, revisioned intermediate representation (IR)**. Native operations have an executable typed contract; custom Python source remains inert.
+The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. The library includes native TNS operations and separate user/agent-generated Python definitions; subgraph interfaces are generated from grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
 edit JSON parameters, drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
 custom typed ports and source, import/export a workflow JSON, and explicitly Apply
 to save. Import validates into a draft without replacing the saved workflow. Python code
@@ -766,16 +766,39 @@ connections, deriving typed input and output interface nodes. Open the subgraph
 to edit its contents; the breadcrumb returns to its parent without losing edits.
 Groups can be nested (four levels); a selection that would create a cycle is
 rejected rather than silently altering execution order. Save/export the entire
-workflow, including nested graphs. No graph launches
-training yet; existing validated training controls remain the only execution
-paths.
+workflow, including nested graphs.
+
+**Executable graph (first vertical slice):** Create a Dataset library node, Prepared tokens / tokenizer,
+Causal LM architecture, Optimizer, Learning rate scheduler, Worker delegation,
+Causal LM training and Model output. The optimizer and scheduler variant lists
+are discovered from the installed public PyTorch classes, with incompatible
+closure/sparse/callback-based implementations excluded. Parameters are derived
+from their signatures. Connect the typed ports (or import `samples/graph-dense.json` as an example workflow
+below). Selecting an alternate compatible optimizer/scheduler changes the actual
+worker training loop, not just its label. An already connected input can be
+rewired to a different compatible output.
+
+Run saves a valid draft, checks required inputs, init/exit, data/tokenizer
+identity and optimizer/model lineage (including across nested subgraphs),
+available enabled workers and explicit preprocessing artifacts, and queues
+a real existing dense training pipeline. The selected dataset is resolved
+from the central library, not copied into a second data manager. For BPE or
+acquired data, prepare matching token shards explicitly; this graph release does
+not secretly tokenize at training time. Choose Qwen3 or Native Dense and output
+a checkpoint or evaluated Safetensors. The existing worker and Overview job state,
+run directory, progress logs, event receipt and inference Model Manager are used.
+The run pins the workflow, optimizer, scheduler and training configuration;
+classic training configuration is not rewritten. Update workers to protocol 14.
+Custom arbitrary Python execution, posttraining, multi-trainer graphs and
+FlexOlmo orchestration remain future runtime adapters; invalid or unsupported
+graphs stay editable but do not run. The older UX remains fully available.
 
 The GUI and agent both use the same authenticated `/api/graph` revisioned
 transaction. Clean views refresh when another client saves; a dirty view must
 resolve revision conflicts without overwriting the newer revision. A stale
 revision cannot modify the stored graph. The agent can inspect a single node or
 submit incremental operations, including unrestricted JSON parameters and
-inert Python source; no new parallel training backend or shell is exposed.
+inert Python source and native operation instances; no new parallel training backend or shell is exposed.
 
 ```bash
 tns graph mode on
@@ -785,6 +808,11 @@ tns graph get
 tns graph get --summary
 tns graph get --node my-node
 tns graph get --definition train_model
+tns graph get --core torch-optimizer
+# graph get also exposes core_catalog, including installed Torch variants.
+tns graph preflight --revision <sha-from-get>
+tns graph run --revision <sha-from-get>
+tns graph status
 # Generate a type first, then instantiate it in the same graph transaction.
 # See tns help graph apply for define_python and instantiate JSON shapes.
 tns graph apply --revision <sha-from-get> --json '[{"op":"rename","name":"Experiment"}]'
@@ -796,18 +824,18 @@ tns graph open <workflow-id-from-list>
 tns graph mode off
 ```
 
-The versioned workflow schema is `{schema:1,name,nodes,edges,library}`. The server generates node definitions from arbitrary Python source without executing it. `define_python`, `instantiate`, and `remove_definition` manage reusable node definitions; instances pin their source and parameters independently. `put_node`, `remove_node`,
+The versioned workflow schema is `{schema:1,name,nodes,edges,library}`. The server generates node definitions from arbitrary Python source without executing it. Use instantiate_core to add a native operation from core_catalog. `define_python`, `instantiate`, and `remove_definition` manage reusable node definitions; instances pin their source and parameters independently. `put_node`, `remove_node`,
 `put_edge`, `remove_edge`, `rename`, `replace`, `group` and `edit_subgraph` operate transactionally;
 `tns help graph apply` documents argument shapes. A Python node declares its
 input/output name-to-type mappings and code. Do not put credentials in the workflow;
 its source is data, not an executable permission grant. A future executor must compile a pinned workflow revision
 into isolated, capability-checked tasks using the existing worker scheduler,
-CAS and checkpoint contracts. Named workflows and nested subgraphs are stored and edited now; execution is not yet implemented.
+CAS and checkpoint contracts. Native graph execution is implemented using the existing pipeline; arbitrary Python execution is not yet implemented.
 
 ### Agent command surface
 
-The built-in agent exposes one in-process `tns(command)` tool, with 63 canonical
-commands (29 READ, 34 WRITE/EXTERNAL at registry level) plus 12 compatibility
+The built-in agent exposes one in-process `tns(command)` tool, with 66 canonical
+commands (31 READ, 35 WRITE/EXTERNAL at registry level) plus 12 compatibility
 aliases. Its compact capability index is loaded automatically. Use
 `tns help <topic>` for actual argument grammar, or `tns help <command>` for a
 specific operation. For example, inside the agent:
@@ -830,7 +858,7 @@ protocol differences.
 
 The Agent Harness has a per-chat **Wake on job completion** checkbox (enabled
 by default). When the chat starts training, a full pipeline, merge or a
-distributed corpus build/resume/preparation, posttraining preparation/start or model import/composition, the coordinator returns an execution receipt
+distributed corpus build/resume/preparation, posttraining preparation/start, graph run or model import/composition, the coordinator returns an execution receipt
 with a unique event ID and subscribes the originating session. The model
 yields after the current tool-call block and sleeps during those jobs. A
 full pipeline wakes only on its final outcome, not intermediate expert steps.

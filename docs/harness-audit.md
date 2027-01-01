@@ -1,6 +1,6 @@
 # Agent harness inventory
 
-Current executable registry: 63 canonical commands (29 READ, 34 WRITE),
+Current executable registry: 66 canonical commands (31 READ, 35 WRITE),
 with argument-dependent approvals for unknown inference selectors and external acquisition. Local run-qualified selectors stay READ; remote inference discovery does not imply remote generation.
 
 | Topic | Canonical commands | Count |
@@ -18,7 +18,7 @@ with argument-dependent approvals for unknown inference selectors and external a
 | Web research | web search/read | 2 |
 | Posttraining | posttrain get/config/prepare/cancel/preflight/start | 6 |
 | Model management | model imports/import/adapters/compose/adapter-delete | 5 |
-| Graph | graph get/list/new/open/save-as/mode/apply | 7 |
+| Graph | graph get/list/new/open/save-as/mode/apply/preflight/run/status | 10 |
 
 The model receives one typed function, `tns(command: string)`, with compact
 discovery and scoped help. The corpus acquisition workflow is static,
@@ -48,4 +48,4 @@ Remaining design concerns:
 - Keep remote calls and state-changing operations approval-aware.
 - Avoid expanding discovery or training features before successful native runs.
 
-Graph get/list/new/open/save-as/mode/apply share the authenticated revisioned graph API with Settings and the experimental canvas. Named workflows have independent revisions; grouping and nested edits use the same validated operation contract. The graph contract stores programmatically generated Python definitions, typed declarations and inert source only; it is not an execution escape hatch.
+Graph get/list/new/open/save-as/mode/apply/preflight/run/status share the authenticated revisioned graph API with Settings and the experimental canvas. Named workflows have independent revisions; grouping and nested edits use the same validated operation contract. The graph contract runs validated native dense workflows through the existing worker scheduler (protocol 14); programmatically generated custom Python definitions still store inert source and are not an execution escape hatch.

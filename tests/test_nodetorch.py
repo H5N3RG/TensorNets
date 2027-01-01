@@ -1,4 +1,4 @@
-"""Experimental graph: an authenticated shared draft, never an execution engine."""
+"""Experimental graph: an authenticated shared draft; custom Python is inert."""
 import copy
 import json
 import os
@@ -118,7 +118,7 @@ def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     assert client.get("/api/graph").status_code == 403
     before = copy.deepcopy(server_state.settings)
     start = get()
-    assert not start["enabled"] and not start["execution_supported"] and start["graph"] == nodetorch.empty() and start["catalog"] == {}
+    assert not start["enabled"] and start["execution_supported"] and start["graph"] == nodetorch.empty() and start["catalog"] == {}
     assert not server_nodetorch.path().exists()
     assert post(action="apply", revision=start["revision"], operations=[{"op":"rename","name":"blocked"}]).status_code == 409
     call = lambda cmd: server_agent._agent_tool_tns({"command": cmd})

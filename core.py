@@ -500,7 +500,7 @@ def _cpu_opt_state(opt_state):
 def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
           ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None, precision="fp32",
           grad_accum_steps=1, warmup_steps=0, min_lr_ratio=1.0,
-          resume_meta=None, state_out=None, betas=(0.9,0.999)):
+          resume_meta=None, state_out=None, betas=(0.9,0.999), graph_recipe=None):
     """Train params with optional AMP, Cosine+Warmup LR, Gradient Accumulation, and Resume."""
     params = list(params)
     grad_accum_steps = max(1, int(grad_accum_steps))
@@ -510,7 +510,14 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
     if note:
         print(note, flush=True)
     scaler = make_grad_scaler(dev, precision)
-    opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, betas=betas)
+    scheduler=None
+    if graph_recipe:
+        from nodetorch_ops import make_optimizer,make_scheduler
+        if resume_meta:raise ValueError("Graph optimizer/scheduler resume is not yet supported")
+        opt=make_optimizer(params,graph_recipe["optimizer"])
+        scheduler=make_scheduler(opt,graph_recipe["scheduler"],steps)
+    else:
+        opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, betas=betas)
 
     start_step = 0
     best_val_loss = None
@@ -527,7 +534,7 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
 
     total_steps = start_step + steps
     rng = random.Random(seed + start_step if seed is not None else None) if seed is not None else random.Random()
-    use_schedule = warmup_steps > 0 or min_lr_ratio < 1.0
+    use_schedule = not graph_recipe and (warmup_steps > 0 or min_lr_ratio < 1.0)
     last_loss = None
 
     for step in range(start_step + 1, total_steps + 1):
@@ -555,6 +562,7 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
             if grad_clip and grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(params, grad_clip)
             opt.step()
+        if scheduler is not None:scheduler.step()
         last_loss = accum_loss
         if step % 10 == 0 or step == total_steps:
             report(step, total_steps, accum_loss)

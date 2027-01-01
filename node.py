@@ -27,7 +27,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 13
+PROTOCOL = 14
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -456,7 +456,7 @@ def run(job):
             lr=hp["lr"]["trunk"], size=hp["batch_size"]["trunk"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
-            resume_meta=resume_meta, state_out=train_state, betas=betas,
+            resume_meta=resume_meta, state_out=train_state, betas=betas, graph_recipe=job.get("graph_recipe"),
         )
         if flex:m.seal(flexolmo_backend.calibration_batches(all_train,ctx_len,dev,seed))
     elif t == "expert":

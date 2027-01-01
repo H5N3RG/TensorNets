@@ -883,7 +883,9 @@ class H:
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
                         reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
-                        if candidate.get("type")=="posttrain" and proto<13:
+                        if candidate.get("graph_recipe") and proto<14:
+                            server_state.event(name,"Graph training needs worker protocol 14","WARN")
+                        elif candidate.get("type")=="posttrain" and proto<13:
                             server_state.event(name,"Posttraining needs worker protocol 13","WARN")
                         elif candidate.get("type")=="posttrain" and candidate.get("posttraining",{}).get("update")=="lora" and server_state.nodes[name].get("capabilities",{}).get("peft_version")!="0.22.0":
                             server_state.event(name,"Posttraining LoRA needs PEFT 0.22.0","WARN")

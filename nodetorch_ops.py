@@ -1,0 +1,103 @@
+"""Declarative native operation contracts and installed Torch module families.
+
+Only trusted public Torch constructors are executable. A Python source node is
+still an inert design until an independently isolated execution runtime exists.
+"""
+import copy
+import inspect
+import json
+from functools import lru_cache
+
+GRAPH_PROTOCOL = 14
+CORE = {
+    "tns-dataset": dict(label="Dataset library",category="Data",role="init",inputs={},outputs={"dataset":"DatasetRef"},params={"ref":"","token_budget":80000000,"validation_fraction":0.05,"seed":0,"allow_partial":False}),
+    "tns-tokenizer": dict(label="Prepared tokens / tokenizer",category="Data",role="operation",inputs={"dataset":"DatasetRef"},outputs={"tokens":"TokenDataset","tokenizer":"Tokenizer"},params={"type":"byte","vocab_size":256,"tokenizer_path":""}),
+    "tns-model": dict(label="Causal LM architecture",category="Model",role="operation",inputs={"tokenizer":"Tokenizer"},outputs={"model":"Model"},params={"architecture":"qwen3","d_model":128,"n_layers":2,"n_heads":4,"n_kv_heads":2,"ctx_len":128,"ffn_mult":4,"grad_checkpointing":False}),
+    "torch-optimizer": dict(label="Optimizer",category="Torch",role="operation",inputs={"model":"Model"},outputs={"optimizer":"Optimizer"},params={"implementation":"AdamW","options":{"lr":0.0003}}),
+    "torch-scheduler": dict(label="Learning rate scheduler",category="Torch",role="operation",inputs={"optimizer":"Optimizer"},outputs={"scheduler":"Scheduler"},params={"implementation":"None","options":{}}),
+    "tns-worker": dict(label="Worker delegation",category="Network",role="init",inputs={},outputs={"worker":"Worker"},params={"worker":"auto"}),
+    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","worker":"Worker"},outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
+    "tns-export": dict(label="Model output",category="Output",role="exit",inputs={"checkpoint":"Checkpoint"},outputs={},params={"format":"safetensors"}),
+}
+
+# Exceptions are capability constraints, not a menu of optimizer names. These
+# need closures, sparse parameters, arbitrary callbacks, metrics, or nested
+# scheduler objects, which the causal-LM step contract does not supply.
+_EXCLUDED_OPTIMIZERS = {"LBFGS", "SparseAdam", "Muon"}
+_EXCLUDED_SCHEDULERS = {"LambdaLR","MultiplicativeLR","ReduceLROnPlateau",
+                        "SequentialLR","ChainedScheduler","SWALR","CyclicLR"}
+
+@lru_cache(maxsize=2)
+def family(kind):
+    import torch
+    if kind=="optimizer":
+        module, base, skip, first = torch.optim, torch.optim.Optimizer, _EXCLUDED_OPTIMIZERS, "params"
+    elif kind=="scheduler":
+        module, base, skip, first = torch.optim.lr_scheduler, torch.optim.lr_scheduler.LRScheduler, _EXCLUDED_SCHEDULERS, "optimizer"
+    else: raise ValueError("Unknown Torch family")
+    rows={}
+    if kind=="scheduler":rows["None"]={"defaults":{},"required":[],"parameters":[]}
+    for name,obj in sorted(vars(module).items()):
+        if name.startswith("_") or name in skip or obj is base or not inspect.isclass(obj) or not issubclass(obj,base):
+            continue
+        if not obj.__module__.startswith("torch.optim"):continue
+        try:
+            sig=inspect.signature(obj)
+            step=inspect.signature(obj.step)
+            if any(p.default is inspect.Parameter.empty and p.name not in ("self",) and p.kind not in (p.VAR_KEYWORD,p.VAR_POSITIONAL) for p in step.parameters.values()):
+                continue
+            defaults,required,parameters={},[],[]
+            for p in sig.parameters.values():
+                if p.name==first or p.kind in (p.VAR_KEYWORD,p.VAR_POSITIONAL):continue
+                if p.name in ("last_epoch","differentiable"):continue
+                parameters.append(p.name)
+                if p.default is p.empty:required.append(p.name)
+                else:
+                    try:defaults[p.name]=json.loads(json.dumps(p.default,allow_nan=False))
+                    except (ValueError,TypeError):pass
+            rows[name]={"defaults":defaults,"required":required,"parameters":parameters}
+        except (ValueError,TypeError):continue
+    return rows
+
+def catalog():
+    out=copy.deepcopy(CORE)
+    for op, kind in (("torch-optimizer","optimizer"),("torch-scheduler","scheduler")):
+        out[op]["variants"]=family(kind)
+    return out
+
+def make_optimizer(params, spec):
+    import torch
+    name=spec.get("implementation");options=spec.get("options")
+    row=family("optimizer").get(name)
+    if row is None or not isinstance(options,dict) or set(options)-set(row["parameters"]):
+        raise ValueError("Unsupported optimizer or optimizer parameters")
+    if set(row["required"])-set(options):raise ValueError("Missing optimizer parameters: "+", ".join(sorted(set(row["required"])-set(options))))
+    return getattr(torch.optim,name)(params,**options)
+
+def make_scheduler(opt, spec, steps):
+    import torch
+    name=spec.get("implementation");options=spec.get("options")
+    row=family("scheduler").get(name)
+    if row is None or not isinstance(options,dict) or set(options)-set(row["parameters"]):
+        raise ValueError("Unsupported scheduler or scheduler parameters")
+    if name=="None":return None
+    options=dict(options)
+    if name=="OneCycleLR":options.setdefault("total_steps",steps)
+    if set(row["required"])-set(options):raise ValueError("Missing scheduler parameters: "+", ".join(sorted(set(row["required"])-set(options))))
+    return getattr(torch.optim.lr_scheduler,name)(opt,**options)
+
+def probe(optimizer,scheduler,steps):
+    import torch
+    parameter=torch.nn.Parameter(torch.ones(2))
+    try:opt=make_optimizer([parameter],optimizer)
+    except Exception as ex:raise ValueError("Optimizer: "+str(ex)) from ex
+    effective={k:opt.param_groups[0][k] for k in ("lr","weight_decay") if k in opt.param_groups[0]}
+    try:sched=make_scheduler(opt,scheduler,steps)
+    except Exception as ex:raise ValueError("Scheduler: "+str(ex)) from ex
+    parameter.grad=torch.ones_like(parameter)
+    try:opt.step()
+    except Exception as ex:raise ValueError("Optimizer: "+str(ex)) from ex
+    try:
+        if sched:sched.step()
+    except Exception as ex:raise ValueError("Scheduler: "+str(ex)) from ex
+    return effective
