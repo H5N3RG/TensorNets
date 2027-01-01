@@ -69,7 +69,11 @@
 .graph-inspector-connections{margin-top:16px!important}.graph-connection-row{padding:7px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}.graph-connection-row button{align-self:flex-end;padding:4px 8px;font-size:11px}
 @media(max-width:660px){.graph-inspector{top:68px;max-width:calc(100% - 34px)}#graph-status{max-width:50%;font-size:10px}}
 
-.graph-library-row{display:flex;gap:4px;align-items:center}.graph-library-row button:first-child{flex:1;min-width:0}.graph-library-row button:last-child{width:auto;padding:6px 9px;flex:none}
+/* Scope the two controls separately so the full-width palette button rule
+   cannot stretch a delete control to the entire row. */
+.graph-library-row{display:flex;gap:6px;align-items:center;width:100%;min-width:0;margin-bottom:5px}
+#graph-palette-list .graph-library-row button[data-kind]{flex:1 1 0;min-width:0;width:auto;margin:0;overflow-wrap:anywhere}
+#graph-palette-list .graph-library-row button:last-child{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;min-width:34px;margin:0;padding:0;text-align:center;line-height:1;font-size:16px;border-radius:8px}
 
 /* Navigation is text-only unless a graph moves outside the viewport. */
 .graph-breadcrumb{position:absolute;top:21px;left:71px;right:330px;display:flex;align-items:center;gap:4px;z-index:4;font-size:12px;flex-wrap:wrap;color:var(--muted)}
