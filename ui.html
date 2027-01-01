@@ -360,6 +360,7 @@
           <label class="field">Context length<input id="prep-context" type="number" min="8" max="32768" value="128"></label>
           <label class="field" id="prep-specialist-field">FlexOlmo specialist count (0 for Dense)<input id="prep-specialists" type="number" min="0" max="64" step="1" value="0"><span class="small muted">For FlexOlmo, match the graph model’s specialist count. Preparation creates the reference-training data shard and each specialist’s data shard.</span></label>
           <label class="field">Token budget<input id="prep-token-budget" type="number" min="1024" step="1" value="80000000"></label>
+          <label class="field" id="prep-budget-mode-field">Budget behavior<select id="prep-budget-mode"><option value="up_to">Up to budget (use available valid tokens)</option><option value="exact">Require exact budget</option></select></label>
           <label class="field">Validation fraction<input id="prep-validation" type="number" min="0.01" max="0.95" step="0.01" value="0.05"></label>
           <label class="field">Split seed<input id="prep-seed" type="number" min="0" step="1" value="0"></label>
           <label><input id="prep-allow-partial" type="checkbox"> Allow available partial acquisition</label>
@@ -375,7 +376,7 @@
     <div class="dataset-pane">
       <h3>Preparation status</h3><p class="small status-text" id="prep-status" role="status">Select a dataset and recipe.</p>
       <progress id="prep-progress" max="1" value="0" hidden></progress>
-      <p class="small muted" id="prep-graph-hint">DatasetRef, budget, split and seed go to the Dataset library node. Tokenizer and context must match the downstream graph.</p>
+      <p class="small muted" id="prep-graph-hint">A completed recipe can be loaded in Graph as one exact prepared dataset and tokenizer.</p>
       <div class="dataset-section-divider"><h3>Saved recipes for this dataset</h3><div id="prep-variants" class="data-source-list" aria-label="Saved preparation recipes"><p class="small muted">No dataset selected.</p></div></div>
     </div>
   </div>
@@ -499,6 +500,7 @@
   <div id="data-remote-budget" hidden>
     <div class="grid">
       <label class="field">Training token budget (millions)<input id="corpus-budget-m" type="number" min="0.001024" step="any" value="80"></label>
+      <label class="field">Budget behavior<select id="data-budget-mode"><option value="up_to">Up to budget</option><option value="exact">Require exact budget</option></select></label>
     </div>
     <p id="data-budget-estimate" class="small muted"></p>
     <label class="small" id="cb-partial-label" hidden><input id="cb-partial" type="checkbox"> Allow underfilled prepared dataset</label>
@@ -549,6 +551,7 @@
         <label class="field">Dataset from Training Data<select id="post-dataset" data-post="dataset" required></select></label>
         <div class="grid">
           <label class="field">Token budget<input id="post-token_budget" data-post="token_budget" type="number" min="1024" step="1"></label>
+          <label class="field" id="post-budget-mode-field">Budget behavior<select id="post-token_budget_mode" data-post="token_budget_mode"><option value="up_to">Up to budget</option><option value="exact">Require exact budget</option></select></label>
           <label class="field">Validation fraction<input id="post-val_ratio" data-post="val_ratio" type="number" min="0.01" max="0.95" step="any"></label>
           <label class="field">Seed<input id="post-seed" data-post="seed" type="number" min="0"></label>
           <label><input id="post-allow_partial" data-post="allow_partial" type="checkbox"> Use available partial acquisition</label>

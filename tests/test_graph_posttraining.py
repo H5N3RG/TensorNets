@@ -56,7 +56,8 @@ def test_real_posttraining_graph(tmp_path,monkeypatch,objective,update):
     server,state,parent,tok,t=setup(tmp_path,monkeypatch)
     # Isolate all monitoring globals as well as worker state.
     for k,v in {'result':{},'curves':{},'worker_errors':{}}.items():monkeypatch.setattr(state,k,v)
-    caps=state.nodes['worker']['capabilities'];caps['protocol']=16;state.nodes['worker']['protocol']=16
+    protocol=18 if objective=='continued' else 16
+    caps=state.nodes['worker']['capabilities'];caps['protocol']=protocol;state.nodes['worker']['protocol']=protocol
     original=(parent/'merged.safetensors').read_bytes();settings=copy.deepcopy(state.settings['training']);old=post.load()
     peer=prepared_peer.Peer('http://127.0.0.1:8700',tmp_path/'worker'/'.tensornets')
     client=server.app.test_client();hdr={'X-Token':state.TOKEN}
@@ -67,12 +68,12 @@ def test_real_posttraining_graph(tmp_path,monkeypatch,objective,update):
             return r.data
     def download(path,out,size):
         raw=invoke(path);assert len(raw)==size;out.write(raw)
-    def poll(protocol=16):
+    def poll(protocol=protocol):
         return json.loads(invoke('/api/poll',{'name':'worker','protocol':protocol,'capabilities':{**caps,'protocol':protocol},'device':'cpu','corpus_peer':peer.advertise()}))
     try:
         g=graph(objective,update)
         plan=runtime.compile_graph(g);assert plan['ready'],plan
-        state.nodes['worker']['protocol']=15;assert not runtime.compile_graph(g)['ready'];state.nodes['worker']['protocol']=16
+        state.nodes['worker']['protocol']=15;assert not runtime.compile_graph(g)['ready'];state.nodes['worker']['protocol']=protocol
         bad=copy.deepcopy(g);bad['edges']=[e for e in bad['edges'] if e['to']['port']!='prepared'];assert not runtime.compile_graph(bad)['ready']
         client.post('/api/graph',headers=hdr,json={'action':'mode','enabled':True})
         before=client.get('/api/graph',headers=hdr).json
@@ -117,8 +118,8 @@ def test_prepare_to_posttrain_chained_from_fresh_pretraining(tmp_path,monkeypatc
     import server_state as state
     from test_graph_execution import setup_graph,graph as pretrain_graph,run_worker_job,start_graph
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
-    state.nodes['graph-worker'].update(protocol=16)
-    state.nodes['graph-worker']['capabilities']['protocol']=16
+    state.nodes['graph-worker'].update(protocol=18)
+    state.nodes['graph-worker']['capabilities']['protocol']=18
     g=pretrain_graph('safetensors');p=graph('continued','full')
     for n in p['nodes']:
         if n['id']=='base':continue
@@ -134,15 +135,15 @@ def test_prepare_to_posttrain_chained_from_fresh_pretraining(tmp_path,monkeypatc
     bad=copy.deepcopy(g);next(n for n in bad['nodes'] if n['id']=='post-prep')['params']['objective']='sft'
     assert not runtime.compile_graph(bad)['ready']
     run=start_graph(client,hdr,g)
-    base_job=run_worker_job(client,hdr,monkeypatch,16)
+    base_job=run_worker_job(client,hdr,monkeypatch,18)
     peer=prepared_peer.Peer('http://127.0.0.1:8700',tmp_path/'worker'/'tns')
-    caps={'protocol':16,'backend':'cpu','transformers_version':'5.27.1'}
+    caps={'protocol':18,'backend':'cpu','transformers_version':'5.27.1'}
     def invoke(path,body=None):
         with client.application.test_client() as c:
             r=c.get(path,headers=hdr) if body is None else c.post(path,headers=hdr,json=body)
             assert r.status_code==200,(path,r.data)
             return r.data
-    def poll():return json.loads(invoke('/api/poll',{'name':'graph-worker','protocol':16,'device':'cpu','capabilities':caps,'corpus_peer':peer.advertise()}))
+    def poll():return json.loads(invoke('/api/poll',{'name':'graph-worker','protocol':18,'device':'cpu','capabilities':caps,'corpus_peer':peer.advertise()}))
     def download(path,out,size):
         data=invoke(path);assert len(data)==size;out.write(data)
     try:

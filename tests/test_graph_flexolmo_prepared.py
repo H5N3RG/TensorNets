@@ -17,6 +17,8 @@ from test_network_rework import isolated_net_server  # noqa:F401
 
 def test_graph_prepared_bpe_flexolmo(workspace,tmp_path,monkeypatch):
     client,hdr=setup_flex(workspace,tmp_path,monkeypatch)
+    for worker in ("graph-worker","second"):
+        state.nodes[worker].update(protocol=18);state.nodes[worker]["capabilities"]["protocol"]=18
     g=prep_graph()
     next(n for n in g["nodes"] if n["id"]=="pool")["params"]["workers"]=["graph-worker","second"]
     peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"worker-a"/".tensornets")

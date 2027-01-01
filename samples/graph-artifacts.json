@@ -5,14 +5,11 @@
     {
       "id": "data",
       "kind": "core",
-      "label": "Dataset library",
+      "label": "Dataset Library · Original",
       "x": 40,
       "y": 40,
       "params": {
         "ref": "sample:starter_corpus",
-        "token_budget": 80000000,
-        "validation_fraction": 0.05,
-        "seed": 0,
         "allow_partial": false
       },
       "operation": "tns-dataset"
@@ -20,14 +17,21 @@
     {
       "id": "tokens",
       "kind": "core",
-      "label": "Prepared tokens / tokenizer",
+      "label": "Prepare Dataset",
       "x": 280,
       "y": 40,
       "params": {
-        "type": "byte",
-        "vocab_size": 256
+        "tokenizer_type": "byte",
+        "vocab_size": 256,
+        "context_length": 64,
+        "specialist_count": 0,
+        "deduplicate": false,
+        "token_budget": 80000000,
+        "token_budget_mode": "up_to",
+        "validation_fraction": 0.05,
+        "seed": 0
       },
-      "operation": "tns-tokenizer"
+      "operation": "tns-prepare-data"
     },
     {
       "id": "model",
@@ -286,6 +290,17 @@
       },
       "to": {
         "node": "distribution",
+        "port": "pool"
+      }
+    },
+    {
+      "id": "edge-prepare-pool",
+      "from": {
+        "node": "pool",
+        "port": "pool"
+      },
+      "to": {
+        "node": "tokens",
         "port": "pool"
       }
     }

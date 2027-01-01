@@ -143,7 +143,7 @@ _DEFAULT_TRAINING = {
         'shards_dir': '',
         'min_bytes': 20001,
         'max_bytes': 50_000_000,
-        'build_id': '', 'tiles': [], 'token_budget': 80_000_000,
+        'build_id': '', 'tiles': [], 'token_budget': 80_000_000, 'token_budget_mode': 'up_to',
     },
 }
 
@@ -546,6 +546,9 @@ def validate_training(raw):
     budget=corpus.get("token_budget",80_000_000)
     if type(budget) is not int or budget<1024:raise ValueError("corpus.token_budget must be at least 1024")
     clean_corpus["token_budget"]=budget
+    mode=corpus.get("token_budget_mode","up_to")
+    if mode not in ("up_to","exact"):raise ValueError("corpus.token_budget_mode must be up_to or exact")
+    clean_corpus["token_budget_mode"]=mode
     if source!="prepared":
         clean_corpus["build_id"]="";clean_corpus["tiles"]=[]
     return {
@@ -1376,7 +1379,8 @@ def schema_fields():
         _field('training.hyperparameters.eval_batch_size', 'integer', 'Evaluation batch size', 'Batch size used during evaluation.', 'advanced', hp['eval_batch_size'], 'hyperparameters', min=1, max=1024),
         _field('training.hyperparameters.seed', 'integer', 'Seed', 'Seeds model initialization, batch sampling and the router for reproducible runs.', 'beginner', hp['seed'], 'hyperparameters', min=0, max=2**31 - 1),
         _field('training.corpus.source', 'choice', 'Corpus source', 'Local upload, file, bundled sample, or activated prepared corpus.', 'advanced', c['source'], 'corpus', choices=['upload', 'path', 'bundled', 'prepared']),
-        _field('training.corpus.token_budget', 'integer', 'Prepared corpus token budget', 'Token count for the selected prepared corpus; independent of acquisition byte budget.', 'advanced', c['token_budget'], 'corpus', min=1024),
+        _field('training.corpus.token_budget', 'integer', 'Token budget', 'Maximum tokens to prepare (or exact count in strict mode); independent of acquisition byte budget.', 'advanced', c['token_budget'], 'corpus', min=1024),
+        _field('training.corpus.token_budget_mode', 'choice', 'Token budget mode', 'Up to: keep valid underfilled shards. Exact: require every requested train/validation quota.', 'advanced', c['token_budget_mode'], 'corpus', choices=['up_to','exact']),
         _field('training.corpus.path', 'string', 'Corpus path', 'Corpus file, relative to the TensorNets directory or absolute.', 'advanced', c['path'], 'corpus', max_length=512),
         _field('training.corpus.shards_dir', 'string', 'Pre-tokenized shards dir', 'Optional directory containing manifest.json and .bin memmap token shards.', 'advanced', c['shards_dir'], 'corpus', max_length=512),
         _field('training.corpus.min_bytes', 'integer', 'Minimum corpus size', 'Smallest accepted corpus in bytes.', 'advanced', c['min_bytes'], 'corpus', min=64, max=500_000_000),

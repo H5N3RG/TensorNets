@@ -20,15 +20,15 @@ from test_network_rework import isolated_net_server  # noqa: F401
 
 def register(name):
     state.settings["workers"][name]={"enabled":True,"slot":None}
-    state.nodes[name]={"device":"cpu","protocol":16,"seen":time.time()+10000,
-                       "capabilities":{"backend":"cpu","protocol":16,"transformers_version":"5.27.1"}}
+    state.nodes[name]={"device":"cpu","protocol":18,"seen":time.time()+10000,
+                       "capabilities":{"backend":"cpu","protocol":18,"transformers_version":"5.27.1"}}
 
 
 def test_preparation_pool_and_flex_shards(workspace,tmp_path,monkeypatch):
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
     register("second-worker")
     register("outside-worker")
-    state.nodes["graph-worker"]["protocol"]=16
+    state.nodes["graph-worker"]["protocol"]=18
     recipe=RECIPE|{"specialist_count":2}
     d,t,objective,seq=server_data.preparation_recipe(recipe)
     assert d["specialist_count"]==2 and architecture.data_shard_count(t)==3 and objective is None
@@ -50,7 +50,7 @@ def test_preparation_pool_and_flex_shards(workspace,tmp_path,monkeypatch):
     outside=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"outside"/".tensornets")
     selected=make_peer(tmp_path)
     try:
-        polled=client.post("/api/poll",headers=hdr,json={"name":"outside-worker","protocol":16,"device":"cpu","capabilities":{"backend":"cpu","protocol":16},"corpus_peer":outside.advertise()})
+        polled=client.post("/api/poll",headers=hdr,json={"name":"outside-worker","protocol":18,"device":"cpu","capabilities":{"backend":"cpu","protocol":18},"corpus_peer":outside.advertise()})
         assert polled.status_code==200 and polled.json["preprocessing_job"] is None,polled.data
         task=finish_preparation(client,hdr,selected,worker="second-worker")
         status=client.post("/api/data/preprocessing",headers=hdr,json={"action":"status","recipe":recipe}).json

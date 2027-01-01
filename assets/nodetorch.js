@@ -544,7 +544,7 @@ window.NodeTorch=(()=>{
   function palette(){
     const box=el('graph-palette-list');box.replaceChildren();
     const q=el('graph-search').value.trim().toLowerCase();
-    const matches=lib=>Object.entries(lib).filter(([kind,spec])=>(kind+' '+spec.label+' '+spec.category).toLowerCase().includes(q));
+    const matches=lib=>Object.entries(lib).filter(([kind,spec])=>!spec.hidden&&!spec.legacy&&(kind+' '+spec.label+' '+spec.category).toLowerCase().includes(q));
     const grouped=entries=>{
       const groups=new Map();
       for(const row of entries){const category=row[1].category;if(!groups.has(category))groups.set(category,[]);groups.get(category).push(row)}
@@ -639,7 +639,7 @@ window.NodeTorch=(()=>{
   }
   // The same type, single-input replacement and acyclic checks govern click,
   // drag and auto-insert. The server independently validates the saved draft.
-  function compatibleTypes(a,b){return a!==undefined&&b!==undefined&&(a===b||a==='any'||b==='any')}
+  function compatibleTypes(a,b){const canonical=x=>({DatasetRef:'RawDataset',TokenDataset:'PreparedDataset'})[x]||x;return a!==undefined&&b!==undefined&&(canonical(a)===canonical(b)||a==='any'||b==='any')}
   function connectionPlan(from,to){
     const src=nodeBy(from.node),dst=nodeBy(to.node);
     if(!src||!dst)return {error:'Connection endpoint no longer exists.'};
@@ -749,6 +749,7 @@ window.NodeTorch=(()=>{
     const expected=portMap(n,dir)[origin.port],ports=dir==='out'?'inputs':'outputs',items=[];
     for(const [native,lib] of [[true,coreCatalog],[false,catalog]]){
       for(const [kind,spec] of Object.entries(lib)){
+        if(spec.hidden||spec.legacy)continue;
         for(const [port,type] of Object.entries(spec[ports]||{})){
           if(compatibleTypes(expected,type))items.push({native,kind,spec,port,type,exact:expected===type})
         }
@@ -967,7 +968,7 @@ window.NodeTorch=(()=>{
       b.classList.toggle('optional',!!optional);
       b.classList.toggle('pending',dir==='out'&&pending?.node===n.id&&pending.port===port);
       b.classList.toggle('connected',dir==='in'&&graph.edges.some(e=>e.to.node===n.id&&e.to.port===port));
-      if(pending&&dir==='in'){const from=nodeBy(pending.node),t=from&&portMap(from,'out')[pending.port];b.classList.toggle('incompatible',n.id===pending.node||(t!==type&&t!=='any'&&type!=='any'))}
+      if(pending&&dir==='in'){const from=nodeBy(pending.node),t=from&&portMap(from,'out')[pending.port];b.classList.toggle('incompatible',n.id===pending.node||!compatibleTypes(t,type))}
       list.append(b)
     }
   }
@@ -1094,6 +1095,9 @@ window.NodeTorch=(()=>{
       return
     }
     for(const [k,v] of Object.entries(p)){
+      if(n.operation==='tns-dataset'&&['token_budget','token_budget_mode','validation_fraction','seed'].includes(k))continue;
+      if(n.operation==='tns-prepared-dataset'&&k==='preparation_sha256')continue;
+      if(n.operation==='tns-posttrain-data'&&p.objective==='sft'&&k==='token_budget_mode')continue;
       if(n.operation==='tns-posttrain-update'&&p.update==='full'&&['rank','alpha','dropout','target_modules'].includes(k))continue;
       if(n.operation==='tns-model'&&p.architecture!=='flexolmo'&&['specialist_count','flex_top_k'].includes(k))continue;
       if(n.operation==='tns-distribution'&&p.strategy!=='flexolmo'&&['reference_worker','expert_workers'].includes(k))continue;
@@ -1103,7 +1107,30 @@ window.NodeTorch=(()=>{
       }
       if(n.operation==='tns-acquire-data'&&p.resume_id&&['source_id','target_bytes','download_bytes','unlimited'].includes(k))continue;
       if(n.operation==='tns-acquire-data'&&p.unlimited&&['target_bytes','download_bytes'].includes(k))continue;
-      if(k==='source_id'&&n.operation==='tns-acquire-data'){
+      if(k==='preparation_id'&&n.operation==='tns-prepared-dataset'){
+        const rows=[];
+        const i=field('Saved prepared dataset',v,x=>{
+          const selected=rows.find(row=>row.id===x);
+          p.preparation_id=x;p.preparation_sha256=selected?.result_sha256||'';
+          mark();render();inspector()
+        },[{value:'',label:'Select verified preparation'}]);
+        api('/api/data/preprocessing?view=library').then(r=>{
+          if(!i.isConnected)return;
+          rows.push(...(r.preparations||[]));
+          for(const row of rows){
+            const r=row.library_recipe||{};
+            const label=(r.ref||'Dataset')+' · '+Number(row.tokens||0).toLocaleString()+' tokens · '+(r.tokenizer_type||'')+' '+(r.vocab_size||'')+' · ctx '+(r.context_length||'?')+' · '+row.id.slice(0,8);
+            const prior=[...i.options].find(o=>o.value===row.id);
+            if(prior)prior.textContent=label;else{const o=make('option',label);o.value=row.id;i.append(o)}
+          }
+          i.value=p.preparation_id
+        }).catch(()=>{});
+        box.append(make('p',p.preparation_sha256?'Pinned preparation SHA-256: '+p.preparation_sha256.slice(0,16)+'…':'The exact saved token shards and their original tokenizer are verified by Preflight.','small muted'));
+      }else if(k==='token_budget_mode'){
+        field('Budget behavior',v,x=>{p[k]=x;mark()},[{value:'up_to',label:'Up to budget'},{value:'exact',label:'Require exact budget'}]);
+      }else if(k==='tokenizer_type'&&n.operation==='tns-prepare-data'){
+        field('Tokenizer',v,x=>{p[k]=x;if(x==='byte')p.vocab_size=256;else if(Number(p.vocab_size)<258)p.vocab_size=8192;mark();render();inspector()},spec.choices?.[k]||['byte','bpe']);
+      }else if(k==='source_id'&&n.operation==='tns-acquire-data'){
         const i=field('Saved dataset source',v,x=>{p[k]=x;mark()},[{value:'',label:'Select source'}]);
         api('/api/data/sources').then(r=>{if(!i.isConnected)return;for(const f of r.sources||[]){if([...i.options].some(o=>o.value===f.id))continue;const o=make('option',f.name||f.id);o.value=f.id;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='resume_id'&&n.operation==='tns-acquire-data'){
@@ -1141,7 +1168,7 @@ window.NodeTorch=(()=>{
         expertWorkersField(box,p,k);
       }else{
         const opts=spec.choices?.[k]||(k==='type'?['byte','bpe']:k==='architecture'?['qwen3','modern']:k==='format'?['safetensors','checkpoint']:null);
-        field(k,v,x=>{p[k]=x;mark();if((k==='update'&&n.operation==='tns-posttrain-update')||k==='architecture'||k==='strategy'){render();inspector()}},opts)
+        field(k,v,x=>{p[k]=x;if(k==='objective'&&x==='sft'&&n.operation==='tns-posttrain-data')p.token_budget_mode='up_to';mark();if((k==='update'&&n.operation==='tns-posttrain-update')||k==='architecture'||k==='strategy'||k==='objective'){render();inspector()}},opts)
       }
     }
   }
@@ -1504,14 +1531,27 @@ window.NodeTorch=(()=>{
     if(!recipe?.ref||recipe.ref==='current')throw Error('Select an exact library dataset.');
     page('graph');await open();
     if(!graph||busy||gesture)throw Error('Graph is busy; try again.');
-    if(graph.nodes.length+(recipe.objective==='pretraining'?2:1)>200)throw Error('Graph node limit reached.');
+    if(graph.nodes.length>=200)throw Error('Graph node limit reached.');
+    if(recipe.objective==='pretraining'&&recipe.preparation_id){
+      const r=await api('/api/data/preprocessing?view=library');
+      const chosen=(r.preparations||[]).find(x=>x.id===recipe.preparation_id);
+      if(!chosen)throw Error('The saved preparation is no longer available. Refresh and prepare again.');
+      const n=add('tns-prepared-dataset',true,{preparation_id:chosen.id,preparation_sha256:chosen.result_sha256});
+      if(!n)throw Error('Could not insert prepared dataset.');
+      msg('Exact prepared dataset and tokenizer added · Ctrl+S to save.');
+      return n.id;
+    }
     const params={};for(const k of Object.keys(coreCatalog['tns-dataset'].params))if(k in recipe)params[k]=recipe[k];
     const n=add('tns-dataset',true,params);if(!n)throw Error('Could not insert dataset.');
     if(recipe.objective==='pretraining'){
-      const t=add('tns-tokenizer',true,{type:recipe.tokenizer_type,vocab_size:recipe.vocab_size});
-      if(t){t.label='Prepared tokens · ctx '+recipe.context_length;graph.edges.push({id:id('edge'),from:{node:n.id,port:'dataset'},to:{node:t.id,port:'dataset'}});mark();render();inspector()}
-      msg('Dataset and tokenizer added · use context '+recipe.context_length+' in the model node · Ctrl+S to save.');
-    }else msg('Dataset added to the draft · Ctrl+S to save.');
+      // An unmaterialized/legacy byte recipe needs an explicit preparation;
+      // never invent a prepared reference or a second tokenizer config.
+      if(graph.nodes.length>=200)throw Error('Graph node limit reached.');
+      const prepare={};for(const k of Object.keys(coreCatalog['tns-prepare-data'].params))if(k in recipe)prepare[k]=recipe[k];
+      const p=add('tns-prepare-data',true,prepare);
+      if(p){graph.edges.push({id:id('edge'),from:{node:n.id,port:'dataset'},to:{node:p.id,port:'dataset'}});mark();render();inspector()}
+      msg('Original dataset and explicit preparation added · Ctrl+S to save.');
+    }else msg('Original dataset added to the draft · Ctrl+S to save.');
     return n.id;
   }
   return {enabled:()=>enabled,open,refresh,closeContext:leaveGraph,resize,addDataset};

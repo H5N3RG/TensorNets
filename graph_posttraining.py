@@ -15,25 +15,24 @@ import server_preprocessing as prep
 import server_state as state
 
 
-def _dataset(ctx,key):
-    link=ctx['links'][key]['dataset']
-    if link[1]!='dataset' or ctx['nodes'][link[0]]['operation']!='tns-dataset':
-        raise ValueError('Connect a Dataset library node')
-    p=ctx['nodes'][link[0]]['params']
-    return dict(dataset=p['ref'],token_budget=p['token_budget'],val_ratio=p['validation_fraction'],seed=p['seed'],allow_partial=p['allow_partial'])
+def _dataset(raw,p):
+    if raw.get("type")!="RawDataset":raise ValueError("Connect an original Dataset Library or Acquire Dataset output")
+    return dict(dataset=raw["ref"],token_budget=p["token_budget"],token_budget_mode=p["token_budget_mode"],
+                val_ratio=p["validation_fraction"],seed=p["seed"],allow_partial=raw["allow_partial"])
 
 
 def _execution(inputs):
     return inputs.get('execution',{'strategy':'single','workers':[]})
 
 
-def _worker(t,d,execution):
+def _worker(t,d,execution,*,preparing=False):
     with state.lock:
         names=ops.context_workers(execution,sorted(state.settings['workers']),state.local_worker_name)
         reasons=[]
         for name in names:
-            if state.nodes.get(name,{}).get('protocol',0)<ops.GRAPH_POSTTRAIN_PROTOCOL:
-                reasons.append(name+': graph posttraining needs protocol 16');continue
+            minimum=max(ops.GRAPH_POSTTRAIN_PROTOCOL,getattr(__import__('preprocessing'),'BUDGET_PROTOCOL',18)) if preparing and d['objective']=='continued' else ops.GRAPH_POSTTRAIN_PROTOCOL
+            if state.nodes.get(name,{}).get('protocol',0)<minimum:
+                reasons.append(name+': graph posttraining needs protocol '+str(minimum));continue
             reason=post.worker_error(name,t,d)
             if not reason:return name
             reasons.append(name+': '+reason)
@@ -71,14 +70,15 @@ def _dataset_identity(d):
 
 def plan_data(ctx,key,inputs):
     base=inputs['base'];p=ctx['nodes'][key]['params']
-    d=post.validate({**_dataset(ctx,key),**p,'base_model':base.get('model_ref','')})
+    raw=inputs['dataset']
+    d=post.validate({**_dataset(raw,p),**{k:p[k] for k in ("objective","sequence_length")},'base_model':base.get('model_ref','')})
     t=_validate_base(base,d)
-    source_identity=_dataset_identity(d)
+    source_identity=None if raw.get("pending") else _dataset_identity(d)
     post.sequence_length(t,d)
-    if base.get('model_ref'):
+    if base.get('model_ref') and not raw.get("pending"):
         _,_,_,t,_=post.training_for(d)
         prep.snapshot(t,d['objective'],post.sequence_length(t,d))
-    execution=_execution(inputs);worker=_worker(t,d,execution)
+    execution=_execution(inputs);worker=_worker(t,d,execution,preparing=True)
     return {'outputs':{'prepared':{'config':d,'base':base,'training':t,'source_identity':source_identity},'model':{'node':key,'type':'Model'}},
             'placement':{'worker':worker,'execution_context':execution}}
 
@@ -124,10 +124,14 @@ def _wait(ex,event):
 def run_data(ex,key,inputs):
     from server_graph_runtime import GraphStopped
     base=inputs['base'];artifacts.inspect_artifact(base)
-    p=ex.plan['plans'][key];d=post.validate({**p['outputs']['prepared']['config'],'base_model':base['model_ref']})
-    if _dataset_identity(d)!=p['outputs']['prepared']['source_identity']:raise ValueError('Posttraining source changed after graph preflight')
+    from graph_data_jobs import inspect_raw
+    raw=inspect_raw(inputs['dataset'])
+    p=ex.plan['plans'][key];predicted=p['outputs']['prepared']
+    d=post.validate({**predicted['config'],'base_model':base['model_ref'],'dataset':raw['ref'],'allow_partial':raw['allow_partial']})
+    source_identity=_dataset_identity(d)
+    if predicted['source_identity'] is not None and source_identity!=predicted['source_identity']:raise ValueError('Posttraining source changed after graph preflight')
     _,_,_,t,tok=post.training_for(d);seq=post.sequence_length(t,d)
-    d['worker']=_worker(t,d,p['placement']['execution_context'])
+    d['worker']=_worker(t,d,p['placement']['execution_context'],preparing=True)
     ex.row['worker']=d['worker'];ex.row['node_results'][key]['worker']=d['worker'];ex.persist()
     spec,_,_=prep.snapshot(t,d['objective'],seq)
     product=prep.lookup(t,require=False,spec=spec)
@@ -142,7 +146,7 @@ def run_data(ex,key,inputs):
         product=prep.lookup(t,spec=spec)
     if product['tokenizer_hash']!=tok.sha256():raise ValueError('Prepared tokenizer differs from base')
     artifacts.inspect_artifact(base)
-    if _dataset_identity(d)!=p['outputs']['prepared']['source_identity']:raise ValueError('Posttraining source changed during preparation')
+    if _dataset_identity(d)!=source_identity:raise ValueError('Posttraining source changed during preparation')
     result={'config':d,'base':base,'recipe_id':product['recipe_id']}
     return {'prepared':result,'model':{'node':key,'type':'Model'}}
 
@@ -150,7 +154,7 @@ def run_data(ex,key,inputs):
 def run_train(ex,key,inputs):
     from server_graph_runtime import GraphStopped
     p=ex.plan['plans'][key];prepared=inputs['prepared'];base=prepared['base']
-    d=post.validate({**p['post_config'],'base_model':base['model_ref']})
+    d=post.validate({**p['post_config'],'base_model':base['model_ref'],'dataset':prepared['config']['dataset'],'allow_partial':prepared['config']['allow_partial']})
     _,_,_,t,_=post.training_for(d)
     d['worker']=_worker(t,d,p['placement']['execution_context'])
     ex.check_stop()

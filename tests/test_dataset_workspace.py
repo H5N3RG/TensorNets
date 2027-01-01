@@ -30,8 +30,8 @@ def make_peer(tmp_path):return prepared_peer.Peer('http://127.0.0.1:8700',tmp_pa
 
 
 def finish_preparation(client,hdr,peer,worker='graph-worker'):
-    caps={'backend':'cpu','protocol':16,'transformers_version':'5.27.1','peft_version':'0.22.0'}
-    r=client.post('/api/poll',headers=hdr,json={'name':worker,'protocol':16,'capabilities':caps,'device':'cpu','corpus_peer':peer.advertise()})
+    caps={'backend':'cpu','protocol':18,'transformers_version':'5.27.1','peft_version':'0.22.0'}
+    r=client.post('/api/poll',headers=hdr,json={'name':worker,'protocol':18,'capabilities':caps,'device':'cpu','corpus_peer':peer.advertise()})
     assert r.status_code==200,r.data
     task=r.json['preprocessing_job'];assert task,r.json
     def invoke(path,body=None):
@@ -54,6 +54,7 @@ def prepared_graph():
 
 def test_library_preparation_and_graph_execution(workspace,tmp_path,monkeypatch):
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
+    state.nodes['graph-worker'].update(protocol=18);state.nodes['graph-worker']['capabilities']['protocol']=18
     before=copy.deepcopy(state.settings['training']);post_before=server_posttraining.load()
     r=client.get('/api/data/library',headers=hdr).json
     assert next(f for f in r['files'] if f['ref']==RECIPE['ref'])['graph_selectable']
@@ -83,6 +84,7 @@ def test_library_preparation_and_graph_execution(workspace,tmp_path,monkeypatch)
 
 def test_library_recipe_cancel_is_exact_and_classic_config_unchanged(workspace,tmp_path,monkeypatch):
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
+    state.nodes['graph-worker'].update(protocol=18);state.nodes['graph-worker']['capabilities']['protocol']=18
     before=copy.deepcopy(state.settings['training'])
     recipe=RECIPE|{'seed':1}
     r=server_agent._agent_tool_tns({'command':'tns corpus prepare --worker graph-worker --recipe '+shlex.quote(json.dumps(recipe))})
@@ -99,6 +101,7 @@ def test_dataset_workspace_browser_and_graph_insert(workspace,tmp_path,monkeypat
     if not os.environ.get('TNS_UI_BROWSER'):pytest.skip('Set TNS_UI_BROWSER')
     from playwright.sync_api import sync_playwright,expect
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
+    state.nodes['graph-worker'].update(protocol=18);state.nodes['graph-worker']['capabilities']['protocol']=18
     before=copy.deepcopy(state.settings['training']);root=Path(__file__).resolve().parents[1]
     peer=make_peer(tmp_path)
     with sync_playwright() as pw:
@@ -139,19 +142,21 @@ def test_dataset_workspace_browser_and_graph_insert(workspace,tmp_path,monkeypat
             expect(page.locator('#prep-variants button')).to_have_count(1)
             page.screenshot(path=str(tmp_path/'preparation.png'))
             page.locator('#prep-graph').click()
-            expect(page.locator('#page-graph')).to_be_visible();expect(page.locator('.graph-node.core')).to_have_count(2)
-            expect(page.locator('.graph-edge')).to_have_count(1)
+            expect(page.locator('#page-graph')).to_be_visible();expect(page.locator('.graph-node.core')).to_have_count(1)
+            expect(page.locator('.graph-edge')).to_have_count(0)
             page.keyboard.press('Control+s');expect(page.locator('#graph-status')).to_contain_text('Saved revision')
             g=client.get('/api/graph',headers=hdr).json['graph']
-            data=next(n for n in g['nodes'] if n['operation']=='tns-dataset');tok=next(n for n in g['nodes'] if n['operation']=='tns-tokenizer')
-            assert data['params']['ref']=='file:graph.txt' and data['params']['token_budget']==2048
-            assert tok['params']=={'type':'bpe','vocab_size':512}
-            # Complete the actual UI-created graph with its model/trainer nodes;
-            # do not substitute another dataset or prepared product.
-            rest=prepared_graph();mapping={'data':data['id'],'tokens':tok['id']}
-            g['nodes'] += [n for n in rest['nodes'] if n['id'] not in mapping]
+            prepared=next(n for n in g['nodes'] if n['operation']=='tns-prepared-dataset')
+            items=client.get('/api/data/preprocessing?view=library',headers=hdr).json['preparations']
+            exact=next(row for row in items if row['id']==prepared['params']['preparation_id'])
+            assert prepared['params']['preparation_sha256']==exact['result_sha256']
+            assert exact['library_recipe']['ref']=='file:graph.txt' and exact['library_recipe']['token_budget']==2048
+            # Complete the actual UI-created graph using only the pinned prepared
+            # artifact and tokenizer, not a second tokenizer definition.
+            rest=prepared_graph();mapping={'tokens':prepared['id']}
+            g['nodes'] += [n for n in rest['nodes'] if n['id'] not in ('data','tokens')]
             for e in rest['edges']:
-                if e['from']['node']=='data' and e['to']['node']=='tokens':continue
+                if e['from']['node']=='data':continue
                 for end in ('from','to'):e[end]['node']=mapping.get(e[end]['node'],e[end]['node'])
                 g['edges'].append(e)
             monkeypatch.setattr(node,'_prepared_peer',peer)
@@ -202,3 +207,5 @@ def test_library_recipe_cli_request_contract(monkeypatch,capsys):
     parser=argparse.ArgumentParser();agent_tns.add_operator_arguments(parser,'corpus preparation')
     args=parser.parse_args(['--ref','file:graph.txt']);args.action='preparation';cli.cmd_corpus(args)
     assert requests[-1]==('GET','/api/data/preprocessing?ref=file%3Agraph.txt',None)
+    args=parser.parse_args(['--library']);args.action='preparation';cli.cmd_corpus(args)
+    assert requests[-1]==('GET','/api/data/preprocessing?view=library',None)

@@ -28,8 +28,14 @@ def _data_identity(t):
     tok_file = t["tokenizer"]["path"] if t["tokenizer"]["type"] == "bpe" else ""
     c=t["corpus"]
     if c["source"]=="prepared":
-        return ("prepared",tok_file,c["tiles"],c["token_budget"],t["hyperparameters"]["seed"],t["hyperparameters"]["train_val_split"])
-    return ("local",tok_file,c["source"],c["path"],c["shards_dir"],t["hyperparameters"]["train_val_split"])
+        return ("prepared",tok_file,c["tiles"],c["token_budget"],c.get("token_budget_mode","up_to"),t["hyperparameters"]["seed"],t["hyperparameters"]["train_val_split"])
+    # Use the same rule as scheduling: capped/exact local Byte data and
+    # local BPE/JSONL all require a pinned preparation. Only actual direct
+    # byte inputs and externally pre-tokenized shards ignore this recipe.
+    import server_training
+    prepared_local=server_training.requires_preparation(t)
+    budget=(c["token_budget"],c.get("token_budget_mode","up_to"),t["hyperparameters"]["seed"]) if prepared_local else ()
+    return ("local",tok_file,c["source"],c["path"],c["shards_dir"],t["hyperparameters"]["train_val_split"],*budget)
 
 
 def _recipe_identity(t):

@@ -123,6 +123,7 @@ def test_dynamic_family_and_preflight_rejects_python(workspace,tmp_path,monkeypa
     assert {"SGD","AdamW","RMSprop"}<=catalog["torch-optimizer"]["variants"].keys()
     assert {"StepLR","CosineAnnealingLR"}<=catalog["torch-scheduler"]["variants"].keys()
     from pathlib import Path
+    state.nodes['graph-worker'].update(protocol=18);state.nodes['graph-worker']['capabilities']['protocol']=18
     example=json.loads((Path(__file__).resolve().parents[1]/"samples"/"graph-dense.json").read_text())
     assert runtime.compile_graph(example)["ready"]
     artifact_example=json.loads((Path(__file__).resolve().parents[1]/"samples"/"graph-artifacts.json").read_text())
@@ -175,7 +176,7 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
             expect(page.locator("#graph-nav")).to_be_visible();page.locator("#graph-nav").click()
             expect(page.locator(".graph-node.core")).to_have_count(7)
             page.locator("#graph-library-toggle").click()
-            expect(page.locator("#graph-palette-list button[data-core]")).to_have_count(len(ops.CORE))
+            expect(page.locator("#graph-palette-list button[data-core]")).to_have_count(sum(not v.get('hidden') and not v.get('legacy') for v in ops.CORE.values()))
             expect(page.locator("#graph-palette-list button[data-core=tns-inference]")).to_be_visible()
             expect(page.locator("#graph-node-out [data-direction=out][data-port=artifact]")).to_be_visible()
             page.locator("#graph-palette-close").click()

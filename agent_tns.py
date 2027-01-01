@@ -212,8 +212,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "summary": "List the dataset library, including uploads, samples, local files, shard directories and prepared manifests, without absolute host paths.",
     },
     {"id":"corpus prepare","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepare [--recipe <JSON>] [--worker <name> | --workers <name> ...] [--deduplicate]","summary":"Prepare an explicit library recipe (or the classic selected dataset) as a separate worker job. Deduplication is opt-in; known filtered sources skip redundant dedup. Does not train a model."},
-    {"id":"corpus preparation","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus preparation [--recipe <JSON> | --ref <DatasetRef>]","summary":"Check a library recipe, list persisted recipes for an exact DatasetRef, or inspect classic preparation."},
-    {"id":"corpus prepstop","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepstop [--recipe <JSON>]","summary":"Cancel the specified library recipe or classic preparation; verified caches retained."},
+    {"id":"corpus preparation","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus preparation [--recipe <JSON> | --ref <DatasetRef> | --library] [--deduplicate]","summary":"Check a library recipe, list persisted recipes for an exact DatasetRef, list exact prepared products and result hashes using --library, or inspect classic preparation."},
+    {"id":"corpus prepstop","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepstop [--recipe <JSON>] [--deduplicate]","summary":"Cancel the specified library recipe or classic preparation; verified caches retained."},
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
@@ -234,12 +234,12 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"graph open","mode":"write","topic":"graph","aliases":(),"usage":"tns graph open <id>","summary":"Open a saved workflow by its ID; the user and agent share the active selection."},
     {"id":"graph delete","mode":"write","topic":"graph","aliases":(),"usage":"tns graph delete <id> --revision <sha> --confirm","summary":"Delete only the named saved workflow after confirming its exact revision from tns graph list. Running workflows cannot be removed. Historical runs, models and datasets remain intact."},
     {"id":"graph save-as","mode":"write","topic":"graph","aliases":(),"usage":"tns graph save-as <name>","summary":"Clone the saved active workflow into a new independent workflow."},
-    {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Optional trainer ExecutionContext: tns-worker-pool (workers list, empty auto) → tns-distribution (single/coordinator) → trainer execution. Unconnected trainer uses automatic worker selection. Coordinator-only artifact operations reject remote context. Other distribution strategies are not implemented."},
-    {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including training, saved models, merge, download preparation and inference. Returns one durable graph event after all operations; no arbitrary Python execution."},
+    {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Acquire Dataset or Original Dataset Library outputs RawDataset into Prepare Dataset; connect both PreparedDataset tokens and matching Tokenizer outputs to trainer/model. Or use Prepared Dataset Library with exact preparation ID and result SHA-256 from tns corpus preparation --library. Do not instantiate legacy:true nodes in new workflows. Single/coordinator and explicit FlexOlmo worker assignments are supported; remote artifact operations remain unavailable."},
+    {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including acquisition, explicit data preparation, training, saved models, merge, download preparation and inference. Returns one durable graph event after all operations; no arbitrary Python execution."},
     {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status [--workflow <id>] [--event <id> | --history | --event <id> --node <key>] [--limit N] [--before N]","summary":"Read latest or exact graph receipt, paged workflow history, or exact training-node metrics. Also reports the active graph across workflows."},
     {"id":"graph stop","mode":"write","topic":"graph","aliases":(),"usage":"tns graph stop --workflow <id> --event <id>","summary":"Stop the exact active graph and cancel queued successors; an already executing worker/model operation may still finish."},
     {"id":"graph mode","mode":"write","topic":"graph","aliases":(),"usage":"tns graph mode on|off","summary":"Enable or hide the experimental graph workspace. Saved graphs and classic training are retained."},
-    {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: instantiate_core, define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace, group, edit_subgraph. No execution.","details":"instantiate_core: {op:instantiate_core,operation,id,x?,y?,params?}; consult graph get core_catalog for contracts and Torch variants. define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:2,name,nodes,edges,library}}. group: {op:group,ids:[node IDs],id,label} collapses selected nodes, preserves internal and external wires, exposes typed boundary nodes. edit_subgraph: {op:edit_subgraph,id,operations:[...]} applies the same operations inside a subgraph. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
+    {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: instantiate_core, define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace, group, edit_subgraph. No execution.","details":"instantiate_core: {op:instantiate_core,operation,id,x?,y?,params?}; consult graph get core_catalog for contracts and Torch variants; legacy:true nodes load old workflows only. For new training graphs connect Prepare Dataset or Prepared Dataset Library directly to the trainer tokens and model tokenizer ports. define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:2,name,nodes,edges,library}}. group: {op:group,ids:[node IDs],id,label} collapses selected nodes, preserves internal and external wires, exposes typed boundary nodes. edit_subgraph: {op:edit_subgraph,id,operations:[...]} applies the same operations inside a subgraph. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
     {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
     {"id":"sources delete","mode":"write","topic":"sources","aliases":(),"usage":"tns sources delete <id> --revision <sha>","summary":"Remove only the saved endpoint; data, manifests and jobs are retained."},
@@ -250,7 +250,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "usage":"tns corpus build [--source <id> | --manifest-url <HTTPS>] [--direct] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name> | --workers <name> ...]",
      "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. An explicit --workers pool pins eligible participants; omission selects automatically. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
-     "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
+     "usage":"tns corpus activate <build_id> [--budget <tokens>] [--budget-mode up_to|exact] [--allow-partial]",
      "summary":"Activate a verified prepared corpus; token budget is separate from original-file byte target."},
     {"id":"corpus resume","mode":"write","external":True,"topic":"corpus","aliases":(),"usage":"tns corpus resume <build_id>",
      "summary":"Resume an original-file acquisition using the pinned plan and worker-local raw caches; old repacking plans require a fresh build."},
@@ -660,12 +660,14 @@ def corpus_preparation_request(action,args):
     path="/api/data/preprocessing";recipe=args.get("recipe")
     if recipe is not None and not isinstance(recipe,dict):raise ValueError("Preparation recipe must be a JSON object")
     if action=="preparation" and recipe is None:
-        return "GET",path+("?ref="+quote(args["ref"],safe="") if args.get("ref") else ""),None
+        if args.get("library"):return "GET",path+"?view=library",None
+        return "GET",path+("?ref="+quote(args["ref"],safe="") if args.get("ref") else "?deduplicate=true" if args.get("deduplicate") else ""),None
     body={"action":{"prepare":"prepare","preparation":"status","prepstop":"cancel"}[action]}
     if recipe is not None:body["recipe"]=recipe
     if action=="prepare":
         body.update(worker=args.get("worker"),deduplicate=args.get("deduplicate",False))
         if args.get("workers") is not None:body["workers"]=args["workers"]
+    elif args.get("deduplicate"):body["deduplicate"]=True
     return "POST",path,body
 
 
@@ -737,9 +739,11 @@ def add_operator_arguments(p, cmd_id):
         p.add_argument("--deduplicate",action="store_true")
         p.add_argument("--recipe",type=json.loads,default=None)
     elif cmd_id == "corpus preparation":
-        group=p.add_mutually_exclusive_group();group.add_argument("--recipe",type=json.loads,default=None);group.add_argument("--ref",default=None)
+        group=p.add_mutually_exclusive_group();group.add_argument("--recipe",type=json.loads,default=None);group.add_argument("--ref",default=None);group.add_argument("--library",action="store_true")
+        p.add_argument("--deduplicate",action="store_true")
     elif cmd_id == "corpus prepstop":
         p.add_argument("--recipe",type=json.loads,default=None)
+        p.add_argument("--deduplicate",action="store_true")
 
 def operator_request(cmd_id, args):
     group, action=cmd_id.split()
@@ -899,6 +903,7 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("id")
         if cmd_id=="corpus activate":
             p.add_argument("--budget",type=int,default=None)
+            p.add_argument("--budget-mode",choices=("up_to","exact"),default=None)
             p.add_argument("--allow-partial",action="store_true",default=False)
     elif cmd_id == "wait":
         p.add_argument("--timeout", type=float, default=600.0)

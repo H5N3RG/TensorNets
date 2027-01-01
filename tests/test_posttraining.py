@@ -65,6 +65,8 @@ def test_real_posttraining(tmp_path,monkeypatch,objective,update):
     peer=prepared_peer.Peer("http://127.0.0.1:8700",tmp_path/"worker"/".tensornets")
     client=server.app.test_client();hdr={"X-Token":state.TOKEN}
     caps=state.nodes["worker"]["capabilities"]
+    protocol=18 if objective=="continued" else 13
+    state.nodes["worker"]["protocol"]=protocol;caps["protocol"]=protocol
     def invoke(path,body=None):
         with server.app.test_client() as c:
             r=c.get(path,headers=hdr) if body is None else c.post(path,headers=hdr,json=body)
@@ -73,7 +75,7 @@ def test_real_posttraining(tmp_path,monkeypatch,objective,update):
     def download(path,out,size):
         raw=invoke(path);assert len(raw)==size;out.write(raw)
     def poll():
-        return json.loads(invoke("/api/poll",{"name":"worker","protocol":13,"capabilities":caps,"device":"cpu","corpus_peer":peer.advertise()}))
+        return json.loads(invoke("/api/poll",{"name":"worker","protocol":protocol,"capabilities":caps,"device":"cpu","corpus_peer":peer.advertise()}))
     try:
         # Only the shared central dataset library; no second upload path.
         assert any(x["ref"]=="file:dialogues.jsonl" for x in client.get("/api/data/library",headers=hdr).json["files"])

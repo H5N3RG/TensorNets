@@ -30,10 +30,10 @@ def acquire_graph(source="test-corpus",resume_id=""):
 
 def prep_graph(ref="file:graph.txt"):
     g=nodetorch.empty()
-    data={k:v for k,v in RECIPE.items() if k in ("ref","token_budget","validation_fraction","seed","allow_partial")}
+    data={k:v for k,v in RECIPE.items() if k in ("ref","allow_partial")}
     g["nodes"]=[node("pool","core",operation="tns-worker-pool",params={"workers":["graph-worker","second-worker"]}),
                 node("data","core",operation="tns-dataset",params={**data,"ref":ref}),
-                node("prep","core",operation="tns-prepare-data",params={"vocab_size":512,"context_length":32,"specialist_count":2})]
+                node("prep","core",operation="tns-prepare-data",params={"vocab_size":512,"context_length":32,"specialist_count":2,"token_budget":2048,"validation_fraction":.1,"seed":0})]
     g["edges"]=[edge("pool-to-prep","pool","pool","prep","pool"),
                 edge("data-to-prep","data","dataset","prep","dataset")]
     return nodetorch.validate(g)[0]

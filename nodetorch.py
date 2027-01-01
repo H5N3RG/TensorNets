@@ -67,6 +67,9 @@ def short_text(value, label, maxlen):
     return value
 
 
+def canonical_port_type(value):
+    return {"DatasetRef":"RawDataset","TokenDataset":"PreparedDataset"}.get(value,value)
+
 def port_map(value):
     if not isinstance(value, dict) or len(value) > 24:
         raise ValueError("Ports must be an object with at most 24 entries")
@@ -268,7 +271,20 @@ def validate(raw, *, depth=0):
         raise ValueError("Invalid node list")
     if not isinstance(raw["edges"], list) or len(raw["edges"]) > MAX_EDGES:
         raise ValueError("Invalid edge list")
-    ordered = [_node(n, depth) for n in raw["nodes"]]
+    incoming = {e.get("to",{}).get("node"):e.get("from",{}).get("node")
+                for e in raw["edges"] if isinstance(e,dict) and isinstance(e.get("to"),dict)
+                and isinstance(e.get("from"),dict) and isinstance(e["to"].get("node"),str) and isinstance(e["from"].get("node"),str) and e["to"].get("port")=="dataset"}
+    originals = {n.get("id"):n for n in raw["nodes"] if isinstance(n,dict) and isinstance(n.get("id"),str)}
+    migrated=[]
+    for n in raw["nodes"]:
+        source=originals.get(incoming.get(n.get("id"))) if isinstance(n,dict) and isinstance(n.get("id"),str) else None
+        if isinstance(n,dict) and n.get("operation") in ("tns-prepare-data","tns-posttrain-data") and source and source.get("operation")=="tns-dataset":
+            params=n.get("params",{});source_params=source.get("params",{})
+            if isinstance(params,dict) and isinstance(source_params,dict):
+                names=("token_budget","validation_fraction","seed","token_budget_mode") if n["operation"]=="tns-prepare-data" else ("token_budget","validation_fraction","seed","token_budget_mode")
+                n={**n,"params":{**{k:source_params[k] for k in names if k in source_params},**params}}
+        migrated.append(n)
+    ordered = [_node(n, depth) for n in migrated]
     if depth and any(sum(n["kind"] == k for n in ordered) != 1 for k in BOUNDARIES):
         raise ValueError("A subgraph requires exactly one input and one output interface")
     nodes = {n["id"]: n for n in ordered}
@@ -294,7 +310,7 @@ def validate(raw, *, depth=0):
         at, bt = ports(nodes[a])[1].get(ap), ports(nodes[b])[0].get(bp)
         if at is None or bt is None:
             raise ValueError("Edge references unknown output or input")
-        if at != bt and "any" not in (at, bt):
+        if canonical_port_type(at) != canonical_port_type(bt) and "any" not in (at, bt):
             raise ValueError(f"Incompatible port types: {at} -> {bt}")
         if (b, bp) in occupied:
             raise ValueError("An input may have only one incoming edge")

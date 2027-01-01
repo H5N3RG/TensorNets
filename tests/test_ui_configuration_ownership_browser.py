@@ -40,7 +40,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
     cfg["setup_completed"] = True
     for key, value in {
         "ROOT": tmp_path, "RUN": run_dir, "settings": cfg, "active": {}, "jobs": {},
-        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 12, "capabilities":{"protocol":12,"transformers_version":"5.27.1"}}},
+        "nodes": {"test-worker": {"seen": time.time(), "device": "cpu", "protocol": 18, "capabilities":{"protocol":18,"transformers_version":"5.27.1"}}},
         "pipeline": None, "merge_running": False, "active_run_id": None, "curves": {},
         "result": {"status": "Ready"}, "worker_errors": {}, "event": lambda *a, **kw: None,
     }.items():
@@ -66,7 +66,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
         return {
             "run_id": server_state.active_run_id, "roles": {"coordinator": True},
             "training": t, "arch_hash": config.arch_hash(t), "result": {"status": "Ready"},
-            "nodes": {"test-worker": {"online": True, "enabled": server_state.settings["workers"]["test-worker"]["enabled"], "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":12,"capabilities":{"protocol":12,"transformers_version":"5.27.1"}}},
+            "nodes": {"test-worker": {"online": True, "enabled": server_state.settings["workers"]["test-worker"]["enabled"], "slot": server_state.settings["workers"]["test-worker"]["slot"], "device": "cpu","protocol":18,"capabilities":{"protocol":18,"transformers_version":"5.27.1"}}},
             "queued": server_state.jobs, "curves": {}, "files": [], "inference_models": [],
             "runs": [], "corpus_ready": t["corpus"]["source"] != "prepared", "merge_running": False,
         }
@@ -386,7 +386,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                 page.wait_for_function("document.getElementById('prep-status').textContent.includes('not_prepared')")
                 page.locator("#prep-start").click()
                 page.wait_for_function("document.getElementById('prep-status').textContent.includes('queued')")
-                poll=client.post("/api/poll",headers=hdr,json={"name":"test-worker","protocol":12,"device":"cpu","capabilities":{"protocol":12,"transformers_version":"5.27.1"},"corpus_peer":peer.advertise()})
+                poll=client.post("/api/poll",headers=hdr,json={"name":"test-worker","protocol":18,"device":"cpu","capabilities":{"protocol":18,"transformers_version":"5.27.1"},"corpus_peer":peer.advertise()})
                 assert poll.status_code==200,poll.data
                 def call_data(p,body=None):
                     r=client.get(p,headers=hdr) if body is None else client.post(p,headers=hdr,json=body)

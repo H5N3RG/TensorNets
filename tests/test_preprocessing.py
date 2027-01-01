@@ -37,7 +37,7 @@ def test_optional_dedup_skips_provider_curated_sources(tmp_path):
         t["model"]["ctx_len"]=16
         t["corpus"].update(source="prepared",tiles=[tile],token_budget=6000)
         t["hyperparameters"]["train_val_split"]=.8
-        spec=preprocessing.recipe(t,{"kind":"prepared","tiles":[tile]})
+        spec=preprocessing.recipe(t,{"kind":"prepared","tiles":[tile]},deduplicate=True)
         assert preprocessing.known_curation(tile)==filtered
         def no_fetch(*a):pytest.fail("Source already in verified local cache")
         out=preprocessing.prepare(spec,t,peer,no_fetch,deduplicate=True)

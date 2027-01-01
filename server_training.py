@@ -51,7 +51,14 @@ def is_prepared_corpus(training=None):
 def requires_preparation(t):
     if is_prepared_corpus(t):return True
     sd=shards_dir_path(t)
-    return (t["tokenizer"]["type"]=="bpe" or corpus_path(t).suffix.lower()==".jsonl") and not (sd and (sd/dataset.MANIFEST_NAME).is_file())
+    if sd and (sd/dataset.MANIFEST_NAME).is_file():return False
+    path=corpus_path(t);c=t["corpus"]
+    # A byte-identity local input may bypass preparation only when the file
+    # already fits an upper-limit budget. Exact or capped local inputs must
+    # be explicitly prepared like acquired text.
+    return (t["tokenizer"]["type"]=="bpe" or path.suffix.lower()==".jsonl"
+            or c.get("token_budget_mode","up_to")=="exact"
+            or (path.is_file() and path.stat().st_size>c["token_budget"]))
 
 
 def token_preparation(t,run_dir=None,*,required=True):
@@ -77,8 +84,8 @@ def token_preparation(t,run_dir=None,*,required=True):
     return server_preprocessing.lookup(t,require=required)
 
 
-def pin_token_preparation(t,rdir):
-    product=token_preparation(t,rdir)
+def pin_token_preparation(t,rdir,*,product=None):
+    product=token_preparation(t,rdir) if product is None else product
     if product is None:return None
     from corpus_builder import atomic_json
     p=Path(rdir)/"token-preparation.json"
@@ -94,7 +101,9 @@ def pin_token_preparation(t,rdir):
         _record_run_tokenizer(rdir,tok,"explicit-data-preparation")
     # Keep one run-local tokenizer.json, and a separately pinned token manifest.
     manifest={k:v for k,v in product.items() if k!="tokenizer_json"}
-    if not p.is_file():atomic_json(p,manifest)
+    if p.is_file():
+        if json.loads(p.read_text())!=manifest:raise ValueError("Pinned token preparation differs from the selected exact artifact")
+    else:atomic_json(p,manifest)
     meta_path=Path(rdir)/"run.json"
     if meta_path.is_file():
         meta=json.loads(meta_path.read_text())
@@ -1048,16 +1057,28 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         raise ValueError("An explicit slot is valid only for expert training")
     if typ not in {"trunk", "expert", "baseline", "merge"}:
         raise ValueError("Unknown job type")
-    if requires_preparation(selected_training):
+    exact_prepared=(graph_context or {}).get("prepared_data")
+    exact_product=None
+    if exact_prepared and not graph_specialist:
         try:
-            # Protocol mismatch is reported first; never dispatch preparation
-            # products to older workers that might silently reinterpret them.
+            import graph_data_jobs
+            exact_product=graph_data_jobs.product_for_artifact(exact_prepared)
+            if len(exact_product["shards"])!=architecture.data_shard_count(selected_training):
+                raise ValueError("Prepared shard count differs from the selected architecture")
+            selected_node=server_state.nodes.get(d.get("node"),{})
+            if selected_node and selected_node.get("protocol",1)<12:
+                raise ValueError("Explicit data preparation requires worker protocol 12")
+        except (ValueError,OSError) as ex:return {"error":str(ex)},409
+    elif requires_preparation(selected_training) or exact_prepared:
+        try:
             selected_node=server_state.nodes.get(d.get("node"),{})
             if selected_node and selected_node.get("protocol",1)<12:
                 return {"error":"Explicit data preparation requires worker protocol 12"},409
             pinned_dir=run_dir_for(graph_resume["artifact"]["run_id"]) if graph_resume else run_dir_for(d["resume_run_id"]) if d.get("resume_run_id") else active_run_dir() if d.get("resume") or typ in ("expert","merge") else None
             candidate=load_run_meta(d["resume_run_id"])["training"] if d.get("resume_run_id") else selected_training
-            token_preparation(candidate,pinned_dir)
+            product=token_preparation(candidate,pinned_dir)
+            if exact_prepared and (not product or product.get("recipe_id")!=exact_prepared["preparation_id"] or product.get("tokenizer_hash")!=exact_prepared["tokenizer_hash"]):
+                raise ValueError("Pinned specialist preparation differs from its graph recipe")
         except (ValueError,OSError) as ex:return {"error":str(ex)},409
     else:
         if not corpus_ready(selected_training):return {"error":"Upload a corpus in the panel first"},409
@@ -1249,7 +1270,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         if graph_resume:
             import graph_resume as continuation
             continuation.stage_source(graph_resume,rdir_active)
-        token_product=pin_token_preparation(run_training_copy,rdir_active)
+        token_product=pin_token_preparation(run_training_copy,rdir_active,product=exact_product)
         if token_product is None and (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
             prepare_run_tokenizer(run_training_copy, rdir_active)
         run_ah = config.arch_hash(run_training_copy)

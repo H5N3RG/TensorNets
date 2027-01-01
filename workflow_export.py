@@ -147,13 +147,21 @@ class Lowerer:
         self.placement(k)
         if self.links[k].get("resume"):
             raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")
-        token=self.dependency(k,"tokens","tns-tokenizer","tokens")
+        binding=self.links[k].get("tokens")
+        if not binding or binding[1]!="tokens" or self.nodes[binding[0]].get("operation") not in ("tns-tokenizer","tns-prepare-data"):
+            raise ValueError(f"{k}: standalone training needs an explicit local Prepare Dataset; remote prepared library artifacts require TensorNets")
+        token=binding[0];token_op=self.nodes[token]["operation"]
         model=self.dependency(k,"model","tns-model","model")
         opt=self.dependency(k,"optimizer","torch-optimizer","optimizer")
         sched=self.dependency(k,"scheduler","torch-scheduler","scheduler")
-        if self.dependency(model,"tokenizer","tns-tokenizer","tokenizer")!=token or self.dependency(opt,"model","tns-model","model")!=model or self.dependency(sched,"optimizer","torch-optimizer","optimizer")!=opt:
+        if self.dependency(model,"tokenizer",token_op,"tokenizer")!=token or self.dependency(opt,"model","tns-model","model")!=model or self.dependency(sched,"optimizer","torch-optimizer","optimizer")!=opt:
             raise ValueError(f"{k}: incompatible model/tokenizer/optimizer lineage")
-        spec=_model_spec(self.nodes[model]["params"],self.nodes[token]["params"])
+        tp=self.nodes[token]["params"]
+        if token_op=="tns-prepare-data":
+            if tp["context_length"]!=self.nodes[model]["params"]["ctx_len"]:raise ValueError("Model context differs from data preparation")
+            token_spec={"type":tp["tokenizer_type"],"vocab_size":tp["vocab_size"]}
+        else:token_spec=tp
+        spec=_model_spec(self.nodes[model]["params"],token_spec)
         optspec=self.nodes[opt]["params"];schedspec=self.nodes[sched]["params"]
         for family,s in (("optimizer",optspec),("scheduler",schedspec)):
             row=ops.family(family).get(s["implementation"])
@@ -188,6 +196,12 @@ class Lowerer:
                     d=self.dependency(k,"dataset","tns-dataset","dataset")
                     dp=self.nodes[d]["params"]
                     self.emit(f"    {v}, {v}_tokenizer = prepare_tokens({self.vars[d]}, {p['type']!r}, {p['vocab_size']!r}, args.tokenizer.get({k!r}), {dp['token_budget']!r}, {dp['validation_fraction']!r}, {dp['seed']!r}, scratch, {v!r})")
+                elif op=="tns-prepare-data":
+                    d=self.dependency(k,"dataset","tns-dataset","dataset")
+                    ref=self.nodes[d]["params"]["ref"]
+                    if ref.startswith(("prepared:","shards:")) or ref.lower().endswith(".jsonl") or p["deduplicate"] or p["specialist_count"]:
+                        raise ValueError("Portable Prepare Dataset supports plain local text and dense training only; acquisition, structured curation and specialist partitioning need the data worker runtime")
+                    self.emit(f"    {v}, {v}_tokenizer = prepare_local_tokens({self.vars[d]}, {p['tokenizer_type']!r}, {p['vocab_size']!r}, args.tokenizer.get({k!r}), {p['token_budget']!r}, {p['validation_fraction']!r}, {p['seed']!r}, scratch, {v!r}, {p['context_length']!r}, {p['token_budget_mode']!r})")
                 elif op in ("tns-model","torch-optimizer","torch-scheduler"):
                     self.emit("    # Constructor is expanded directly into its trainer below.")
                 elif op in ("tns-worker-pool","tns-distribution"):
@@ -201,7 +215,7 @@ class Lowerer:
                     self.emit(f"    {v} = save_model({src}_model, {src}_spec, {src}_tokenizer, {src}_metrics, {src}_optimizer, {src}_scheduler, args.output / {v!r}, {p['format']!r})")
                 elif op in ("tns-posttrain-data","tns-posttrain-update","tns-posttrain","tns-lora-adapter","tns-load-adapter","tns-compose-lora","tns-download-adapter"):
                     raise ValueError("Posttraining graph currently requires the TensorNets preparation and worker runtime")
-                elif op in ("tns-acquire-data","tns-prepare-data"):
+                elif op in ("tns-acquire-data","tns-prepared-dataset"):
                     raise ValueError("Manifest acquisition and library preparation require the TensorNets data worker runtime")
                 elif op=="tns-load-training-checkpoint":
                     raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")

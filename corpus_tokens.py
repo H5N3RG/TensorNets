@@ -13,7 +13,7 @@ def estimate_token_budget(params,tokens_per_param=20):
     n=max(1024,int(params)*tokens_per_param)
     return {"recommended_tokens":n,"tokens_per_param":tokens_per_param}
 
-def build_manifest(training,tokenizer_hash,shard_index=0,shard_count=1,*,deduplicate=False):
+def build_manifest(training,tokenizer_hash,shard_index=0,shard_count=1,*,deduplicate=False,budget_mode=None):
     c=training["corpus"]
     tiles=validate_tiles(c.get("tiles",[]))
     if not tiles:raise ValueError("Prepare and activate a corpus first")
@@ -23,6 +23,11 @@ def build_manifest(training,tokenizer_hash,shard_index=0,shard_count=1,*,dedupli
     payload={"schema":1,"tiles":tiles,"token_budget":c["token_budget"],"seed":hp["seed"],
              "val_ratio":1-hp["train_val_split"],"tokenizer_hash":tokenizer_hash,"shard_count":shard_count}
     if deduplicate:payload["deduplicate"]=True
+    # Keep historical run-manifest identities unchanged. New preparation
+    # products opt into schema 2 explicitly and never reuse schema 1 caches.
+    if budget_mode is not None:
+        if budget_mode not in ("up_to","exact"):raise ValueError("Invalid token budget mode")
+        payload.update(schema=2,token_budget_mode=budget_mode,sharding="record-hash-v1")
     mid=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     return {**payload,"manifest_id":mid,"shard_index":shard_index}
 
@@ -122,3 +127,128 @@ class CorpusTokens:
                 if not read(final):raise
         eventlog.emit("dataset","token_cache_ready","Verified token shard materialized",shard=idx,train_tokens=quotas["train"],val_tokens=quotas["val"])
         return read(final)
+
+
+def token_quotas(budget, count, ratio, ctx_len):
+    """One deterministic partition of the budget; no artificial token padding."""
+    if type(budget) is not int or budget<1 or type(count) is not int or count<1 or not 0<ratio<1:
+        raise ValueError("Invalid token preparation budget or split")
+    base,extra=divmod(budget,count)
+    quotas=[]
+    for i in range(count):
+        size=base+(i<extra)
+        val=max(ctx_len+2,int(size*ratio))
+        row={"train":size-val,"val":val}
+        if min(row.values())<ctx_len+2:
+            raise ValueError(f"Token budget too small for {count} shard(s) and context {ctx_len}; every train/validation split needs at least {ctx_len+2} tokens")
+        quotas.append(row)
+    return quotas
+
+
+def _validate_counts(counts,quotas,ctx_len,mode):
+    for i,(row,q) in enumerate(zip(counts,quotas)):
+        if any(type(row[s]) is not int or not 0<=row[s]<=q[s] for s in ("train","val")):
+            raise ValueError(f"Invalid token shard {i} counts")
+        if min(row.values())<ctx_len+2:
+            raise ValueError(f"Corpus token shard {i} too small: {row}; train and validation each need {ctx_len+2} tokens. Acquire more data or adjust partition count/validation fraction")
+        if mode=="exact" and row!=q:
+            raise ValueError(f"Corpus token shard {i} underfilled: {row} / {q}; exact budget required. Verified partial cache retained; acquire more or use up_to")
+
+
+def materialize_all(manifest,tok,*,cache_dir,bulk_cache_dir,bulk_fetch=None,prepared_fetch=None,ctx_len,progress=lambda **kw:None):
+    """Single encoding pass for all acquired data shards after BPE sampling.
+
+    Exact duplicate document text deterministically stays on the same side of
+    the validation split and in the same specialist. Deduplication is opt-in.
+    A quota is a cap, not padding; actual counts can differ from targets.
+    """
+    import sqlite3
+    from contextlib import ExitStack
+    from corpus_builder import atomic_json
+    m=manifest
+    if m.get("schema")!=2 or m["tokenizer_hash"]!=tok.sha256():
+        raise ValueError("Invalid schema-2 token cache manifest")
+    tiles=validate_tiles(m["tiles"]);n=m["shard_count"];mode=m["token_budget_mode"]
+    if mode not in ("up_to","exact"):raise ValueError("Invalid token budget mode")
+    quotas=token_quotas(m["token_budget"],n,m["val_ratio"],ctx_len)
+    cache=Path(cache_dir);cache.mkdir(parents=True,exist_ok=True)
+    final=cache/f"kiss-{m['manifest_id']}_all{n}_c{ctx_len}"
+
+    def open_product(root,verify=True):
+        meta=json.loads((root/"complete.json").read_text())
+        if meta["manifest_id"]!=m["manifest_id"] or meta["quotas"]!=quotas:
+            raise ValueError("Prepared token cache identity changed")
+        counts=meta["counts"]
+        if not isinstance(counts,list) or len(counts)!=n:
+            raise ValueError("Invalid token cache shard count")
+        for i,row in enumerate(counts):
+            if not isinstance(row,dict) or set(row)!={"train","val"} or any(type(row[s]) is not int or not 0<=row[s]<=quotas[i][s] for s in row):
+                raise ValueError("Invalid token cache counts")
+            path=root/f"shard-{i:03d}"
+            hashes=meta["hashes"][i]
+            if verify:
+                if hash_file(path/"provenance.jsonl")[0]!=hashes["provenance"]:
+                    raise ValueError("Invalid token cache provenance")
+                for split in row:
+                    if hash_file(path/(split+".u32"))!=(hashes[split],4*row[split]):
+                        raise ValueError("Invalid token cache bytes or counts")
+        progress(phase="tokenization",shards_done=sum(row==q for row,q in zip(counts,quotas)),shards_total=n,
+                 tokens=sum(sum(row.values()) for row in counts),shard_counts=counts)
+        _validate_counts(counts,quotas,ctx_len,mode)
+        return [tuple(np.memmap(root/f"shard-{i:03d}"/(split+".u32"),dtype="<u4",mode="r") for split in ("train","val")) for i in range(n)]
+
+    if final.exists():
+        return open_product(final)
+    counts=[{"train":0,"val":0} for _ in quotas]
+    with tempfile.TemporaryDirectory(dir=cache,prefix=".tokens-") as work:
+        root=Path(work)
+        with ExitStack() as stack:
+            seen=None
+            if m.get("deduplicate"):
+                seen=sqlite3.connect(root/"dedup.sqlite")
+                stack.callback(seen.close)
+                seen.execute("CREATE TABLE seen (digest TEXT PRIMARY KEY)")
+            files=[];ledgers=[]
+            for i in range(n):
+                path=root/f"shard-{i:03d}";path.mkdir()
+                files.append({s:stack.enter_context((path/(s+".u32")).open("wb")) for s in ("train","val")})
+                ledgers.append(stack.enter_context((path/"provenance.jsonl").open("w",encoding="utf-8")))
+            def report():
+                progress(phase="tokenization",shards_done=sum(row==q for row,q in zip(counts,quotas)),shards_total=n,
+                         tokens=sum(sum(row.values()) for row in counts),shard_counts=[r.copy() for r in counts])
+            report();next_progress=time.monotonic()+3
+            for tile in tiles:
+                if counts==quotas:break
+                path=_fetch(tile,bulk_cache_dir,bulk_fetch,prepared_fetch)
+                for row in iter_records(path,tile):
+                    if time.monotonic()>=next_progress:report();next_progress=time.monotonic()+3
+                    digest,split=_split(row["text"],m["seed"],m["val_ratio"])
+                    i=int(digest[:16],16)%n
+                    remaining=quotas[i][split]-counts[i][split]
+                    if remaining<=0:continue
+                    if seen and not seen.execute("INSERT OR IGNORE INTO seen VALUES (?)",(digest,)).rowcount:continue
+                    ids=tok.encode(row["text"])
+                    if tok.eos_id is not None:ids.append(int(tok.eos_id))
+                    ids=ids[:remaining]
+                    if ids:
+                        np.asarray(ids,dtype="<u4").tofile(files[i][split])
+                        counts[i][split]+=len(ids)
+                        ledgers[i].write(json.dumps({**{k:v for k,v in row.items() if k!="text"},"text_sha256":digest,"split":split,"tokens":len(ids)},ensure_ascii=False)+"\n")
+                    if counts==quotas:break
+            report()
+        (root/"dedup.sqlite").unlink(missing_ok=True)
+        hashes=[]
+        for i in range(n):
+            path=root/f"shard-{i:03d}"
+            hashes.append({**{s:hash_file(path/(s+".u32"))[0] for s in ("train","val")},
+                           "provenance":hash_file(path/"provenance.jsonl")[0]})
+        atomic_json(root/"complete.json",{"manifest_id":m["manifest_id"],"counts":counts,"quotas":quotas,"hashes":hashes})
+        try:os.rename(root,final)
+        except OSError:
+            if not final.exists():raise
+            return open_product(final)
+    # Even exact or too-small underfills retain the verified byte products.
+    # A resumed identical attempt can inspect the completed cache immediately.
+    eventlog.emit("dataset","token_cache_ready","Verified token shard cache materialized",shards=n,
+                  tokens=sum(sum(row.values()) for row in counts))
+    return open_product(final,verify=False)

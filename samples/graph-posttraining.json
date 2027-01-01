@@ -16,14 +16,11 @@
     {
       "id": "data",
       "kind": "core",
-      "label": "Dataset library",
+      "label": "Dataset Library · Original",
       "x": 40,
       "y": 300,
       "params": {
         "ref": "",
-        "token_budget": 1000000,
-        "validation_fraction": 0.2,
-        "seed": 42,
         "allow_partial": false
       },
       "operation": "tns-dataset"
@@ -36,7 +33,11 @@
       "y": 130,
       "params": {
         "objective": "sft",
-        "sequence_length": 0
+        "sequence_length": 0,
+        "token_budget": 1000000,
+        "token_budget_mode": "up_to",
+        "validation_fraction": 0.2,
+        "seed": 42
       },
       "operation": "tns-posttrain-data"
     },

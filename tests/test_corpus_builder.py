@@ -110,7 +110,7 @@ def test_api_builder_activation_and_prepared_tile_execution(tmp_path,monkeypatch
     flex=dense=="flexolmo"
     dense=bool(dense) and not flex
     legacy_proto=9 if flex else 8 if qwen else 7 if dense else 6
-    proto=12
+    proto=18
     caps={"protocol":proto,"transformers_version":core.model_backends.transformers_version()}
     coord=tmp_path/"coord";coord.mkdir()
     run=coord/"run";run.mkdir()

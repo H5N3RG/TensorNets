@@ -34,7 +34,7 @@ DEFAULTS={
     "base_model":"","dataset":"","objective":"sft","update":"full","worker":"",
     "sequence_length":0,"steps":100,"lr":0.0001,"batch_size":2,"grad_accum_steps":1,"warmup_steps":0,
     "min_lr_ratio":1.0,"weight_decay":0.01,"grad_clip":1.0,"seed":42,
-    "token_budget":1_000_000,"val_ratio":0.1,"eval_rounds":10,"eval_batch_size":2,
+    "token_budget":1_000_000,"token_budget_mode":"up_to","val_ratio":0.1,"eval_rounds":10,"eval_batch_size":2,
     "rank":8,"alpha":16,"dropout":0.0,"target_modules":["q_proj","v_proj"],
     "allow_partial":False,
 }
@@ -50,6 +50,8 @@ def validate(raw):
         if not isinstance(d[k],str) or len(d[k])>512:raise ValueError("Invalid "+k)
     for k,options in (("objective",("sft","continued")),("update",("full","lora"))):
         if d[k] not in options:raise ValueError("Invalid "+k)
+    if d["token_budget_mode"] not in ("up_to","exact") or (d["objective"]=="sft" and d["token_budget_mode"]!="up_to"):
+        raise ValueError("SFT requires an upper token budget; continued pretraining supports up_to or exact")
     for k,lo,hi in (
         ("sequence_length",0,32768),("steps",1,500_000),("batch_size",1,4096),("grad_accum_steps",1,1024),("warmup_steps",0,500_000),
         ("seed",0,2**31-1),("token_budget",1024,2**63-1),("eval_rounds",1,1000),("eval_batch_size",1,1024),
@@ -115,7 +117,7 @@ def training_for(d):
     t=copy.deepcopy(t)
     t["tokenizer"]["path"]=str(rdir/"tokenizer.json") if tok.type=="bpe" else ""
     c=t["corpus"]
-    c.update(token_budget=d["token_budget"],shards_dir="",build_id="",tiles=[])
+    c.update(token_budget=d["token_budget"],token_budget_mode=d["token_budget_mode"],shards_dir="",build_id="",tiles=[])
     if d["dataset"].startswith("prepared:"):
         import server_corpus
         jid=d["dataset"].split(":",1)[1]

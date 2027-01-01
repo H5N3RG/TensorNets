@@ -26,7 +26,7 @@ from corpus_builder import atomic_json
 
 # Training recipe dependencies are local to the causal-LM trainer, never a
 # required global graph shape. Multiple trainer branches can share inputs.
-RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker-pool","tns-distribution","tns-load-training-checkpoint","tns-posttrain-update"}
+RECIPE_OPERATIONS = {"tns-dataset","tns-prepared-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker-pool","tns-distribution","tns-load-training-checkpoint","tns-posttrain-update"}
 
 
 def _flatten(graph):
@@ -135,18 +135,30 @@ def _compile_train(nodes, links, key, inputs):
     def err(k,msg):errors.append({"node":k,"message":str(msg)})
     def dependency(k,port,op,source_port):
         binding=links[k].get(port)
-        if not binding or binding[1]!=source_port or nodes[binding[0]].get("operation")!=op:
-            raise ValueError(f"{port} needs {ops.CORE[op]['label']}")
+        allowed=(op,) if isinstance(op,str) else op
+        if not binding or binding[1]!=source_port or nodes[binding[0]].get("operation") not in allowed:
+            raise ValueError(f"{port} needs "+" or ".join(ops.CORE[x]["label"] for x in allowed))
         return binding[0]
     try:
-        for port,op,source_port in (("tokens","tns-tokenizer","tokens"),("model","tns-model","model"),
+        providers=("tns-prepare-data","tns-prepared-dataset","tns-tokenizer")
+        provider=dependency(key,"tokens",providers,"tokens")
+        provider_op=nodes[provider]["operation"]
+        roles[provider_op]=provider
+        for port,op,source_port in (("model","tns-model","model"),
                 ("optimizer","torch-optimizer","optimizer"),("scheduler","torch-scheduler","scheduler")):
             roles[op]=dependency(key,port,op,source_port)
-        roles["tns-dataset"]=dependency(roles["tns-tokenizer"],"dataset","tns-dataset","dataset")
-        for op,port,parent,source_port in (("tns-model","tokenizer","tns-tokenizer","tokenizer"),
-                ("torch-optimizer","model","tns-model","model"),("torch-scheduler","optimizer","torch-optimizer","optimizer")):
+        if dependency(roles["tns-model"],"tokenizer",providers,"tokenizer")!=provider:
+            err(roles["tns-model"],"Tokenizer and data must come from the same prepared artifact")
+        for op,port,parent,source_port in (("torch-optimizer","model","tns-model","model"),("torch-scheduler","optimizer","torch-optimizer","optimizer")):
             if dependency(roles[op],port,parent,source_port)!=roles[parent]:
                 err(roles[op],"Incompatible lineage for "+port)
+        if provider_op=="tns-tokenizer":
+            roles["tns-dataset"]=dependency(provider,"dataset","tns-dataset","dataset")
+            # Old saved graphs can still consume an existing exact preparation,
+            # but a separate Prepare job plus legacy tokenizer is ambiguous.
+            for other,node in nodes.items():
+                if node.get("operation")=="tns-prepare-data" and links[other].get("dataset")==links[provider].get("dataset"):
+                    raise ValueError("Legacy Prepared tokens / tokenizer duplicates Prepare Dataset. Connect Prepare Dataset's tokens and tokenizer outputs directly to training and model; remove the legacy node.")
     except ValueError as ex:err(key,ex)
     if errors:return {"ready":False,"errors":errors}
     params=lambda op:nodes[roles[op]]["params"]
@@ -162,16 +174,26 @@ def _compile_train(nodes, links, key, inputs):
     except ValueError as ex:
         err(key,ex)
         return {"ready":False,"errors":errors}
-    t=config.operator_default_training()
-    try:ref=_dataset(t,params("tns-dataset"))
-    except Exception as ex:err(roles["tns-dataset"],ex)
+    t=config.operator_default_training();typed=provider_op!="tns-tokenizer";prepared=None
     try:
-        p=params("tns-tokenizer")
-        # Prepared datasets supply their pinned tokenizer; no classic UI path.
-        t["tokenizer"].update(type=p["type"],vocab_size=p["vocab_size"],path="")
+        if typed:
+            prepared=inputs["tokens"]
+            if prepared.get("type")!="PreparedDataset" or prepared.get("producer")!=provider:
+                raise ValueError("Training requires a typed prepared dataset output")
+            if not prepared.get("pending"):prepared=graph_data_jobs.inspect_prepared(prepared)
+            d,t,objective,seq=graph_data_jobs.server_data.preparation_recipe(prepared["recipe"],resolve=bool(prepared["recipe"]["ref"]))
+            ref=d["ref"];p={"type":d["tokenizer_type"],"vocab_size":d["vocab_size"]}
+        else:
+            ref=_dataset(t,params("tns-dataset"));p=params("tns-tokenizer")
+            t["tokenizer"].update(type=p["type"],vocab_size=p["vocab_size"],path="")
         m=dict(params("tns-model"));arch=m.pop("architecture")
         count=m.pop("specialist_count");top_k=m.pop("flex_top_k")
         if arch not in ("modern","qwen3","flexolmo"):raise ValueError("Select Native Dense, Qwen3 Dense or FlexOlmo")
+        if typed:
+            if m["ctx_len"]!=d["context_length"]:
+                raise ValueError("Model context length differs from the prepared dataset context")
+            if d["specialist_count"]!=(count if arch=="flexolmo" else 0):
+                raise ValueError("Model specialist count differs from the prepared dataset shard count")
         t["model"].update(m,arch_type=arch,vocab_size=p["vocab_size"])
         t["experts"]=[]
         if arch=="flexolmo":
@@ -179,7 +201,7 @@ def _compile_train(nodes, links, key, inputs):
                 raise ValueError("FlexOlmo needs 1–64 independent specialists")
             t["model"]["flex_top_k"]=top_k
             t["experts"]=[{"name":f"specialist{i}","width":m["d_model"]*m["ffn_mult"]} for i in range(count)]
-    except Exception as ex:err(roles["tns-model"],ex)
+    except Exception as ex:err(provider,ex)
     try:
         p=params("tns-train")
         t["hyperparameters"].update({k:p[k] for k in ("grad_accum_steps","grad_clip","eval_rounds","eval_batch_size")})
@@ -208,10 +230,22 @@ def _compile_train(nodes, links, key, inputs):
     try:
         if resume is not None:
             if t["experts"]:raise ValueError("Exact graph checkpoint continuation currently supports dense models only")
+            if typed and prepared.get("pending"):
+                raise ValueError("Resume requires an exact saved prepared dataset; select it in Dataset Library · Prepared")
             import graph_resume
             roles["tns-load-training-checkpoint"]=dependency(key,"resume","tns-load-training-checkpoint","checkpoint")
             graph_resume.validate_recipe(resume,t,ref,optimizer,scheduler)
             tok_hash=resume["data_identity"]["tokenizer_sha256"]
+            if typed:
+                if prepared["tokenizer_hash"]!=tok_hash:raise ValueError("Prepared tokenizer differs from the resume checkpoint")
+                import hashlib
+                product=graph_data_jobs.product_for_artifact(prepared)
+                manifest={k:v for k,v in product.items() if k!="tokenizer_json"}
+                digest=hashlib.sha256(json.dumps(manifest,ensure_ascii=False,indent=2).encode()).hexdigest()
+                if digest!=resume["data_identity"].get("token_preparation_sha256"):
+                    raise ValueError("Resume must use the exact checkpoint's prepared token artifact")
+        elif typed:
+            tok_hash=prepared["tokenizer_hash"]
         elif training.requires_preparation(t):
             prep=training.token_preparation(t)
             tok_hash=(prep or {}).get("tokenizer_hash")
@@ -223,7 +257,7 @@ def _compile_train(nodes, links, key, inputs):
         if t["tokenizer"]["type"]=="byte":
             import tokenizer
             tok_hash=tokenizer.ByteTokenizer().sha256()
-    except Exception as ex:err(roles["tns-tokenizer"],ex)
+    except Exception as ex:err(provider,ex)
     with state.lock:
         worker_key=roles.get("tns-distribution",key)
         if not state.settings["roles"]["coordinator"]:err(worker_key,"Coordinator role disabled")
@@ -239,7 +273,8 @@ def _compile_train(nodes, links, key, inputs):
             err(worker_key,"Wait for current jobs and inference to finish")
     if errors:return {"ready":False,"errors":errors}
     return {"ready":True,"errors":[],"training":t,"worker":worker,"execution_context":execution,"roles":roles,"dataset_ref":ref,
-            "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash,"resume":resume,"assignment":assignment}
+            "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash,"resume":resume,"assignment":assignment,
+            "prepared_data":prepared if typed else None}
 
 
 def _order(nodes,links):
@@ -323,6 +358,8 @@ def _plan_download(ctx,key,inputs):return {"outputs":{}}
 PLANNERS={
     **graph_data_jobs.PLANNERS,
     **dict.fromkeys(RECIPE_OPERATIONS,_plan_recipe),
+    "tns-dataset":graph_data_jobs.plan_library,
+    "tns-prepared-dataset":graph_data_jobs.plan_prepared_library,
     "tns-worker-pool":_plan_pool,
     "tns-distribution":_plan_distribution,
     "tns-train":_plan_train,
@@ -512,6 +549,11 @@ def stop_execution(workflow_id,event_id):
         ex=_active_for_root()
         if not ex or ex.wid!=workflow_id or ex.row["event_id"]!=event_id:
             raise ValueError("This graph execution is no longer active")
+        ex.stop_flag.set()
+        # A graph data job owns the acquisition/preparation receipt, not all
+        # training on the coordinator. Its runner cancels that exact receipt.
+        if ex.row.get("stage") in ("tns-acquire-data","tns-prepare-data","tns-posttrain-data"):
+            return {"graph_stopped":True,"message":"Graph stop requested for its current data job"}
         return training.stop_training_jobs()
 
 
@@ -567,6 +609,18 @@ def _run_recipe(ex,key,inputs):
 
 def _run_train(ex,key,inputs):
     recipe=ex.plan["plans"][key]["recipe"]
+    if recipe.get("prepared_data") is not None:
+        actual=inputs["tokens"]
+        graph_data_jobs.inspect_prepared(actual)
+        planned=recipe["prepared_data"]
+        if not planned.get("pending") and actual!=planned:
+            raise ValueError("Prepared training artifact changed since preflight")
+        if planned.get("pending") and ({k:v for k,v in actual["recipe"].items() if k not in ("ref","allow_partial")}!={k:v for k,v in planned["recipe"].items() if k not in ("ref","allow_partial")}):
+            raise ValueError("Prepared training recipe changed since preflight")
+        finalized=_compile_train(ex.plan["nodes"],ex.plan["links"],key,inputs)
+        if not finalized["ready"]:raise ValueError(finalized["errors"][0]["message"])
+        if finalized["assignment"]!=recipe["assignment"]:raise ValueError("Worker assignment changed since preflight")
+        recipe=finalized
     # A reusable context stays a policy; actual worker selection is refreshed
     # at each dispatch so a former preflight candidate is never blindly used.
     assignment=None
@@ -582,6 +636,7 @@ def _run_train(ex,key,inputs):
              "graph_event_id":ex.row["event_id"],"train_node":key,
              "execution_context":recipe["execution_context"],"worker":worker}
     if recipe.get("resume"):context["resume"]=recipe["resume"]
+    if recipe.get("prepared_data"):context["prepared_data"]=recipe["prepared_data"]
     if assignment:context["assignment"]=assignment
     result=training.start_pipeline(steps=None if assignment else recipe["training"]["hyperparameters"]["steps"]["trunk"],new_run=True,
         no_merge=True,training_override=recipe["training"],graph_context=context,workflow=ex.graph,worker=worker)
@@ -660,6 +715,8 @@ def _run_inference(ex,key,inputs):
 RUNNERS={
     **graph_data_jobs.RUNNERS,
     **dict.fromkeys(RECIPE_OPERATIONS,_run_recipe),
+    "tns-dataset":graph_data_jobs.run_library,
+    "tns-prepared-dataset":graph_data_jobs.run_prepared_library,
     "tns-train":_run_train,
     "tns-posttrain-data":postgraph.run_data,
     "tns-posttrain-update":_run_recipe,
@@ -726,7 +783,7 @@ class Execution:
             raise RuntimeError("Native runner did not provide its declared outputs")
         self.values[key]=output
         row=self.row["node_results"][key];row["status"]="completed"
-        if op not in RECIPE_OPERATIONS:row["outputs"]=output
+        if op not in RECIPE_OPERATIONS or op in ("tns-dataset","tns-prepared-dataset"):row["outputs"]=output
         self.index+=1;self.persist()
         return True
 

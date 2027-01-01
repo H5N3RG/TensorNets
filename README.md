@@ -267,7 +267,7 @@ dataset, set validation split, seed, optional tokenizer file and prepared-data
 token budget, then save. Uploading or acquiring alone does not activate anything
 or change a running experiment. Managed files are bound in place, rather than
 overwriting another dataset. An underfilled prepared manifest requires explicit
-consent to use it. The file-list manifest format and training configuration schema remain unchanged; explicit preparation requires worker protocol 12. The admin-only
+consent to use it. The file-list manifest format and training configuration schema remain unchanged; causal preparation with the new budget policy requires worker protocol 18. The admin-only
 `GET /api/data/library` lists dataset references; `GET ...?ref=...` returns a
 bounded preview, `POST /api/data/library` binds a local reference using the
 existing training settings transaction. `POST /api/corpus-upload?store_only=yes`
@@ -305,7 +305,7 @@ There is no cleaner, JSONL repacking, recompression or text processing at
 acquisition time. Decoding, record validation and tokenization happen in a separate, explicitly started data-preparation job, not in model training. The acquisition target now measures stored source bytes
 (`stored_bytes`), not unpacked text; whole files may exceed the target but
 never the separate maximum download budget. Document counts are not known
-until decoding. New acquisition plans use `original-v1` (protocol 11); explicit preparation and training on the resulting token artifacts require protocol 12. Existing prepared datasets and pinned runs remain
+until decoding. New acquisition plans use `original-v1` (protocol 11); explicit causal preparation requires protocol 18; verified token descriptors retain the existing protocol 12 training transport. Existing prepared datasets and pinned runs remain
 readable; interrupted older repacking plans cannot be resumed as such.
 Start a new acquisition on the same worker to reuse verified
 publisher-pinned raw downloads from the old job. Index revisions after this
@@ -348,38 +348,49 @@ tns corpus prepstop
 Use **Dataset library recipe** to select an exact DatasetRef without touching the
 classic pretraining or posttraining configuration. For pretraining, select the
 requested byte/BPE tokenizer, vocabulary, context, token budget, validation
-fraction and split seed. For FlexOlmo pretraining, set Specialist count to
+fraction and split seed. The budget mode is **Up to budget** by default: a
+valid shorter dataset is accepted and actual token counts and underfill are
+reported. **Require exact budget** is opt-in. Both modes cap each planned
+train/validation partition; they never pad/repeat documents, and every shard
+needs enough tokens for its context. For FlexOlmo pretraining, set Specialist count to
 the number of independent specialists in the graph model (0 = dense; N = one
 reference partition plus N specialist partitions). This pins one shared
 tokenizer and the matching partition count independently of model dimensions.
 SFT/continued pretraining instead uses an exact saved
 base model's original tokenizer and a sequence length. Optional curation remains
 explicit and no model training is started. Saved recipe metadata appears next to
-its preparation status. **Add recipe to Graph** inserts Dataset library and
-(for pretraining) a connected Tokenizer node into the unsaved draft using the
-same values. Set the Model node's context to the requested recipe context; exact
-preflight verifies availability before training. A stored recipe is not a second
-configuration authority: the existing content-addressed preparation identity is
-shared by the dataset manager and graph. The library's **Add to Graph** action
-inserts only the selected DatasetRef and leaves other nodes untouched.
+its preparation status. **Add recipe to Graph** inserts a single Prepared
+Dataset Library node for the completed pretraining product; it pins the exact
+preparation ID and result SHA-256. Its token shards and original tokenizer are
+the only inputs to the trainer/model. There is no separate tokenizer
+configuration to drift out of sync. Choose the same context and specialist
+count in the model. The library's **Add to Graph** action for original datasets
+inserts an Original Dataset Library source; connect it to Prepare Dataset.
 
 The CLI and agent use the same recipe envelope, e.g.:
 
 ```bash
-tns corpus prepare --recipe '{"ref":"file:my-data.txt","objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"token_budget":2000000,"validation_fraction":0.05,"seed":0}'
+tns corpus prepare --recipe '{"ref":"file:my-data.txt","objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"token_budget":2000000,"token_budget_mode":"up_to","validation_fraction":0.05,"seed":0}'
 tns corpus preparation --ref file:my-data.txt
-tns corpus preparation --recipe '{"ref":"file:my-data.txt","objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"token_budget":2000000,"validation_fraction":0.05,"seed":0}'
+# List exact verified Prepared Dataset Library IDs and result hashes:
+tns corpus preparation --library
+tns corpus preparation --recipe '{"ref":"file:my-data.txt","objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"token_budget":2000000,"token_budget_mode":"up_to","validation_fraction":0.05,"seed":0}'
 ```
 
 `tns corpus prepstop --recipe '<same JSON>'` cancels that specific recipe.
-Without `--recipe`, the existing classic preparation commands remain available.
+If the preparation was explicitly deduplicated, include `--deduplicate` for its state
+and cancellation as well. Without `--recipe`, the classic commands remain available.
 
 Preparation runs on an enabled data worker, independently of model training. An explicit
 worker pool limits eligible workers but does not split BPE training or create
 separate tokenizers: the first eligible member of the selected pool performs
 the one preparation job.
 A matching finished product is reused across runs; source content, tokenizer,
-context, partition count, token budget, split and seed identify the recipe.
+context, partition count, token budget and mode, split, seed and the explicit
+deduplication choice identify the causal recipe. Actual counts are stored with
+verified token descriptors. Original structured corpora use a bounded tokenizer
+sample followed by one streaming tokenization pass across all partitions; data
+that falls short of a strict target retains its verified partial byte cache.
 The tokenizer and content-addressed train/validation token shards are pinned
 to the run. Workers fetch verified token files directly from their private
 owner peer (optional BitTorrent, HTTP fallback), rather than decoding the
@@ -396,7 +407,7 @@ guarantee of corpus quality. Custom sources are treated as unknown. Sources
 are unchanged and originals remain available. Native already-tokenized
 shards and byte-identity local input do not require re-tokenization.
 Historical runs can still be read; new acquired and raw BPE inputs require
-preparation. Workers must update before dispatching protocol-12 jobs.
+preparation. Workers must update before dispatching protocol-18 causal preparation jobs.
 
 This is an interchangeable reference list, not a Common Pile-specific core.
 The same importer accepts a
@@ -874,9 +885,14 @@ Authenticated read-only saved export is
 draft export is `POST /api/graph` with `action:export`, `graph` and `format`.
 Neither modifies the saved graph.
 
-**Executable training graph:** Create a Dataset library node, Prepared tokens / tokenizer,
-Causal LM architecture, Optimizer, Learning rate scheduler,
-Causal LM training and Save Model. Optionally connect Worker Pool and Distribution Strategy nodes. The optimizer and scheduler variant lists
+**Executable training graph:** Create an Original Dataset Library or Acquire Dataset
+source, Prepare Dataset, Causal LM architecture, Optimizer, Learning rate
+scheduler, Causal LM training and Save Model. Prepare Dataset outputs typed
+`PreparedDataset` and `Tokenizer` artifacts. Or directly select a verified
+existing preparation in **Prepared Dataset Library**. The old Prepared tokens /
+tokenizer node is hidden from the new-node library, and old graphs using it
+retain their explicit compatibility path; a contradictory Prepare branch must
+be rewired to its actual outputs. Optionally connect Worker Pool and Distribution Strategy nodes. The optimizer and scheduler variant lists
 are discovered from the installed public PyTorch classes, with incompatible
 closure/sparse/callback-based implementations excluded. Parameters are derived
 from their signatures. Connect the typed ports (or import `samples/graph-dense.json` as an example workflow
@@ -891,17 +907,19 @@ invalid types, cycles and cancelled drags leave the original connection
 unchanged. The click-to-connect gesture remains available.
 
 Run saves a valid draft, checks required inputs, init/exit, data/tokenizer
-identity and optimizer/model lineage (including across nested subgraphs),
-available enabled workers and explicit preprocessing artifacts, and queues
-a real existing dense or FlexOlmo training pipeline. The selected dataset is resolved
-from the central library, not copied into a second data manager. For BPE or
-acquired data, prepare matching token shards explicitly; this graph release does
-not secretly tokenize at training time. Choose Qwen3 or Native Dense and output
+identity and optimizer/model lineage (including across nested subgraphs) and
+available enabled workers. For newly acquired data, preflight validates the
+typed recipe, but cannot predict its realized token count. The executor checks
+the actual verified acquisition/preparation product at its dependency boundary
+before dispatching the real dense or FlexOlmo training pipeline. The selected
+dataset is resolved from the central library, not copied into a second data
+manager. No hidden tokenization is triggered by the trainer. Choose Qwen3 or Native Dense and output
 a checkpoint or evaluated Safetensors; FlexOlmo assembles its sealed reference
 and independent specialists into evaluated Safetensors. The existing worker and Overview job state,
 run directory, progress logs, event receipt and inference Model Manager are used.
 The run pins the workflow, optimizer, scheduler and training configuration;
-classic training configuration is not rewritten. Update workers to protocol 14.
+classic training configuration is not rewritten. Use protocol 18 for new
+causal data preparation; dense training by itself retains protocol 14.
 
 **Execution placement:** Connect a **Worker Pool** (`tns-worker-pool`) to
 **Distribution Strategy** (`tns-distribution`), then connect its typed
@@ -934,31 +952,41 @@ model assembly remain Coordinator operations.
 
 Import `samples/graph-flexolmo.json` for a small smoke-test workflow; replace
 its worker names with your own registered worker names and run Preflight.
-For BPE or acquired source data, explicitly prepare the matching dataset
-recipe using the same specialist count, budget, split, seed, context and
-tokenizer. Update all involved FlexOlmo graph workers to protocol 17; dense
-graphs still accept 14, resume 15, and posttraining 16. DDP, FSDP, pipeline
+Use the same specialist count (reference + specialists), context and exact
+prepared tokenizer in the model and preparation. Update all involved
+data-preparation workers to protocol 18; FlexOlmo graph train jobs need
+protocol 17, dense training 14, resume 15, and graph posttraining 16. DDP, FSDP, pipeline
 parallelism, DiLoCo and remote artifact operations still need separate
 execution adapters. Independent graph branches remain sequential, not a
 simulation of synchronized distributed training.
 
-**Graph data operations:** A Worker Pool can also feed an **Acquire Dataset**
-node directly. Pick a registered source, stored/download byte budgets (or
-entire file list), and optionally a previously stopped acquisition ID with
-its same pinned pool. The node leases file groups through the same manifest
-scheduler and records the exact persisted dataset reference and progress;
-Stop cancels the exact acquisition attempt, retaining its verified cache.
-**Prepare Dataset** takes Dataset library plus Worker Pool and explicitly
-builds the selected byte/BPE recipe, including a FlexOlmo partition count
-and optional deduplication. One worker builds the common tokenizer and all
-partitions; the pool limits eligibility. Both operations are independent
-terminal graph jobs, publishing persistent entries into the shared dataset
-library. Select those exact entries in the subsequent training graph. No
-hidden acquisition or preparation runs during training preflight, and
-acquisition-to-training in a single dynamically materialized DAG is not yet
-supported. Training Data remains available for source management and the
-same jobs. Distributed FlexOlmo and these data-job graphs export as
-source-only Python designs, not pretend standalone distributed runtimes.
+**Typed graph data operations:** A Worker Pool can feed **Acquire Dataset**.
+Pick a registered source, stored/download byte budgets (or entire file list),
+and optionally a previously stopped acquisition ID with its same pinned pool.
+The node leases original file groups using the shared manifest scheduler, and
+outputs an exact `RawDataset` reference. **Original Dataset Library** can
+instead supply a previously stored original-file reference. Connect either to
+**Prepare Dataset**, optionally with a selected Worker Pool. Explicit recipe
+settings include the tokenizer, vocabulary, context, token-budget mode,
+actual budget, split, seed, FlexOlmo specialist count and optional deduplication.
+It outputs the verified `PreparedDataset` (to the Trainer) and its matching
+`Tokenizer` (to the Model). One worker prepares the shared tokenizer and all
+disjoint partitions. The product is also persisted in the dataset library;
+**Prepared Dataset Library** loads it by exact preparation ID and result hash
+on a later run. A different tokenizer/recipe cannot silently replace it.
+
+Import `samples/graph-data-pipeline.json` for the whole manifest → preparation
+→ model → inference DAG (review source and budgets before running). The original
+library and explicit preparation are also usable as separate terminal data jobs.
+A stop targets the exact active operation and retains verified caches. Network
+and Training Data remain available for resource and source management. No hidden
+work happens during preflight. Actual late-bound products are validated before
+dependent operations are dispatched. Standalone Python export never pretends
+to implement the distributed acquisition/worker runtime. Local plain-text dense Byte/BPE Prepare graphs
+can still export an independent executable training program using its local
+`--data` input; acquired manifests, structured data, distributed FlexOlmo and
+remote cached-preparation references are explicitly source-only.
+
 The executor follows the graph's typed dependency order, rather than requiring
 one globally fixed training recipe. Each trainer independently compiles its
 upstream recipe, and independent trainer branches execute sequentially through
@@ -998,8 +1026,9 @@ export of a resume workflow is currently source-only, not an executable resume.
 saved dense Safetensors base and an original dataset from the central library.
 The base can also be the `ModelArtifact` produced by an earlier Save Model node
 in the same graph. Connect **Prepare Posttraining Data** to the existing
-Dataset library and base; select SFT (BPE with EOS, assistant-only labels) or
-Continued Pretraining (causal tokens). This explicit, independently scheduled
+Original Dataset Library (or an acquired original dataset) and base; select SFT (BPE with EOS, assistant-only labels) or
+Continued Pretraining (causal tokens, up-to or exact budget). SFT preserves
+complete examples and uses an upper budget. This explicit, independently scheduled
 preparation node can run alone, reuses compatible verified token shards, and
 pins their source and original tokenizer; training never tokenizes data itself.
 Its Model output is a recipe for the existing Torch Optimizer and LR Scheduler

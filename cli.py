@@ -1208,7 +1208,7 @@ def cmd_corpus(args):
             pass
         else:
             payload["id"]=args.id
-            if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial)
+            if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial,**({"token_budget_mode":args.budget_mode} if getattr(args,"budget_mode",None) else {}))
         out=_cli_coord_request(url,config.token(),"POST","/api/data/builder",payload)
     print(json.dumps(out,indent=2,ensure_ascii=False))
     return 0
@@ -2082,6 +2082,7 @@ def build_parser():
         ca=corpus_sub.add_parser(act);ca.add_argument("id")
         if act=="activate":
             ca.add_argument("--budget",type=int,default=None)
+            ca.add_argument("--budget-mode",choices=("up_to","exact"),default=None)
             ca.add_argument("--allow-partial",action="store_true")
         ca.set_defaults(func=cmd_corpus)
 

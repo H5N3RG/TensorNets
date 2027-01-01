@@ -940,7 +940,7 @@ _TNS_HANDLERS = {
     "corpus status": _tns_corpus_status,
     "corpus build": _tns_corpus_build,
     "corpus inspect": _tns_corpus_inspect,
-    "corpus activate": lambda a:_internal_api("POST","/api/data/builder",{"action":"activate","id":a["id"],"token_budget":a.get("budget"),"allow_partial":a.get("allow_partial",False)}),
+    "corpus activate": lambda a:_internal_api("POST","/api/data/builder",{"action":"activate","id":a["id"],"token_budget":a.get("budget"),"allow_partial":a.get("allow_partial",False),**({"token_budget_mode":a["budget_mode"]} if a.get("budget_mode") else {})}),
     "corpus resume": lambda a:_internal_api("POST","/api/data/builder",{"action":"resume","id":a["id"]}),
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,

@@ -112,12 +112,15 @@ class H:
             import server_preprocessing as sp
             try:
                 if request.method=="GET":
+                    if request.args.get("view")=="library":
+                        import server_data
+                        return s.send(server_data.prepared_token_inventory())
                     if "ref" in request.args:return s.send({"preparations":sp.library_variants(request.args["ref"])})
-                    return s.send(sp.status())
+                    return s.send(sp.status(deduplicate=None if "deduplicate" not in request.args else request.args.get("deduplicate")=="true"))
                 if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
                 d=request.get_json(force=True)
                 if "recipe" in d:return s.send(sp.library_action(d.get("action"),d["recipe"],d.get("worker"),d.get("deduplicate",False),workers=d.get("workers")))
-                if d.get("action")=="cancel":return s.send(sp.cancel())
+                if d.get("action")=="cancel":return s.send(sp.cancel(deduplicate=d.get("deduplicate")))
                 if d.get("action")=="prepare":return s.send(sp.start(d.get("worker"),d.get("deduplicate",False),workers=d.get("workers")))
                 raise ValueError("Unknown preparation action")
             except (ValueError,TypeError,KeyError,OSError) as ex:return s.send({"error":str(ex)},code=400)
@@ -203,7 +206,7 @@ class H:
                     return s.send(server_corpus.start(spec))
                 if action=="cancel":return s.send(server_corpus.cancel(d["id"]))
                 if action=="resume":return s.send(server_corpus.resume(d["id"]))
-                if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False),val_ratio=d.get("val_ratio"),seed=d.get("seed"),tokenizer_path=d.get("tokenizer_path")))
+                if action=="activate":return s.send(server_corpus.activate(d["id"],d.get("token_budget"),d.get("allow_partial",False),val_ratio=d.get("val_ratio"),seed=d.get("seed"),tokenizer_path=d.get("tokenizer_path"),token_budget_mode=d.get("token_budget_mode")))
                 return s.send({"error":"Unknown corpus builder action"},code=400)
             except (ValueError,KeyError,TypeError) as ex:
                 return s.send({"error":str(ex)},code=400)

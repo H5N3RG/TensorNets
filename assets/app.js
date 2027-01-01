@@ -3280,7 +3280,7 @@ function renderDatasetChoices(selected){
 }
 function updateDatasetMode(){
   const ref=$('data-dataset').value,prepared=ref.startsWith('prepared:');
-  $('data-remote-budget').hidden=!prepared;$('data-local-advanced').hidden=prepared;
+  $('data-remote-budget').hidden=false;$('data-local-advanced').hidden=prepared;
   ['data-custom-source','data-custom-path','data-custom-shards'].forEach(id=>$(id).hidden=ref!=='current');
   const item=datasetLibrary.files.find(x=>x.ref===ref);
   $('cb-partial-label').hidden=!prepared||!item||item.complete||ref===dataPanelState.activeRef;
@@ -3301,7 +3301,7 @@ async function loadDataPanel(force=false){
     const ref=t.corpus.source==='prepared'?'prepared:'+t.corpus.build_id:datasetLibrary.active_ref||'current';
     dataPanelState={loaded:true,saved:clone(t),dirty:false,activeRef:ref};
     $('data-val-ratio').value=Number((1-t.hyperparameters.train_val_split).toFixed(8));
-    $('data-seed').value=t.hyperparameters.seed;$('corpus-budget-m').value=t.corpus.token_budget/1e6;
+    $('data-seed').value=t.hyperparameters.seed;$('corpus-budget-m').value=t.corpus.token_budget/1e6;$('data-budget-mode').value=t.corpus.token_budget_mode||'up_to';
     $('data-tokenizer-path').value=t.tokenizer.path||'';$('data-tokenizer-path').disabled=t.tokenizer.type!=='bpe';
     $('data-corpus-source').value=t.corpus.source==='prepared'?'path':t.corpus.source;
     for(const [el,key] of [['data-corpus-path','path'],['data-shards-dir','shards_dir'],['data-min-bytes','min_bytes'],['data-max-bytes','max_bytes']])$(el).value=t.corpus[key];
@@ -3313,10 +3313,10 @@ function markDataDirty(){if(dataPanelState.loaded)dataPanelState.dirty=true}
 function readDataConfig(){
   const ratio=Number($('data-val-ratio').value),seed=Number($('data-seed').value),ref=$('data-dataset').value;
   if(!Number.isFinite(ratio)||ratio<0.01||ratio>0.95||!Number.isSafeInteger(seed)||seed<0)throw Error('Invalid validation settings');
-  const c=ref.startsWith('prepared:')?{token_budget:Math.round(Number($('corpus-budget-m').value)*1e6)}:
-  {min_bytes:Number($('data-min-bytes').value),max_bytes:Number($('data-max-bytes').value)};
+  const c={token_budget:Math.round(Number($('corpus-budget-m').value)*1e6),token_budget_mode:$('data-budget-mode').value};
+  if(!ref.startsWith('prepared:'))Object.assign(c,{min_bytes:Number($('data-min-bytes').value),max_bytes:Number($('data-max-bytes').value)});
   if(ref==='current')Object.assign(c,{source:$('data-corpus-source').value,path:$('data-corpus-path').value.trim(),shards_dir:$('data-shards-dir').value.trim()});
-  if(ref.startsWith('prepared:')&&(!Number.isSafeInteger(c.token_budget)||c.token_budget<1024))throw Error('Invalid token budget');
+  if(!Number.isSafeInteger(c.token_budget)||c.token_budget<1024)throw Error('Invalid token budget');
   return {corpus:c,hyperparameters:{train_val_split:Number((1-ratio).toFixed(8)),seed},tokenizer:{path:$('data-tokenizer-path').value.trim()}};
 }
 function dataPatch(next,saved){
@@ -3338,7 +3338,7 @@ $('data-save-btn').onclick=async()=>{
     if(!dataPanelState.loaded)throw Error('Data configuration is not loaded.');
     const ref=$('data-dataset').value,next=readDataConfig(),patch=dataPatch(next,dataPanelState.saved);
     if(ref.startsWith('prepared:')&&ref!==dataPanelState.activeRef){
-      await api('/api/data/builder',{action:'activate',id:ref.slice(9),token_budget:next.corpus.token_budget,val_ratio:1-next.hyperparameters.train_val_split,seed:next.hyperparameters.seed,tokenizer_path:next.tokenizer.path,allow_partial:$('cb-partial').checked});
+      await api('/api/data/builder',{action:'activate',id:ref.slice(9),token_budget:next.corpus.token_budget,token_budget_mode:next.corpus.token_budget_mode,val_ratio:1-next.hyperparameters.train_val_split,seed:next.hyperparameters.seed,tokenizer_path:next.tokenizer.path,allow_partial:$('cb-partial').checked});
     }else if(ref!=='current'&&!ref.startsWith('prepared:')&&ref!==dataPanelState.activeRef){
       await api('/api/data/library',{ref,training:next});
     }else if(Object.keys(patch).length)await api('/api/training',{training:patch});
@@ -4699,7 +4699,7 @@ function renderPreparationDatasets(){
 function prepRecipe(){
   return {ref:$('prep-ref').value,objective:$('prep-objective').value,base_model:$('prep-base-model').value,
     tokenizer_type:$('prep-tokenizer-type').value,vocab_size:Number($('prep-vocab').value),context_length:Number($('prep-context').value),
-    specialist_count:$('prep-objective').value==='pretraining'?Number($('prep-specialists').value):0,token_budget:Number($('prep-token-budget').value),validation_fraction:Number($('prep-validation').value),seed:Number($('prep-seed').value),allow_partial:$('prep-allow-partial').checked};
+    specialist_count:$('prep-objective').value==='pretraining'?Number($('prep-specialists').value):0,token_budget:Number($('prep-token-budget').value),token_budget_mode:$('prep-objective').value==='sft'?'up_to':$('prep-budget-mode').value,validation_fraction:Number($('prep-validation').value),seed:Number($('prep-seed').value),allow_partial:$('prep-allow-partial').checked};
 }
 async function loadPrepBases(){
   if(prepBaseLoaded)return;
@@ -4711,6 +4711,7 @@ function prepModeChanged(){
   const mode=$('prep-pipeline').value,library=mode==='library',post=mode==='posttraining',adapt=library&&$('prep-objective').value!=='pretraining';
   $('prep-library-options').hidden=!library;$('prep-pretraining-options').hidden=post;
   $('prep-go-config').hidden=library;$('prep-go-config').dataset.page=post?'posttraining':'training';$('prep-go-config').textContent=post?'Posttraining Configuration':'Pretraining Configuration';
+  $('prep-budget-mode-field').hidden=$('prep-objective').value==='sft';if($('prep-objective').value==='sft')$('prep-budget-mode').value='up_to';
   $('prep-base-field').hidden=!adapt;$('prep-tokenizer-field').hidden=adapt;$('prep-vocab-field').hidden=adapt;$('prep-specialist-field').hidden=adapt;if(adapt)$('prep-specialists').value=0;
   $('prep-context').min=adapt?'0':'8';$('prep-dedup').disabled=adapt;
   if(adapt){$('prep-dedup').checked=false;loadPrepBases().catch(e=>$('prep-status').textContent=e.message)}else if(library){$('prep-base-model').value='';$('prep-context').value=Math.max(8,Number($('prep-context').value)||128)}
@@ -4727,12 +4728,12 @@ async function loadPrepVariants(){
     for(const row of r.preparations||[]){
       const p=row.library_recipe;if(!p)continue;
       const b=document.createElement('button');b.type='button';b.dataset.recipeId=row.id;b.textContent=(p.objective==='pretraining'?'Pretraining':p.objective==='sft'?'SFT':'Continued pretraining')+' · '+p.tokenizer_type+' '+p.vocab_size+' · context '+(p.context_length||'auto')+(p.specialist_count?' · FlexOlmo '+p.specialist_count+' specialists':'');
-      const sub=document.createElement('span');sub.textContent=Number(p.token_budget).toLocaleString()+' tokens · '+row.status+(row.deduplicate?' · dedup requested':'')+' · '+row.id.slice(0,10);b.append(sub);
+      const sub=document.createElement('span');sub.textContent=(row.tokens!=null?Number(row.tokens).toLocaleString()+' actual / ':'')+Number(p.token_budget).toLocaleString()+' budget · '+(p.token_budget_mode==='exact'?'exact':'up to')+' · '+row.status+(row.deduplicate?' · dedup requested':'')+' · '+row.id.slice(0,10);b.append(sub);
       b.onclick=async()=>{
         $('prep-objective').value=p.objective;
         if(p.base_model)await loadPrepBases().catch(()=>{});
         for(const [id,key] of [['prep-ref','ref'],['prep-base-model','base_model'],['prep-tokenizer-type','tokenizer_type'],['prep-vocab','vocab_size'],['prep-context','context_length'],['prep-token-budget','token_budget'],['prep-validation','validation_fraction'],['prep-seed','seed']])$(id).value=p[key];
-        $('prep-specialists').value=p.specialist_count??0;$('prep-allow-partial').checked=!!p.allow_partial;$('prep-dedup').checked=!!row.deduplicate;prepModeChanged();
+        $('prep-specialists').value=p.specialist_count??0;$('prep-budget-mode').value=p.token_budget_mode||'up_to';$('prep-allow-partial').checked=!!p.allow_partial;$('prep-dedup').checked=!!row.deduplicate;prepModeChanged();
       };box.append(b)
     }
     if(!box.children.length)box.textContent='No saved library preparations for this dataset.';
@@ -4744,31 +4745,32 @@ async function loadPreparation(){
   $('prep-start').disabled=$('prep-cancel').disabled=$('prep-graph').disabled=true;
   if(library&&(!recipe.ref||(recipe.objective!=='pretraining'&&!recipe.base_model))){output.textContent='Select a dataset and complete the recipe.';$('prep-start').disabled=$('prep-cancel').disabled=$('prep-graph').disabled=true;$('prep-progress').hidden=true;return}
   try{
-    const r=library?await api('/api/data/preprocessing',{action:'status',recipe}):post?(await api('/api/posttraining')).preparation:await api('/api/data/preprocessing');
+    const r=library?await api('/api/data/preprocessing',{action:'status',recipe,deduplicate:$('prep-dedup').checked}):post?(await api('/api/posttraining')).preparation:await api('/api/data/preprocessing?deduplicate='+String($('prep-dedup').checked));
     if(gen!==prepGeneration)return;
-    prepStatus=r;output.textContent=[r.status,({'unknown-or-partial':'Source curation unknown or partial','provider-filtered':'Provider-filtered source'})[r.source_curation]||r.source_curation,r.curation?'Curation '+r.curation:'',r.message,r.worker,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
+    prepStatus=r;output.textContent=[r.status,({'unknown-or-partial':'Source curation unknown or partial','provider-filtered':'Provider-filtered source'})[r.source_curation]||r.source_curation,r.curation?'Curation '+r.curation:'',r.message,r.worker,r.tokens!=null?Number(r.tokens).toLocaleString()+' actual tokens':null,r.underfilled?'Below budget (valid under up-to policy)':null,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
     const busy=['queued','running'].includes(r.status);$('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
     const progress=$('prep-progress');progress.hidden=!r.shards_total;progress.max=Math.max(1,r.shards_total||1);progress.value=r.shards_done||0;
     $('prep-graph').disabled=!library||!window.NodeTorch?.enabled()||!['complete','already_tokenized'].includes(r.status);
-    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: DatasetRef + token budget, validation split and seed; '+p.tokenizer_type+' tokenizer ('+p.vocab_size+' vocabulary), context '+p.context_length+'.'+(p.specialist_count?' Match the FlexOlmo model with '+p.specialist_count+' specialists.':''):'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
+    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: the Prepared Dataset Library node loads this exact verified preparation and its tokenizer. Context '+p.context_length+'.'+(p.specialist_count?' Match the FlexOlmo model with '+p.specialist_count+' specialists.':''):'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
   }catch(e){if(gen!==prepGeneration)return;output.textContent=e.message;$('prep-start').disabled=library;$('prep-cancel').disabled=true;$('prep-graph').disabled=true}
 }
 $('prep-refresh').onclick=()=>{prepBaseLoaded=false;if($('prep-objective').value!=='pretraining')loadPrepBases().catch(()=>{});loadPreparation();loadPrepVariants()};
 $('prep-pipeline').onchange=prepModeChanged;
 $('prep-objective').onchange=()=>{if($('prep-objective').value!=='pretraining')$('prep-context').value=0;prepModeChanged()};
 $('prep-tokenizer-type').onchange=()=>{if($('prep-tokenizer-type').value==='bpe'&&Number($('prep-vocab').value)<258)$('prep-vocab').value=8192;prepModeChanged()};
-for(const id of ['prep-ref','prep-base-model','prep-vocab','prep-context','prep-specialists','prep-token-budget','prep-validation','prep-seed','prep-allow-partial'])$(id).onchange=()=>{loadPreparation();if(id==='prep-ref')loadPrepVariants()};
+for(const id of ['prep-ref','prep-base-model','prep-vocab','prep-context','prep-specialists','prep-token-budget','prep-budget-mode','prep-validation','prep-seed','prep-allow-partial'])$(id).onchange=()=>{loadPreparation();if(id==='prep-ref')loadPrepVariants()};
+$('prep-dedup').onchange=()=>loadPreparation();
 $('prep-start').onclick=async()=>{
   $('prep-start').disabled=true;
   try{const mode=$('prep-pipeline').value;if(mode==='posttraining')await api('/api/posttraining',{action:'prepare'});else await api('/api/data/preprocessing',{action:'prepare',...dataWorkerPlacement('prep'),deduplicate:$('prep-dedup').checked,...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
   catch(e){$('prep-status').textContent=e.message;$('prep-start').disabled=false}
 };
 $('prep-cancel').onclick=async()=>{
-  try{const mode=$('prep-pipeline').value;await api(mode==='posttraining'?'/api/posttraining':'/api/data/preprocessing',{action:'cancel',...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
+  try{const mode=$('prep-pipeline').value;await api(mode==='posttraining'?'/api/posttraining':'/api/data/preprocessing',{action:'cancel',deduplicate:$('prep-dedup').checked,...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
   catch(e){$('prep-status').textContent=e.message}
 };
 $('prep-graph').onclick=async()=>{
-  try{await window.NodeTorch.addDataset(prepStatus?.library_recipe||prepRecipe())}catch(e){$('prep-status').textContent=e.message}
+  try{await window.NodeTorch.addDataset({... (prepStatus?.library_recipe||prepRecipe()),preparation_id:prepStatus?.status==='complete'?prepStatus.id:null})}catch(e){$('prep-status').textContent=e.message}
 };
 setInterval(()=>{if(!$('page-data').hidden&&dataView==='preparation'){loadPreparation().catch(()=>{});loadPrepVariants().catch(()=>{})}},5000);
 
@@ -4784,6 +4786,7 @@ function postDraft(){
 }
 function postMode(){
   $('post-lora').hidden=$('post-update').value!=='lora';
+  $('post-budget-mode-field').hidden=$('post-objective').value==='sft';if($('post-objective').value==='sft')$('post-token_budget_mode').value='up_to';
   $('post-objective-note').textContent=$('post-objective').value==='sft'?'JSONL messages / prompt-completion / instruction-output; only assistant response tokens contribute to loss.':'Causal next-token training on the selected text corpus using the base tokenizer.';
   $('post-preflight').disabled=postDirty||postBusy||!postSaved;
   $('post-start').disabled=postDirty||postBusy||!postSaved;

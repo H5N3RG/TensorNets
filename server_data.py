@@ -15,6 +15,7 @@ import server_state as state
 import server_training as training
 import server_training_config as tx
 from corpus_store import hash_file
+from data_recipe import PRETRAINING_DEFAULTS
 
 
 def root():
@@ -184,19 +185,20 @@ def apply_dataset_recipe(t,p):
         path,kind,_=resolve_local(ref)
         c.update(source="upload" if kind=="upload" else "bundled" if kind=="sample" else "path",
                  path=str(path) if kind!="shards" else c["path"],shards_dir=str(path) if kind=="shards" else "")
-    c["token_budget"]=p["token_budget"]
+    c.update(token_budget=p["token_budget"],token_budget_mode=p.get("token_budget_mode","up_to"))
     t["hyperparameters"].update(train_val_split=1-float(p["validation_fraction"]),seed=p["seed"])
     return ref
 
 
-def preparation_recipe(raw):
+def preparation_recipe(raw, *, resolve=True):
     """Independent library recipe; deliberately never reads the classic training config."""
-    from nodetorch_ops import CORE
     import server_posttraining as post
-    d={**copy.deepcopy(CORE["tns-dataset"]["params"]),"objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"base_model":"","specialist_count":0}
+    d={**PRETRAINING_DEFAULTS,"ref":"","objective":"pretraining","base_model":"","allow_partial":False}
     if not isinstance(raw,dict) or set(raw)-set(d):raise ValueError("Invalid library preparation recipe")
     d.update(raw)
-    if not isinstance(d["ref"],str) or not d["ref"] or d["ref"]=="current":raise ValueError("Select an exact dataset from the library")
+    if not isinstance(d["ref"],str) or (resolve and not d["ref"]) or d["ref"]=="current":raise ValueError("Select an exact dataset from the library")
+    if type(d["allow_partial"]) is not bool:raise ValueError("allow_partial must be boolean")
+    if d["token_budget_mode"] not in ("up_to","exact"):raise ValueError("Choose up_to or exact token budget mode")
     if d["objective"] not in ("pretraining","sft","continued"):raise ValueError("Invalid preparation objective")
     specialists=d["specialist_count"]
     if type(specialists) is not int or not 0<=specialists<=64:
@@ -205,7 +207,11 @@ def preparation_recipe(raw):
         raise ValueError("Specialist shards are only supported for independent FlexOlmo pretraining")
     if d["objective"]=="pretraining":
         if d["base_model"]:raise ValueError("Pretraining uses its own tokenizer, not a base model")
-        t=config.operator_default_training();apply_dataset_recipe(t,d)
+        t=config.operator_default_training()
+        if resolve:apply_dataset_recipe(t,d)
+        else:
+            t["corpus"].update(token_budget=d["token_budget"],token_budget_mode=d["token_budget_mode"])
+            t["hyperparameters"].update(train_val_split=1-float(d["validation_fraction"]),seed=d["seed"])
         t["experts"]=[]
         t["tokenizer"].update(type=d["tokenizer_type"],vocab_size=d["vocab_size"],path="")
         t["model"].update(vocab_size=d["vocab_size"],ctx_len=d["context_length"])
@@ -219,11 +225,49 @@ def preparation_recipe(raw):
         t=config.validate_training(t)
         if t["tokenizer"]["vocab_size"]!=d["vocab_size"]:raise ValueError("Byte tokenizer needs vocabulary size 256")
         return d,t,None,None
+    if not resolve:raise ValueError("Resolve the posttraining dataset before preparing it")
+    if d["objective"]=="sft" and d["token_budget_mode"]!="up_to":
+        raise ValueError("SFT uses an upper token budget for complete masked examples")
     p=post.validate({"base_model":d["base_model"],"dataset":d["ref"],"objective":d["objective"],
-        "sequence_length":d["context_length"],"token_budget":d["token_budget"],"val_ratio":d["validation_fraction"],"seed":d["seed"],"allow_partial":d["allow_partial"]})
+        "sequence_length":d["context_length"],"token_budget":d["token_budget"],"token_budget_mode":d["token_budget_mode"],"val_ratio":d["validation_fraction"],"seed":d["seed"],"allow_partial":d["allow_partial"]})
     _,_,_,t,_=post.training_for(p)
+    t["corpus"]["token_budget_mode"]=d["token_budget_mode"]
     d["tokenizer_type"]=t["tokenizer"]["type"];d["vocab_size"]=t["tokenizer"]["vocab_size"]
     return d,t,p["objective"],post.sequence_length(t,p)
+
+
+def prepared_token_inventory():
+    """Saved pretraining preparations for the exact Prepared Dataset Library node.
+
+    Do not scan/tokenize source data or open remote peers while drawing the
+    selector. Availability and pinned result identity are verified at preflight.
+    """
+    import server_preprocessing as sp
+    import preprocessing
+    root=sp.root()
+    rows=[]
+    if not root.is_dir():return {"preparations":rows}
+    for path in sorted(root.glob("*/status.json")):
+        try:
+            pid=path.parent.name
+            if sp.directory(pid)!=path.parent or path.is_symlink() or path.parent.is_symlink():continue
+            status=json.loads(path.read_text())
+            recipe=status.get("library_recipe")
+            if status.get("status")!="complete" or status.get("id")!=pid or not isinstance(recipe,dict) or recipe.get("objective")!="pretraining":continue
+            artifact=path.parent/"result.json"
+            spec_file=path.parent/"spec.json"
+            if artifact.is_symlink() or not artifact.is_file() or spec_file.is_symlink() or not spec_file.is_file():continue
+            spec=json.loads(spec_file.read_text())
+            result=json.loads(artifact.read_text())
+            if spec.get("schema")!=2 or preprocessing.identity(spec)!=pid or result.get("recipe_id")!=pid or not result.get("shards"):continue
+            preprocessing.validate_result(result,spec)
+            tokens=sum(row[k]["size_bytes"]//4 for row in result["shards"] for k in ("train","val"))
+            rows.append({"id":pid,"library_recipe":recipe,"status":"complete","tokens":tokens,
+                         "tokenizer_hash":result["tokenizer_hash"],"shard_count":len(result["shards"]),
+                         "result_sha256":hash_file(artifact)[0],"worker":status.get("worker"),
+                         "underfilled":result.get("underfilled",False),"deduplicate":result.get("deduplicate_requested",False)})
+        except (OSError,ValueError,TypeError,KeyError):continue
+    return {"preparations":rows}
 
 
 def preview(ref):
@@ -262,7 +306,7 @@ def bind_locked(ref, patch):
         raise ValueError("Invalid data configuration")
     if any(not isinstance(patch.get(k,{}),dict) for k in ("corpus","hyperparameters","tokenizer")):
         raise ValueError("Invalid data configuration")
-    if (set(patch.get("corpus",{}))-{"min_bytes","max_bytes","token_budget"} or
+    if (set(patch.get("corpus",{}))-{"min_bytes","max_bytes","token_budget","token_budget_mode"} or
         set(patch.get("hyperparameters",{}))-{"train_val_split","seed"} or
         set(patch.get("tokenizer",{}))-{"path"}):
         raise ValueError("Only data settings may be supplied")

@@ -250,3 +250,17 @@ def test_resume_keeps_pinned_steps_and_refuses_replaced_local_corpus(isolated):
     r = post(isolated, {"type": "trunk", "node": "worker-a", "resume_run_id": rid}, "/api/start")
     assert r.status_code == 400 and "different pinned corpus" in r.get_json()["error"]
     assert not server_state.jobs and server_state.active_run_id is None
+
+
+def test_local_byte_budget_changes_detach_only_when_effective(isolated,tmp_path):
+    original=tmp_path/"raw.txt";original.write_bytes(b"A"*16000)
+    assert post(isolated,{"training":{"corpus":{"source":"path","path":str(original),"token_budget":32000}}}).status_code==200
+    server_state.active_run_id="direct-byte-run"
+    r=post(isolated,{"training":{"corpus":{"token_budget":24000}}})
+    assert r.get_json()["active_run_id"]=="direct-byte-run"
+    r=post(isolated,{"training":{"corpus":{"token_budget":8000}}})
+    assert r.get_json()["active_run_id"] is None
+    assert server_training.requires_preparation(server_state.settings["training"])
+    server_state.active_run_id="capped-byte-run"
+    r=post(isolated,{"training":{"corpus":{"token_budget_mode":"exact"}}})
+    assert r.get_json()["active_run_id"] is None

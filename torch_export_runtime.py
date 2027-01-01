@@ -19,7 +19,7 @@ import torch.utils.checkpoint as _ckpt
 
 
 class TextTokenizer:
-    def __init__(self, kind, vocab_size, path=None):
+    def __init__(self, kind, vocab_size, path=None, *, allow_vocab_subset=False):
         self.kind, self.vocab_size = kind, vocab_size
         self.hf = None
         self.eos_id = None
@@ -32,12 +32,14 @@ class TextTokenizer:
                 raise ValueError("Supply the original tokenizer.json using --tokenizer NODE=PATH")
             from tokenizers import Tokenizer
             self.hf = Tokenizer.from_file(str(path))
-            if self.hf.get_vocab_size() != vocab_size:
+            actual=self.hf.get_vocab_size()
+            if actual != vocab_size and not (allow_vocab_subset and 258<=actual<=vocab_size):
                 raise ValueError("Tokenizer vocabulary does not match the model")
             self.eos_id = self.hf.token_to_id("<|endoftext|>")
             self.digest = hashlib.sha256(self.hf.to_str().encode()).hexdigest()
         else:
             raise ValueError("Unsupported tokenizer type: "+str(kind))
+        self.actual_vocab_size=self.hf.get_vocab_size() if self.hf is not None else vocab_size
 
     def encode(self, text):
         return list(text.encode("utf-8") if isinstance(text,str) else text) if self.hf is None else self.hf.encode(text).ids
@@ -136,6 +138,45 @@ def prepare_tokens(path,kind,vocab_size,tokenizer_path,token_budget,validation_f
     return TokenData([np.memmap(dest,dtype=dtype,mode="r")],token_budget,validation_fraction,seed),tok
 
 
+def prepare_local_tokens(path,kind,vocab_size,tokenizer_path,token_budget,validation_fraction,seed,scratch,key,ctx_len,budget_mode):
+    """Portable explicit dense/plain-text preparation; no data-worker simulation."""
+    path=Path(path)
+    if not path.is_file() or path.suffix.lower() not in (".txt",""):
+        raise ValueError("Portable Prepare Dataset requires an original plain-text file")
+    if type(token_budget) is not int or token_budget<1024 or budget_mode not in ("up_to","exact"):
+        raise ValueError("Invalid token budget or budget mode")
+    if kind=="bpe" and tokenizer_path is None:
+        import tokenizers as tk
+        if vocab_size<258:raise ValueError("BPE vocabulary must be at least 258")
+        hf=tk.Tokenizer(tk.models.BPE())
+        hf.pre_tokenizer=tk.pre_tokenizers.ByteLevel(add_prefix_space=False)
+        hf.decoder=tk.decoders.ByteLevel()
+        trainer=tk.trainers.BpeTrainer(vocab_size=vocab_size,min_frequency=2,
+            special_tokens=["<|endoftext|>","<|pad|>"],initial_alphabet=tk.pre_tokenizers.ByteLevel.alphabet())
+        hf.train_from_iterator((text for text,_ in _records(path)),trainer=trainer)
+        tokenizer_path=Path(scratch)/(key+"-tokenizer.json");hf.save(str(tokenizer_path))
+    tok=TextTokenizer(kind,vocab_size,tokenizer_path,allow_vocab_subset=True)
+    if kind=="byte":
+        if not path.stat().st_size:raise ValueError("Dataset produced no tokens")
+        arr=np.memmap(path,dtype=np.uint8,mode="r")[:token_budget]
+    else:
+        dest=Path(scratch)/(key+".bin");dtype=np.uint16 if vocab_size<=65535 else np.uint32
+        count=0
+        with dest.open("wb") as out:
+            for text,_ in _records(path):
+                ids=tok.encode(text)[:token_budget-count]
+                if ids:np.asarray(ids,dtype=dtype).tofile(out);count+=len(ids)
+                if count>=token_budget:break
+        if not count:raise ValueError("Dataset produced no tokens")
+        arr=np.memmap(dest,dtype=dtype,mode="r")
+    data=TokenData([arr],token_budget,validation_fraction,seed)
+    if budget_mode=="exact" and data.length!=token_budget:raise ValueError("Exact token budget was not reached")
+    val=max(ctx_len+2,int(data.length*validation_fraction));data.cut=data.length-val
+    if min(data.cut,val)<ctx_len+2:
+        raise ValueError("Prepared train/validation splits each need at least context_length + 2 tokens")
+    return data,tok
+
+
 def seed_all(seed):
     torch.manual_seed(seed)
     if torch.cuda.is_available():torch.cuda.manual_seed_all(seed)
@@ -206,7 +247,7 @@ def save_model(model,spec,tok,metrics,optimizer,scheduler,folder,format):
     tok.save(folder)
     if spec["architecture"]=="qwen3":model.config.save_pretrained(folder)
     (folder/"portable.json").write_text(json.dumps({"format":"portable-torch-v1","model":spec,"tokenizer_type":tok.kind,
-        "vocab_size":tok.vocab_size,"tokenizer_sha256":tok.digest,"weights":filename,"metrics":metrics},indent=2),encoding="utf-8")
+        "vocab_size":tok.vocab_size,"actual_vocab_size":tok.actual_vocab_size,"tokenizer_sha256":tok.digest,"weights":filename,"metrics":metrics},indent=2),encoding="utf-8")
     print("Saved "+str(folder/filename),flush=True)
     return {"model":model,"spec":spec,"tokenizer":tok,"folder":folder}
 
@@ -218,7 +259,8 @@ def load_model(folder,device):
     if meta.is_file():
         cfg=json.loads(meta.read_text(encoding="utf-8"))
         if cfg.get("format")!="portable-torch-v1":raise ValueError("Unknown portable artifact format")
-        spec=cfg["model"];tok=TextTokenizer(cfg["tokenizer_type"],cfg["vocab_size"],folder/"tokenizer.json")
+        spec=cfg["model"];tok=TextTokenizer(cfg["tokenizer_type"],cfg["vocab_size"],folder/"tokenizer.json",allow_vocab_subset="actual_vocab_size" in cfg)
+        if cfg.get("actual_vocab_size",tok.actual_vocab_size)!=tok.actual_vocab_size:raise ValueError("Tokenizer vocabulary differs from saved model")
         if tok.digest!=cfg["tokenizer_sha256"]:raise ValueError("Tokenizer differs from saved model")
         model=make_model(spec,device)
         name=cfg["weights"]
@@ -268,6 +310,7 @@ def inference(artifact,prompt,max_tokens,temperature,top_k,top_p,seed):
         for _ in range(max_tokens):
             x=torch.tensor([ids[-artifact["spec"]["ctx_len"]:]],device=device)
             z=logits(model,x)[0,-1].float()
+            if tok.actual_vocab_size<len(z):z[tok.actual_vocab_size:]=float("-inf")
             if temperature==0:n=int(z.argmax())
             else:
                 z/=temperature

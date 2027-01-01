@@ -467,7 +467,7 @@ def fetch_prepared(tile,out):
 def result(jid):
     return _read(job_dir(jid)/"result.json")
 
-def activate(jid,budget=None,allow_partial=False,*,val_ratio=None,seed=None,tokenizer_path=None):
+def activate(jid,budget=None,allow_partial=False,*,val_ratio=None,seed=None,tokenizer_path=None,token_budget_mode=None):
     import server_training_config
     with server_state.lock, _lock:
         server_training_config.guard_locked()
@@ -477,6 +477,7 @@ def activate(jid,budget=None,allow_partial=False,*,val_ratio=None,seed=None,toke
         t=copy.deepcopy(server_state.settings["training"])
         c=t["corpus"]
         c.update(source="prepared",build_id=jid,tiles=report["tiles"],token_budget=budget if budget is not None else c["token_budget"])
+        if token_budget_mode is not None:c["token_budget_mode"]=token_budget_mode
         if val_ratio is not None:t["hyperparameters"]["train_val_split"]=1-float(val_ratio)
         if seed is not None:t["hyperparameters"]["seed"]=seed
         if tokenizer_path is not None:t["tokenizer"]["path"]=tokenizer_path
