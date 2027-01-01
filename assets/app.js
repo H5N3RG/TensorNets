@@ -3086,6 +3086,40 @@ $('source-check').onclick=async()=>{
   }catch(e){$('source-message').textContent=e.message}finally{renderSources()}
 };
 const cbGB=n=>(Number(n||0)/1e9).toFixed(3)+' GB';
+// The same placement controls are used for independent acquisition/preparation.
+function dataWorkerPlacement(prefix){
+  if(!$(prefix+'-pool-enabled').checked)return {worker:$(prefix+'-worker').value||null};
+  const workers=[...$(prefix+'-pool').querySelectorAll('input:checked')].map(e=>e.value);
+  if(!workers.length)throw Error('Select at least one worker for the explicit pool.');
+  return {worker:null,workers};
+}
+function renderDataWorkers(prefix,nodes){
+  const single=$(prefix+'-worker'),selected=single.value,pool=$(prefix+'-pool');
+  const checked=[...pool.querySelectorAll('input:checked')].map(e=>e.value);
+  const names=[...new Set([...Object.keys(nodes).filter(n=>nodes[n].enabled),...checked,...(selected?[selected]:[])])].sort();
+  const rows=names.map(n=>[n,n+(nodes[n]?.enabled?(nodes[n].online?'':' (offline)'):' (not enabled)')]);
+  const options=[['','Automatic · enabled workers'],...rows];
+  if(JSON.stringify([...single.options].map(o=>[o.value,o.text]))!==JSON.stringify(options)){
+    single.replaceChildren(...options.map(([value,label])=>new Option(label,value)));
+    single.value=selected;
+  }
+  const signature=JSON.stringify(rows);
+  if(pool.dataset.signature!==signature){
+    pool.replaceChildren();pool.dataset.signature=signature;
+    for(const [name,label] of rows){
+      const line=document.createElement('label'),input=document.createElement('input');
+      input.type='checkbox';input.value=name;input.checked=checked.includes(name);
+      line.append(input,document.createTextNode(label));pool.append(line);
+    }
+    if(!rows.length)pool.textContent='No enabled workers registered.';
+  }
+}
+function toggleDataPool(prefix){
+  const enabled=$(prefix+'-pool-enabled').checked;
+  $(prefix+'-pool').hidden=!enabled;$(prefix+'-worker').disabled=enabled;
+}
+for(const prefix of ['cb','prep'])$(prefix+'-pool-enabled').onchange=()=>toggleDataPool(prefix);
+
 function cbSpec(){
   const draft=sourceFields();
   if(!draft.manifest_url)throw Error('Enter a public HTTPS file-list or data-file URL.');
@@ -3093,7 +3127,7 @@ function cbSpec(){
   const target=unlimited?null:Math.round(Number($('cb-target').value)*1e9);
   const max=unlimited?null:($('cb-download').value?Math.round(Number($('cb-download').value)*1e9):Math.max(512*1024**2,target*8));
   if(!unlimited&&(!Number.isSafeInteger(target)||target<1024||!Number.isSafeInteger(max)||max<1048576))throw Error('Invalid original-file target or download budget');
-  const spec={target_bytes:target,max_download_bytes:max,worker:$('cb-worker').value||null};
+  const spec={target_bytes:target,max_download_bytes:max,...dataWorkerPlacement('cb')};
   if(sourceDraftMatches()){
     if(!sourceRows.some(r=>r.id===sourceSelected.id&&r.revision===sourceSelected.revision))throw Error('Source changed; reselect before acquiring.');
     return {source_id:sourceSelected.id,source_revision:sourceSelected.revision,spec};
@@ -3103,17 +3137,7 @@ function cbSpec(){
 $('cb-unlimited').onchange=()=>{$('cb-target').disabled=$('cb-unlimited').checked;$('cb-download').disabled=$('cb-unlimited').checked};
 function renderCorpusBuilds(rows){
   const job=$('cb-jobs'),previous=job.value;
-  const worker=$('cb-worker'),selected=worker.value;
-  const names=Object.entries(lastState?.nodes||{}).filter(([,v])=>v.enabled&&v.online).map(([n])=>n);
-  if(JSON.stringify([...worker.options].map(o=>o.value))!==JSON.stringify(['',...names])){
-    worker.replaceChildren(new Option('Automatic · enabled workers',''),...names.map(n=>new Option(n,n)));
-    if(names.includes(selected))worker.value=selected;
-  }
-  const prepWorker=$('prep-worker'),prepSelected=prepWorker.value;
-  if(JSON.stringify([...prepWorker.options].map(o=>o.value))!==JSON.stringify(['',...names])){
-    prepWorker.replaceChildren(new Option('Automatic · enabled workers',''),...names.map(n=>new Option(n,n)));
-    if(names.includes(prepSelected))prepWorker.value=prepSelected;
-  }
+  for(const prefix of ['cb','prep'])renderDataWorkers(prefix,lastState?.nodes||{});
   const opts=rows.length?rows.map(r=>new Option(r.id+' · '+r.status,r.id)):[new Option('No builds','')];
   if(JSON.stringify([...job.options].map(o=>[o.value,o.text]))!==JSON.stringify(opts.map(o=>[o.value,o.text]))){
     job.replaceChildren(...opts);if(rows.some(r=>r.id===previous))job.value=previous;
@@ -3124,8 +3148,11 @@ function renderCorpusBuilds(rows){
   $('cb-resume').disabled=!s||running||s.text_mode!=='original-v1'||!['interrupted','cancelled','failed','underfilled'].includes(s.status)||(s.status==='underfilled'&&s.execution==='distributed');
   $('data-job-count').textContent=rows.filter(r=>r.status==='running').length?String(rows.filter(r=>r.status==='running').length):'';
   const progress=$('cb-job-progress');
-  $('cb-job-status').textContent=s?[s.status,s.message,cbGB(s.stored_bytes??s.clean_bytes)+' stored',cbGB(s.raw_bytes)+' received',s.files_total!=null?'Files '+(s.files_done||0)+' / '+s.files_total:null].filter(Boolean).join(' · '):'No acquisition selected.';
+  $('cb-job-status').textContent=s?[s.status,s.message,cbGB(s.stored_bytes??s.clean_bytes)+' stored',cbGB(s.raw_bytes)+' received',s.files_total!=null?'Files '+(s.files_done||0)+' / '+s.files_total:null,s.workers?.length?'Pool: '+s.workers.join(', '):'Automatic worker placement'].filter(Boolean).join(' · '):'No acquisition selected.';
   progress.hidden=!s||!s.target_bytes;progress.max=Math.max(1,s?.target_bytes||1);progress.value=Math.min(progress.max,s?.stored_bytes??s?.clean_bytes??0);
+  const tasks=$('cb-job-tasks');
+  setHtmlIfChanged(tasks,(s?.tasks||[]).map(t=>'<div class="small muted">'+esc(t.id)+' · '+esc(t.worker||'Awaiting worker')+' · '+esc(t.status)+(t.files_total!=null?' · files '+Number(t.files_done||0)+' / '+Number(t.files_total):'')+'</div>').join(''));
+
   const signature=JSON.stringify(rows.filter(r=>['complete','underfilled'].includes(r.status)).map(r=>[r.id,r.status]));
   if(signature!==cbLibrarySignature){cbLibrarySignature=signature;loadDatasetLibrary().catch(()=>{})}
 }
@@ -4672,7 +4699,7 @@ function renderPreparationDatasets(){
 function prepRecipe(){
   return {ref:$('prep-ref').value,objective:$('prep-objective').value,base_model:$('prep-base-model').value,
     tokenizer_type:$('prep-tokenizer-type').value,vocab_size:Number($('prep-vocab').value),context_length:Number($('prep-context').value),
-    token_budget:Number($('prep-token-budget').value),validation_fraction:Number($('prep-validation').value),seed:Number($('prep-seed').value),allow_partial:$('prep-allow-partial').checked};
+    specialist_count:$('prep-objective').value==='pretraining'?Number($('prep-specialists').value):0,token_budget:Number($('prep-token-budget').value),validation_fraction:Number($('prep-validation').value),seed:Number($('prep-seed').value),allow_partial:$('prep-allow-partial').checked};
 }
 async function loadPrepBases(){
   if(prepBaseLoaded)return;
@@ -4684,7 +4711,7 @@ function prepModeChanged(){
   const mode=$('prep-pipeline').value,library=mode==='library',post=mode==='posttraining',adapt=library&&$('prep-objective').value!=='pretraining';
   $('prep-library-options').hidden=!library;$('prep-pretraining-options').hidden=post;
   $('prep-go-config').hidden=library;$('prep-go-config').dataset.page=post?'posttraining':'training';$('prep-go-config').textContent=post?'Posttraining Configuration':'Pretraining Configuration';
-  $('prep-base-field').hidden=!adapt;$('prep-tokenizer-field').hidden=adapt;$('prep-vocab-field').hidden=adapt;
+  $('prep-base-field').hidden=!adapt;$('prep-tokenizer-field').hidden=adapt;$('prep-vocab-field').hidden=adapt;$('prep-specialist-field').hidden=adapt;if(adapt)$('prep-specialists').value=0;
   $('prep-context').min=adapt?'0':'8';$('prep-dedup').disabled=adapt;
   if(adapt){$('prep-dedup').checked=false;loadPrepBases().catch(e=>$('prep-status').textContent=e.message)}else if(library){$('prep-base-model').value='';$('prep-context').value=Math.max(8,Number($('prep-context').value)||128)}
   $('prep-graph').hidden=!library;
@@ -4699,13 +4726,13 @@ async function loadPrepVariants(){
     box.replaceChildren();
     for(const row of r.preparations||[]){
       const p=row.library_recipe;if(!p)continue;
-      const b=document.createElement('button');b.type='button';b.dataset.recipeId=row.id;b.textContent=(p.objective==='pretraining'?'Pretraining':p.objective==='sft'?'SFT':'Continued pretraining')+' · '+p.tokenizer_type+' '+p.vocab_size+' · context '+(p.context_length||'auto');
+      const b=document.createElement('button');b.type='button';b.dataset.recipeId=row.id;b.textContent=(p.objective==='pretraining'?'Pretraining':p.objective==='sft'?'SFT':'Continued pretraining')+' · '+p.tokenizer_type+' '+p.vocab_size+' · context '+(p.context_length||'auto')+(p.specialist_count?' · FlexOlmo '+p.specialist_count+' specialists':'');
       const sub=document.createElement('span');sub.textContent=Number(p.token_budget).toLocaleString()+' tokens · '+row.status+(row.deduplicate?' · dedup requested':'')+' · '+row.id.slice(0,10);b.append(sub);
       b.onclick=async()=>{
         $('prep-objective').value=p.objective;
         if(p.base_model)await loadPrepBases().catch(()=>{});
         for(const [id,key] of [['prep-ref','ref'],['prep-base-model','base_model'],['prep-tokenizer-type','tokenizer_type'],['prep-vocab','vocab_size'],['prep-context','context_length'],['prep-token-budget','token_budget'],['prep-validation','validation_fraction'],['prep-seed','seed']])$(id).value=p[key];
-        $('prep-allow-partial').checked=!!p.allow_partial;$('prep-dedup').checked=!!row.deduplicate;prepModeChanged();
+        $('prep-specialists').value=p.specialist_count??0;$('prep-allow-partial').checked=!!p.allow_partial;$('prep-dedup').checked=!!row.deduplicate;prepModeChanged();
       };box.append(b)
     }
     if(!box.children.length)box.textContent='No saved library preparations for this dataset.';
@@ -4723,17 +4750,17 @@ async function loadPreparation(){
     const busy=['queued','running'].includes(r.status);$('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
     const progress=$('prep-progress');progress.hidden=!r.shards_total;progress.max=Math.max(1,r.shards_total||1);progress.value=r.shards_done||0;
     $('prep-graph').disabled=!library||!window.NodeTorch?.enabled()||!['complete','already_tokenized'].includes(r.status);
-    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: DatasetRef + token budget, validation split and seed; '+p.tokenizer_type+' tokenizer ('+p.vocab_size+' vocabulary), context '+p.context_length+'.':'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
+    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: DatasetRef + token budget, validation split and seed; '+p.tokenizer_type+' tokenizer ('+p.vocab_size+' vocabulary), context '+p.context_length+'.'+(p.specialist_count?' Match the FlexOlmo model with '+p.specialist_count+' specialists.':''):'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
   }catch(e){if(gen!==prepGeneration)return;output.textContent=e.message;$('prep-start').disabled=library;$('prep-cancel').disabled=true;$('prep-graph').disabled=true}
 }
 $('prep-refresh').onclick=()=>{prepBaseLoaded=false;if($('prep-objective').value!=='pretraining')loadPrepBases().catch(()=>{});loadPreparation();loadPrepVariants()};
 $('prep-pipeline').onchange=prepModeChanged;
 $('prep-objective').onchange=()=>{if($('prep-objective').value!=='pretraining')$('prep-context').value=0;prepModeChanged()};
 $('prep-tokenizer-type').onchange=()=>{if($('prep-tokenizer-type').value==='bpe'&&Number($('prep-vocab').value)<258)$('prep-vocab').value=8192;prepModeChanged()};
-for(const id of ['prep-ref','prep-base-model','prep-vocab','prep-context','prep-token-budget','prep-validation','prep-seed','prep-allow-partial'])$(id).onchange=()=>{loadPreparation();if(id==='prep-ref')loadPrepVariants()};
+for(const id of ['prep-ref','prep-base-model','prep-vocab','prep-context','prep-specialists','prep-token-budget','prep-validation','prep-seed','prep-allow-partial'])$(id).onchange=()=>{loadPreparation();if(id==='prep-ref')loadPrepVariants()};
 $('prep-start').onclick=async()=>{
   $('prep-start').disabled=true;
-  try{const mode=$('prep-pipeline').value;if(mode==='posttraining')await api('/api/posttraining',{action:'prepare'});else await api('/api/data/preprocessing',{action:'prepare',worker:$('prep-worker').value||null,deduplicate:$('prep-dedup').checked,...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
+  try{const mode=$('prep-pipeline').value;if(mode==='posttraining')await api('/api/posttraining',{action:'prepare'});else await api('/api/data/preprocessing',{action:'prepare',...dataWorkerPlacement('prep'),deduplicate:$('prep-dedup').checked,...(mode==='library'?{recipe:prepRecipe()}:{})});await loadPreparation();await loadPrepVariants()}
   catch(e){$('prep-status').textContent=e.message;$('prep-start').disabled=false}
 };
 $('prep-cancel').onclick=async()=>{

@@ -311,6 +311,24 @@ Start a new acquisition on the same worker to reuse verified
 publisher-pinned raw downloads from the old job. Index revisions after this
 update do not require a software update.
 
+### Explicit acquisition worker pools
+
+In Training Data → Sources, choose automatic scheduling, one enabled worker,
+or an explicit pool of registered workers. The same selection is available to
+the CLI and agent:
+
+```sh
+tns corpus build --source reference --workers 'HAL (local)' Mintference
+```
+
+The acquisition pins the chosen worker names with the manifest and budgets.
+Every file group is leased only to eligible members of that pool; resume
+retains the selection. Explicit pools can distribute smaller acquisitions
+across selected workers when enough independent files and download budget
+are available. A single publisher file is not split. Automatic mode continues
+to select enabled workers. The same private peer cache and verified original
+file transport are reused.
+
 ### Independent curation and preprocessing
 
 Training Data keeps acquisition and preparation as separate operations. In
@@ -319,6 +337,8 @@ classic configuration whose dataset, tokenizer, split, seed and budget were save
 
 ```sh
 tns corpus prepare --worker Mintference
+# Or restrict the independent preparation to an explicit pool:
+tns corpus prepare --workers 'HAL (local)' Mintference
 tns corpus preparation
 # Optional, not a default:
 tns corpus prepare --worker Mintference --deduplicate
@@ -328,7 +348,11 @@ tns corpus prepstop
 Use **Dataset library recipe** to select an exact DatasetRef without touching the
 classic pretraining or posttraining configuration. For pretraining, select the
 requested byte/BPE tokenizer, vocabulary, context, token budget, validation
-fraction and split seed. SFT/continued pretraining instead uses an exact saved
+fraction and split seed. For FlexOlmo pretraining, set Specialist count to
+the number of independent specialists in the graph model (0 = dense; N = one
+reference partition plus N specialist partitions). This pins one shared
+tokenizer and the matching partition count independently of model dimensions.
+SFT/continued pretraining instead uses an exact saved
 base model's original tokenizer and a sequence length. Optional curation remains
 explicit and no model training is started. Saved recipe metadata appears next to
 its preparation status. **Add recipe to Graph** inserts Dataset library and
@@ -350,7 +374,10 @@ tns corpus preparation --recipe '{"ref":"file:my-data.txt","objective":"pretrain
 `tns corpus prepstop --recipe '<same JSON>'` cancels that specific recipe.
 Without `--recipe`, the existing classic preparation commands remain available.
 
-Preparation runs on an enabled data worker, independently of model training.
+Preparation runs on an enabled data worker, independently of model training. An explicit
+worker pool limits eligible workers but does not split BPE training or create
+separate tokenizers: the first eligible member of the selected pool performs
+the one preparation job.
 A matching finished product is reused across runs; source content, tokenizer,
 context, partition count, token budget, split and seed identify the recipe.
 The tokenizer and content-addressed train/validation token shards are pinned
@@ -866,11 +893,12 @@ unchanged. The click-to-connect gesture remains available.
 Run saves a valid draft, checks required inputs, init/exit, data/tokenizer
 identity and optimizer/model lineage (including across nested subgraphs),
 available enabled workers and explicit preprocessing artifacts, and queues
-a real existing dense training pipeline. The selected dataset is resolved
+a real existing dense or FlexOlmo training pipeline. The selected dataset is resolved
 from the central library, not copied into a second data manager. For BPE or
 acquired data, prepare matching token shards explicitly; this graph release does
 not secretly tokenize at training time. Choose Qwen3 or Native Dense and output
-a checkpoint or evaluated Safetensors. The existing worker and Overview job state,
+a checkpoint or evaluated Safetensors; FlexOlmo assembles its sealed reference
+and independent specialists into evaluated Safetensors. The existing worker and Overview job state,
 run directory, progress logs, event receipt and inference Model Manager are used.
 The run pins the workflow, optimizer, scheduler and training configuration;
 classic training configuration is not rewritten. Update workers to protocol 14.
@@ -888,10 +916,49 @@ Playground execute in the coordinator process and accept a coordinator-only
 context (or no context). Worker placement has one contract: Worker Pool → Distribution Strategy → ExecutionContext.
 Requested and resolved placement are recorded per node. Preflight returns the DAG order and per-node placements rather than a global first-trainer recipe.
 No network or model settings are silently changed.
-DDP, FSDP, pipeline parallelism, DiLoCo/FlexOlmo and remote artifact operations
-require separate native execution adapters; they are not simulated by distributing
-independent jobs. This change uses protocol 14 unchanged and does not add
-parallel execution of graph branches.
+**Distributed FlexOlmo:** Select FlexOlmo in Causal LM architecture, set
+`specialist_count` (1–64) and `flex_top_k`, and select the FlexOlmo
+strategy in Distribution Strategy. The connected Worker Pool is an explicit
+allowlist. Choose a registered worker for the public reference and one per
+specialist slot in order; one worker may handle multiple slots sequentially.
+Different workers can train independently and concurrently after the
+reference checkpoint is sealed. Causal LM training exposes separate reference
+and specialist steps/batch sizes. Graph-selected Torch optimizers/schedulers
+run on the actual trainable parameters. Workers receive pinned token data and
+the exact verified reference hash. An unavailable designated worker blocks
+preflight or fails that stage, never silently substitutes. Save Model must use
+Safetensors for this checkpoint set; it verifies/merges accepted specialists
+without joint retraining. The original reference remains unchanged. Graph
+history reports exact worker assignments and stage metrics. Inference and
+model assembly remain Coordinator operations.
+
+Import `samples/graph-flexolmo.json` for a small smoke-test workflow; replace
+its worker names with your own registered worker names and run Preflight.
+For BPE or acquired source data, explicitly prepare the matching dataset
+recipe using the same specialist count, budget, split, seed, context and
+tokenizer. Update all involved FlexOlmo graph workers to protocol 17; dense
+graphs still accept 14, resume 15, and posttraining 16. DDP, FSDP, pipeline
+parallelism, DiLoCo and remote artifact operations still need separate
+execution adapters. Independent graph branches remain sequential, not a
+simulation of synchronized distributed training.
+
+**Graph data operations:** A Worker Pool can also feed an **Acquire Dataset**
+node directly. Pick a registered source, stored/download byte budgets (or
+entire file list), and optionally a previously stopped acquisition ID with
+its same pinned pool. The node leases file groups through the same manifest
+scheduler and records the exact persisted dataset reference and progress;
+Stop cancels the exact acquisition attempt, retaining its verified cache.
+**Prepare Dataset** takes Dataset library plus Worker Pool and explicitly
+builds the selected byte/BPE recipe, including a FlexOlmo partition count
+and optional deduplication. One worker builds the common tokenizer and all
+partitions; the pool limits eligibility. Both operations are independent
+terminal graph jobs, publishing persistent entries into the shared dataset
+library. Select those exact entries in the subsequent training graph. No
+hidden acquisition or preparation runs during training preflight, and
+acquisition-to-training in a single dynamically materialized DAG is not yet
+supported. Training Data remains available for source management and the
+same jobs. Distributed FlexOlmo and these data-job graphs export as
+source-only Python designs, not pretend standalone distributed runtimes.
 The executor follows the graph's typed dependency order, rather than requiring
 one globally fixed training recipe. Each trainer independently compiles its
 upstream recipe, and independent trainer branches execute sequentially through

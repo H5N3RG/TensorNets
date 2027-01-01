@@ -19,6 +19,7 @@ import prepared_peer
 import server_state
 import server_training
 import swarm
+from worker_pool import configured_names
 
 _lock=threading.RLock()
 _active={}
@@ -53,7 +54,10 @@ def _status(jid,job):
     if not original:out["documents"]=sum(r.get("documents",0) for r in reports)
     out["tiles"]=len(distinct) if completed else sum(len(r.get("tiles",[])) if isinstance(r.get("tiles"),list) else r.get("tiles",0) for r in reports)
     out["tasks"]=[{"id":t["id"],"worker":t.get("worker"),"status":"retry_wait" if t.get("retry_at",0)>time.time() else t["state"],
-                   "target_bytes":t["spec"]["target_bytes"],"retry_at":t.get("retry_at"),"message":t.get("message",""),**t.get("progress",{})} for t in job["tasks"]]
+                   "target_bytes":t["spec"]["target_bytes"],"retry_at":t.get("retry_at"),"message":t.get("message",""),**t.get("progress",{}),
+                   "files_total":len(t["items"]),"files_done":r.get("files_done",len(r.get("origins",[])))}
+                  for t,r in zip(job["tasks"],reports)]
+    out["workers"]=_selected_workers(job["spec"])
     out["text_mode"]=job["spec"].get("text_mode","legacy-normalized");out["execution"]="distributed";return out
 
 def _terminal(jid,job):
@@ -98,6 +102,9 @@ def status(jid=None):
             p=job_dir(jid)/"status.json"
             if not p.is_file():raise ValueError("Unknown corpus build")
             out=_read(p)
+            if "workers" not in out:
+                spec_path=job_dir(jid)/"spec.json"
+                if spec_path.is_file():out["workers"]=_selected_workers(_read(spec_path))
             if out["status"]=="running":out={**out,"status":"interrupted","message":"Resume saved file plan"}
             return out
         root=_root()/"jobs"
@@ -159,6 +166,11 @@ def remove(jid):
     return result
 
 
+def _selected_workers(spec):
+    """Exact persisted coordinator-side placement; empty means automatic."""
+    return list(spec.get("workers") or ([spec["worker"]] if spec.get("worker") else []))
+
+
 def discover_plan(spec,*,fetcher_factory=builder.Fetcher):
     if spec.get("direct_file"):
         raw=(spec["manifest_url"]+"\n").encode()
@@ -168,9 +180,17 @@ def discover_plan(spec,*,fetcher_factory=builder.Fetcher):
     # Large file groups go to different workers. All source URLs are pinned
     # once; no worker repeats live metadata discovery.
     n=min(len(items),16,max(1,spec["max_download_bytes"]//(2*1024**3)) if spec["max_download_bytes"] is not None else 16,max(1,spec["target_bytes"]//(512*1024**2)) if spec["target_bytes"] is not None else 16)
-    if spec["worker"]:n=1
+    selected=_selected_workers(spec)
+    if len(selected)==1:n=1
+    elif selected:
+        # Explicit pools also partition smaller acquisitions whenever whole
+        # files and per-part minimum budgets permit parallelism.
+        n=min(len(items),max(n,len(selected)),
+              max(1,spec["max_download_bytes"]//builder.CHUNK) if spec["max_download_bytes"] is not None else len(items),
+              max(1,spec["target_bytes"]//1024) if spec["target_bytes"] is not None else len(items))
     tasks=[]
-    worker_spec={k:v for k,v in spec.items() if k!="direct_file"}  # planner-only flag, protocol unchanged
+    # Coordinator-only placement must not alter the original worker protocol.
+    worker_spec={k:v for k,v in spec.items() if k not in ("direct_file","workers")}
     for i in range(n):
         target=None if spec["target_bytes"] is None else spec["target_bytes"]*(i+1)//n-spec["target_bytes"]*i//n
         budget=None if spec["max_download_bytes"] is None else spec["max_download_bytes"]*(i+1)//n-spec["max_download_bytes"]*i//n
@@ -228,11 +248,14 @@ def start(raw):
     # New acquisition always pins untouched publisher bytes.
     spec=builder.validate_spec({**raw,"text_mode":builder.ORIGINAL_MODE})
     if not server_state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
-    if spec["worker"] and not server_state.settings["workers"].get(spec["worker"],{}).get("enabled"):raise ValueError("Select an enabled worker")
-    if spec["worker"]:
-        node=server_state.nodes.get(spec["worker"],{})
+    if spec.get("workers"):
+        spec["workers"]=configured_names(spec["workers"],local_name=server_state.local_worker_name)
+    for name in _selected_workers(spec):
+        if not server_state.settings["workers"].get(name,{}).get("enabled"):
+            raise ValueError(f"Select an enabled worker: {name}")
+        node=server_state.nodes.get(name,{})
         if node and time.time()-node.get("seen",0)<15 and node.get("protocol",0)<store.ORIGINAL_PROTOCOL:
-            raise ValueError("Update selected worker: original-file acquisition requires protocol 11")
+            raise ValueError(f"Update selected worker {name}: original-file acquisition requires protocol 11")
     with _lock:
         if _active:raise ValueError("A corpus build is already running")
         return _launch("corpus-"+secrets.token_hex(8),spec)
@@ -295,17 +318,19 @@ def worker_busy(name):return worker_status(name) is not None
 
 def poll(name,peer_id=""):
     with _lock:
-        if name not in _peers or _peers[name].get("peer_id")!=peer_id:return None
+        if (name not in _peers or _peers[name].get("peer_id")!=peer_id
+                or not server_state.settings["workers"].get(name,{}).get("enabled")):return None
         for jid,job in list(_active.items()):
             _expire(jid,job)
-            if jid not in _active or job["spec"]["worker"] not in (None,name) or job["state"].get("retry_at",0)>time.time():continue
+            selected=_selected_workers(job["spec"])
+            if jid not in _active or (selected and name not in selected) or job["state"].get("retry_at",0)>time.time():continue
             if job["spec"].get("text_mode")==builder.ORIGINAL_MODE and server_state.nodes.get(name,{}).get("protocol",0)<store.ORIGINAL_PROTOCOL:
                 continue
             if any(t["state"]=="leased" and t.get("worker")==name for t in job["tasks"]):return None
             def available(t):
                 if t["state"]!="pending" or t.get("retry_at",0)>time.time():return False
                 prior=t.get("worker")
-                if not prior or prior==name:return True
+                if not prior or prior==name or (selected and prior not in selected):return True
                 # Prefer the original worker's persistent progress while it
                 # remains online. Fail over only after it becomes unavailable.
                 peer=_peers.get(prior)

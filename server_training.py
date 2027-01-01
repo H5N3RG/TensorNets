@@ -682,8 +682,11 @@ def _handle_upload_stream(rdir, run_id, training, name):
     if name not in allowed_upload_names(training):
         return {"error": f"Invalid upload artifact name: {name}"}, 400
     reported_event = request.headers.get("X-TNS-Event-Id")
+    graph_flex=bool(load_run_meta(run_id).get("graph_run",{}).get("assignment")) if training["model"]["arch_type"]=="flexolmo" else False
     with server_state.lock:
         matched = _matching_job_checkpoint_locked(run_id, name, reported_event)
+        if graph_flex and (not reported_event or not matched or not matched.get("graph_recipe",{}).get("flexolmo")):
+            return {"error":"A FlexOlmo graph checkpoint may be committed only by its exact active graph job"},409
         upload_job_id = matched.get("job_id") if matched and reported_event else None
     limit = server_uploads.checkpoint_limit()
     started = time.monotonic()
@@ -697,6 +700,14 @@ def _handle_upload_stream(rdir, run_id, training, name):
             meta, _ = core.inspect_checkpoint_file(tmp)
             _verify_upload_checkpoint(meta, run_id, training, name)
             _verify_resume_result(meta,matched)
+            if graph_flex:
+                recipe=matched["graph_recipe"]
+                expected_slot=matched["slot"] if matched["type"]=="expert" else None
+                if (not meta or meta.get("run_id")!=run_id or meta.get("kind")!=matched["type"]
+                        or meta.get("slot")!=expected_slot or meta.get("step")!=matched["steps"]
+                        or meta.get("graph_state",{}).get("data_identity")!=recipe["data_identity"]
+                        or meta.get("graph_state",{}).get("recipe")!={k:recipe[k] for k in ("optimizer","scheduler")}):
+                    raise ValueError("FlexOlmo checkpoint does not match the exact pinned stage and graph recipe")
             del meta
             server_state.event("Coordinator", f"Checkpoint {name} validation passed; committing to run", category="checkpoint", code="validate_done", run_id=run_id, job_id=upload_job_id,
                                details={"elapsed_s": round(time.monotonic()-validation_started,2)})
@@ -704,9 +715,12 @@ def _handle_upload_stream(rdir, run_id, training, name):
                 matching = _matching_job_checkpoint_locked(run_id, name, reported_event)
                 if reported_event and matching is None:
                     raise ValueError("Checkpoint upload belongs to a stale or unknown execution")
+                if graph_flex and matching.get("checkpoint_sha256") not in (None,received["sha256"]):
+                    raise ValueError("A committed FlexOlmo checkpoint is sealed")
                 os.replace(tmp, rdir / f"{name}.pt")
                 if matching is not None:
                     matching["checkpoint_committed"] = True
+                    if graph_flex:matching["checkpoint_sha256"]=received["sha256"]
                     if matching.get("graph_recipe",{}).get("resume"):
                         try:(rdir/"resume-source.pt").unlink(missing_ok=True)
                         except OSError as ex:
@@ -1018,7 +1032,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
     typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
     selected_training=training_override if training_override is not None else server_state.settings["training"]
     graph_resume=(graph_context or {}).get("resume")
-    min_graph_protocol=nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL
+    graph_flex=bool((graph_context or {}).get("assignment"))
+    graph_specialist=graph_flex and typ=="expert"
+    min_graph_protocol=(nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL if graph_flex else
+                        nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL)
     if selected_training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
         return {"error":f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}; update dependencies"},409
     current_plan=architecture.manifest_for_training(selected_training)["plan"]
@@ -1069,7 +1086,16 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
     with server_state.lock:
         if not server_state.settings["roles"]["coordinator"]:
             return {"error": "This instance's coordinator role is disabled"}, 409
-        if graph_context and (server_state.preparing_jobs or server_state.jobs or server_state.active or server_state.merge_running
+        if graph_specialist:
+            pipe=server_state.pipeline or {}
+            if (pipe.get("id")!=pipeline_id or pipe.get("status")!="running" or pipe.get("stage")!="experts"
+                    or pipe.get("run_id")!=server_state.active_run_id or pipe.get("graph_context")!=graph_context):
+                return {"error":"FlexOlmo pipeline or pinned run identity changed"},409
+            planned=graph_context["assignment"]["experts"]
+            index=d.get("slot")
+            if type(index) is not int or not 0<=index<len(planned) or d.get("node")!=planned[index]:
+                return {"error":"Expert assignment differs from pinned graph"},409
+        elif graph_context and (server_state.preparing_jobs or server_state.jobs or server_state.active or server_state.merge_running
                               or (server_state.pipeline or {}).get("status")=="running" or server_state.inference_lock.locked()):
             return {"error":"Another job started before the graph could be queued"},409
         if typ == "expert":
@@ -1082,12 +1108,12 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             if name not in server_state.settings["workers"] and name.lower() in ("local","localhost","local worker"):
                 name = server_state.local_worker_name
         else:
-            available = _available_enabled_workers_locked(selected_training,min_protocol=min_graph_protocol if graph_context else 1)
+            available = _available_enabled_workers_locked(selected_training,min_protocol=min_graph_protocol if graph_context else 1,require_slot=not graph_flex)
             if not available:
                 return {"error": "No online, enabled, compatible and idle worker available"}, 409
             name = available[0]
         pref = server_state.settings["workers"].get(name)
-        if not pref or not pref["enabled"] or (not dense and pref["slot"] is None and not (typ == "expert" and d.get("slot") is not None)):
+        if not pref or not pref["enabled"] or (not dense and not graph_flex and pref["slot"] is None and not (typ == "expert" and d.get("slot") is not None)):
             return {"error": "Enable the worker first" if dense else "Enable the worker and assign a slot first"}, 409
         if name not in server_state.nodes or time.time() - server_state.nodes[name]["seen"] >= 15:
             return {"error": "Worker offline"}, 409
@@ -1127,6 +1153,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         if dense:
             if explicit_slot is not None:raise ValueError("Dense training has no expert slot")
             slot=None
+        elif graph_flex and typ=="trunk":
+            slot=None
+            if name!=graph_context["assignment"]["reference"]:
+                return {"error":"Reference worker differs from pinned graph"},409
         elif slot is None or not 0 <= slot < n_exp:
             return {"error": f"Worker slot {slot} is out of range for {n_exp} experts"}, 409
         label = f"expert{slot}" if typ == "expert" else typ
@@ -1152,9 +1182,17 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         if new_run_flag and (resume_flag or resume_run_id):
             raise ValueError("Use either 'new_run' or 'resume'/'resume_run_id', not both")
         resumed = False
-        if graph_context:
-            if typ!="trunk" or not dense or not new_run_flag or resume_flag or resume_run_id:
-                raise ValueError("Graph training must start a fresh dense run")
+        if graph_specialist:
+            rid=server_state.active_run_id
+            rdir_active=run_dir_for(rid)
+            pinned_meta=load_run_meta(rid)
+            run_training=pinned_meta["training"]
+            if run_training!=t or pinned_meta.get("graph_run")!=graph_context or not pinned_meta.get("graph_anchor_sha256"):
+                raise ValueError("Expert must use its graph's sealed reference and pinned training configuration")
+            _assert_run_corpus_unchanged(rid,run_training)
+        elif graph_context:
+            if typ!="trunk" or (not dense and not graph_flex) or not new_run_flag or resume_flag or resume_run_id:
+                raise ValueError("Graph training must start a fresh supported run")
             rid,rdir_active,run_training=_create_fresh_run(t,ah)
             from corpus_builder import atomic_json
             raw=json.loads((rdir_active/"run.json").read_text())
@@ -1291,6 +1329,10 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
                 raise ValueError("Child run dataset/tokenizer differs from parent checkpoint")
             job_payload["graph_recipe"]={k:copy.deepcopy(graph_context[k]) for k in ("optimizer","scheduler")}
             job_payload["graph_recipe"]["data_identity"]=identity
+            if graph_flex:
+                job_payload["graph_recipe"]["flexolmo"]=True
+                if graph_specialist:
+                    job_payload["graph_recipe"]["anchor_sha256"]=load_run_meta(rid)["graph_anchor_sha256"]
             if graph_resume:
                 job_payload["graph_recipe"]["resume"]={k:graph_resume[k] for k in ("sha256","step","device_type","precision","torch_version")}
                 job_payload["graph_recipe"]["resume"]["run_id"]=graph_resume["artifact"]["run_id"]
@@ -1337,7 +1379,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             server_state.preparing_jobs.pop(prep_key,None)
 
 
-def _available_enabled_workers_locked(training=None, *, min_protocol=1):
+def _available_enabled_workers_locked(training=None, *, min_protocol=1, require_slot=True):
     """Return enabled, online, idle worker names (caller holds server_state.lock)."""
     now = time.time()
     t=training if training is not None else server_state.settings["training"]
@@ -1349,7 +1391,7 @@ def _available_enabled_workers_locked(training=None, *, min_protocol=1):
         if wn == server_state.local_worker_name and (not roles["worker"] or roles["worker_target"] != "local" or server_state.inference_lock.locked()):
             continue
         experts = t["experts"]
-        if experts and (type(pref.get("slot")) is not int or not 0 <= pref["slot"] < len(experts)):
+        if require_slot and experts and (type(pref.get("slot")) is not int or not 0 <= pref["slot"] < len(experts)):
             continue
         node_info = server_state.nodes.get(wn)
         if not node_info or now - node_info.get("seen", 0) >= 15:
@@ -1400,6 +1442,15 @@ def stop_pipeline(reason="Stopped by user"):
     return stopped
 
 
+def _cancel_failed_graph_specialists_locked(pipe):
+    """Cancel only unclaimed stages of this failed graph; active jobs finish normally."""
+    if not (pipe.get("graph_context") or {}).get("assignment"):return
+    for worker,job in list(server_state.jobs.items()):
+        if job.get("pipeline_id")==pipe["id"]:
+            server_state.jobs.pop(worker)
+            cancel_queued_job(job,"FlexOlmo graph failed before dispatch")
+
+
 def _dispatch_pipeline_experts():
     """Dispatch queued pipeline expert slots across all currently free enabled workers."""
     to_queue = []
@@ -1407,33 +1458,63 @@ def _dispatch_pipeline_experts():
         pipe = server_state.pipeline
         if not isinstance(pipe, dict) or pipe.get("status") != "running" or pipe.get("stage") != "experts":
             return []
-        current=architecture.manifest_for_training(server_state.settings["training"])
+        graph_context=pipe.get("graph_context")
+        assignment=(graph_context or {}).get("assignment")
+        selected=load_run_meta(pipe["run_id"])["training"] if graph_context else server_state.settings["training"]
+        current=architecture.manifest_for_training(selected)
         if pipe.get("partition_manifest_sha256") and current["manifest_sha256"]!=pipe["partition_manifest_sha256"]:
             pipe.update(status="failed",stage="failed",error="Selected architecture differs from pinned pipeline",finished_at=time.time())
+            _cancel_failed_graph_specialists_locked(pipe)
             _pipeline_terminal(pipe)
             return []
-        free_workers = _available_enabled_workers_locked()
-        while free_workers and pipe["remaining_experts"]:
-            worker = free_workers.pop(0)
-            slot = pipe["remaining_experts"].pop(0)
-            pipe["dispatched_experts"][worker] = slot
-            to_queue.append((worker, slot, pipe.get("steps")))
+        if assignment:
+            if pipe["run_id"]!=server_state.active_run_id:
+                pipe.update(status="failed",stage="failed",error="FlexOlmo pinned run changed",finished_at=time.time())
+                _cancel_failed_graph_specialists_locked(pipe)
+                _pipeline_terminal(pipe)
+                return []
+            free_workers=_available_enabled_workers_locked(selected,min_protocol=nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL,require_slot=False)
+            for slot in pipe["remaining_experts"][:]:
+                worker=assignment["experts"][slot]
+                if worker in pipe["dispatched_experts"]:
+                    # Same physical worker may receive multiple slots sequentially.
+                    continue
+                if worker not in free_workers:
+                    pipe.update(status="failed",stage="failed",error=f"Assigned specialist worker {worker} is unavailable; no substitution",finished_at=time.time())
+                    _cancel_failed_graph_specialists_locked(pipe)
+                    _pipeline_terminal(pipe)
+                    return []
+                pipe["remaining_experts"].remove(slot)
+                pipe["dispatched_experts"][worker]=slot
+                to_queue.append((worker,slot,pipe.get("steps")))
+                free_workers.remove(worker)
+        else:
+            free_workers = _available_enabled_workers_locked()
+            while free_workers and pipe["remaining_experts"]:
+                worker = free_workers.pop(0)
+                slot = pipe["remaining_experts"].pop(0)
+                pipe["dispatched_experts"][worker] = slot
+                to_queue.append((worker, slot, pipe.get("steps")))
     dispatched = []
     for worker, slot, steps in to_queue:
         payload = {"type": "expert", "node": worker, "slot": slot}
         if steps is not None:
             payload["steps"] = int(steps)
-        body, code = enqueue_training_job(payload, pipeline_id=pipe["id"])
+        try:
+            body, code = enqueue_training_job(payload,pipeline_id=pipe["id"],
+                training_override=selected if assignment else None,graph_context=graph_context if assignment else None)
+        except (ValueError,OSError,RuntimeError) as ex:
+            body,code={"error":str(ex)},409
         if code >= 400:
             err = body.get("error", f"Failed to queue expert{slot} on {worker}")
             with server_state.lock:
-                pipe = server_state.pipeline
-                if isinstance(pipe, dict) and pipe.get("status") == "running":
+                if server_state.pipeline is pipe and pipe.get("status") == "running":
                     pipe["status"] = "failed"
                     pipe["stage"] = "failed"
                     pipe["error"] = err
                     pipe["dispatched_experts"].pop(worker, None)
                     pipe["finished_at"] = time.time()
+                    _cancel_failed_graph_specialists_locked(pipe)
                     _pipeline_terminal(pipe)
             server_state.event("Coordinator", f"Pipeline failed queueing expert{slot}: {err}", "ERROR")
             return dispatched
@@ -1454,7 +1535,9 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         selected=training_override if training_override is not None else server_state.settings["training"]
         if graph_context and (server_state.preparing_jobs or server_state.inference_lock.locked()):raise RuntimeError("Wait for active jobs or inference")
         graph_resume=(graph_context or {}).get("resume")
-        free_workers = _available_enabled_workers_locked(selected,min_protocol=(nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL) if graph_context else 1)
+        assignment=(graph_context or {}).get("assignment")
+        min_proto=(nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL if assignment else nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL) if graph_context else 1
+        free_workers = _available_enabled_workers_locked(selected,min_protocol=min_proto,require_slot=not bool(assignment))
         if worker:free_workers=[n for n in free_workers if n==worker]
         if not free_workers:
             raise ValueError("No online enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
@@ -1562,6 +1645,7 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
             pipe["remaining_experts"] = []
             pipe["dispatched_experts"] = {}
             pipe["finished_at"] = time.time()
+            _cancel_failed_graph_specialists_locked(pipe)
             _pipeline_terminal(pipe)
             server_state.event("Coordinator", f"Pipeline {pipe['id']} failed: {pipe['error']}", "ERROR")
             return
@@ -1614,6 +1698,25 @@ def advance_pipeline(completed_job=None, error=None, worker_name=None):
             server_state.event("Coordinator", f"Pipeline {pipe['id']} completed (merged)")
 
     if dispatch_experts:
+        if stage=="trunk" and (pipe.get("graph_context") or {}).get("assignment"):
+            try:
+                from corpus_store import hash_file
+                from corpus_builder import atomic_json
+                folder=run_dir_for(pipe["run_id"])
+                digest=hash_file(folder/"trunk.pt")[0]
+                if completed_job.get("checkpoint_sha256")!=digest:
+                    raise ValueError("Reference bytes differ from the committed worker receipt")
+                with server_state.lock:
+                    if server_state.pipeline is not pipe or pipe.get("status")!="running":return
+                    raw=json.loads((folder/"run.json").read_text())
+                    raw["graph_anchor_sha256"]=digest
+                    atomic_json(folder/"run.json",raw)
+            except (OSError,ValueError,RuntimeError) as ex:
+                with server_state.lock:
+                    if server_state.pipeline is pipe and pipe.get("status")=="running":
+                        pipe.update(status="failed",stage="failed",error=f"Could not pin sealed reference: {ex}",finished_at=time.time())
+                        _pipeline_terminal(pipe)
+                return
         _dispatch_pipeline_experts()
     elif trigger_merge:
         pinned_training=load_run_meta(pipe["run_id"])["training"] if pipe.get("graph_context") else None

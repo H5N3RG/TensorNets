@@ -193,17 +193,29 @@ def preparation_recipe(raw):
     """Independent library recipe; deliberately never reads the classic training config."""
     from nodetorch_ops import CORE
     import server_posttraining as post
-    d={**copy.deepcopy(CORE["tns-dataset"]["params"]),"objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"base_model":""}
+    d={**copy.deepcopy(CORE["tns-dataset"]["params"]),"objective":"pretraining","tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"base_model":"","specialist_count":0}
     if not isinstance(raw,dict) or set(raw)-set(d):raise ValueError("Invalid library preparation recipe")
     d.update(raw)
     if not isinstance(d["ref"],str) or not d["ref"] or d["ref"]=="current":raise ValueError("Select an exact dataset from the library")
     if d["objective"] not in ("pretraining","sft","continued"):raise ValueError("Invalid preparation objective")
+    specialists=d["specialist_count"]
+    if type(specialists) is not int or not 0<=specialists<=64:
+        raise ValueError("Specialist count must be an integer from 0 to 64")
+    if specialists and d["objective"]!="pretraining":
+        raise ValueError("Specialist shards are only supported for independent FlexOlmo pretraining")
     if d["objective"]=="pretraining":
         if d["base_model"]:raise ValueError("Pretraining uses its own tokenizer, not a base model")
         t=config.operator_default_training();apply_dataset_recipe(t,d)
         t["experts"]=[]
         t["tokenizer"].update(type=d["tokenizer_type"],vocab_size=d["vocab_size"],path="")
         t["model"].update(vocab_size=d["vocab_size"],ctx_len=d["context_length"])
+        if specialists:
+            # The preparation identity depends on partition count, not the
+            # model's width or layer count. Use a valid FlexOlmo shape to derive
+            # the same reference + specialist partition count as graph training.
+            t["model"].update(arch_type="flexolmo",flex_top_k=min(4,specialists+1),grad_checkpointing=False)
+            width=t["model"]["d_model"]*t["model"]["ffn_mult"]
+            t["experts"]=[{"name":f"specialist{i}","width":width} for i in range(specialists)]
         t=config.validate_training(t)
         if t["tokenizer"]["vocab_size"]!=d["vocab_size"]:raise ValueError("Byte tokenizer needs vocabulary size 256")
         return d,t,None,None

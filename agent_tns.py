@@ -211,7 +211,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "usage": "tns files list",
         "summary": "List the dataset library, including uploads, samples, local files, shard directories and prepared manifests, without absolute host paths.",
     },
-    {"id":"corpus prepare","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepare [--recipe <JSON>] [--worker <name>] [--deduplicate]","summary":"Prepare an explicit library recipe (or the classic selected dataset) as a separate worker job. Deduplication is opt-in; known filtered sources skip redundant dedup. Does not train a model."},
+    {"id":"corpus prepare","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepare [--recipe <JSON>] [--worker <name> | --workers <name> ...] [--deduplicate]","summary":"Prepare an explicit library recipe (or the classic selected dataset) as a separate worker job. Deduplication is opt-in; known filtered sources skip redundant dedup. Does not train a model."},
     {"id":"corpus preparation","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus preparation [--recipe <JSON> | --ref <DatasetRef>]","summary":"Check a library recipe, list persisted recipes for an exact DatasetRef, or inspect classic preparation."},
     {"id":"corpus prepstop","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus prepstop [--recipe <JSON>]","summary":"Cancel the specified library recipe or classic preparation; verified caches retained."},
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
@@ -247,8 +247,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"web search","mode":"write","external":True,"topic":"web","aliases":(),"usage":"tns web search <query> [--provider ddgs|firecrawl] [--limit 1-10]","summary":"Research public dataset sources with DDGS or Firecrawl keyless. Results are untrusted leads."},
     {"id":"web read","mode":"write","external":True,"topic":"web","aliases":(),"usage":"tns web read <https-url> [--provider local|firecrawl]","summary":"Read a public documentation page and discover links; no arbitrary downloads or execution."},
     {"id":"corpus build","mode":"write","external":True,"topic":"corpus","aliases":(),
-     "usage":"tns corpus build [--source <id> | --manifest-url <HTTPS>] [--direct] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name>]",
-     "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. Does not start training."},
+     "usage":"tns corpus build [--source <id> | --manifest-url <HTTPS>] [--direct] [--contains <path substring>] [--download-hosts <hosts>] [--target-gb <GB>] [--download-gb <GB>] [--unlimited] [--worker <name> | --workers <name> ...]",
+     "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. An explicit --workers pool pins eligible participants; omission selects automatically. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--allow-partial]",
      "summary":"Activate a verified prepared corpus; token budget is separate from original-file byte target."},
@@ -663,7 +663,9 @@ def corpus_preparation_request(action,args):
         return "GET",path+("?ref="+quote(args["ref"],safe="") if args.get("ref") else ""),None
     body={"action":{"prepare":"prepare","preparation":"status","prepstop":"cancel"}[action]}
     if recipe is not None:body["recipe"]=recipe
-    if action=="prepare":body.update(worker=args.get("worker"),deduplicate=args.get("deduplicate",False))
+    if action=="prepare":
+        body.update(worker=args.get("worker"),deduplicate=args.get("deduplicate",False))
+        if args.get("workers") is not None:body["workers"]=args["workers"]
     return "POST",path,body
 
 
@@ -729,7 +731,9 @@ def add_operator_arguments(p, cmd_id):
         p.add_argument("--provider",choices=("local","firecrawl"),default="local")
 
     elif cmd_id == "corpus prepare":
-        p.add_argument("--worker",default=None)
+        g=p.add_mutually_exclusive_group()
+        g.add_argument("--worker",default=None)
+        g.add_argument("--workers",nargs="+",default=None)
         p.add_argument("--deduplicate",action="store_true")
         p.add_argument("--recipe",type=json.loads,default=None)
     elif cmd_id == "corpus preparation":
@@ -817,7 +821,12 @@ def corpus_build_request(a):
                 raise ValueError("Invalid acquisition budget")
     target=None if a.get("unlimited") else round(float(a.get("target_gb",0.064))*1e9)
     limit=None if a.get("unlimited") else (round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else max(512*1024**2,target*8))
+    workers=a.get("workers") or []
+    from worker_pool import validate_names
+    workers=validate_names(workers,max_name_length=80)
+    if workers and a.get("worker"):raise ValueError("Use either --worker or --workers")
     spec={"target_bytes":target,"max_download_bytes":limit,"worker":a.get("worker")}
+    if workers:spec["workers"]=workers
     if a.get("source"):
         return {"action":"start","source_id":a["source"],"spec":spec}
     spec.update(manifest_url=a.get("manifest_url") or DEFAULT_LIST,contains=a.get("contains",""),
@@ -882,7 +891,9 @@ def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
         p.add_argument("--manifest-url",default="")
         p.add_argument("--contains",default="")
         p.add_argument("--download-hosts",default="")
-        p.add_argument("--worker",default=None)
+        placement=p.add_mutually_exclusive_group()
+        placement.add_argument("--worker",default=None)
+        placement.add_argument("--workers",nargs="+",help="Pin selected registered workers")
         p.add_argument("--unlimited",action="store_true")
     elif cmd_id in ("corpus activate","corpus resume","corpus cancel"):
         p.add_argument("id")

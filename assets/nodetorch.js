@@ -99,7 +99,13 @@ window.NodeTorch=(()=>{
     if(report.ready){
       box.append(make('p',(report.order?.length||0)+' operations validated. No training started.'));
       const entries=Object.entries(report.placements||{});
-      if(entries.length){const ul=make('ul');for(const [key,pl] of entries)ul.append(make('li',(nodeBy(key)?.label||key)+' → '+pl.worker));box.append(ul)}
+      if(entries.length){const ul=make('ul');for(const [key,pl] of entries){
+        const label=nodeBy(key)?.label||key;
+        if(pl.assignment){
+          ul.append(make('li',label+' · Public reference → '+pl.assignment.reference));
+          pl.assignment.experts.forEach((worker,i)=>ul.append(make('li','Specialist '+i+' → '+worker)))
+        }else ul.append(make('li',label+' → '+pl.worker))
+      }box.append(ul)}
     }else{
       const ul=make('ul');for(const issue of issues)ul.append(make('li',(issue.node?(nodeBy(issue.node)?.label||issue.node)+': ':'')+issue.message));box.append(ul);
       if(!issues.length)box.append(make('p',message||'Workflow is not executable.'))
@@ -351,6 +357,13 @@ window.NodeTorch=(()=>{
   function metricsView(report){
     const box=make('div',null,'graph-metrics');
     if(!report?.available){box.append(make('span',report?.reason||'No recorded metrics yet.','small muted'));return box}
+    if(Array.isArray(report.stages)){
+      for(const stage of report.stages){
+        const job=stage.job||{};
+        box.append(make('strong',stage.label+' · '+(job.node||'')+' · '+(job.status||'')),metricsView(stage));
+      }
+      return box
+    }
     const chart=sparkline(report.loss);if(chart)box.append(chart);
     const p=report.job?.progress||{},last=report.loss?.at(-1)?.[1],speed=p.tokens_s??report.speed?.at(-1)?.[1];
     const parts=[];
@@ -1082,7 +1095,29 @@ window.NodeTorch=(()=>{
     }
     for(const [k,v] of Object.entries(p)){
       if(n.operation==='tns-posttrain-update'&&p.update==='full'&&['rank','alpha','dropout','target_modules'].includes(k))continue;
-      if(k==='ref'){
+      if(n.operation==='tns-model'&&p.architecture!=='flexolmo'&&['specialist_count','flex_top_k'].includes(k))continue;
+      if(n.operation==='tns-distribution'&&p.strategy!=='flexolmo'&&['reference_worker','expert_workers'].includes(k))continue;
+      if(n.operation==='tns-train'&&['expert_steps','expert_batch_size'].includes(k)){
+        const link=graph.edges.find(e=>e.to.node===n.id&&e.to.port==='model'),model=graph.nodes.find(x=>x.id===link?.from.node);
+        if(model?.operation==='tns-model'&&model.params.architecture!=='flexolmo')continue;
+      }
+      if(n.operation==='tns-acquire-data'&&p.resume_id&&['source_id','target_bytes','download_bytes','unlimited'].includes(k))continue;
+      if(n.operation==='tns-acquire-data'&&p.unlimited&&['target_bytes','download_bytes'].includes(k))continue;
+      if(k==='source_id'&&n.operation==='tns-acquire-data'){
+        const i=field('Saved dataset source',v,x=>{p[k]=x;mark()},[{value:'',label:'Select source'}]);
+        api('/api/data/sources').then(r=>{if(!i.isConnected)return;for(const f of r.sources||[]){if([...i.options].some(o=>o.value===f.id))continue;const o=make('option',f.name||f.id);o.value=f.id;i.append(o)}i.value=p[k]}).catch(()=>{});
+      }else if(k==='resume_id'&&n.operation==='tns-acquire-data'){
+        const i=field('Resume pinned acquisition',v,x=>{p[k]=x;mark();render();inspector()},[{value:'',label:'Start a new acquisition'}]);
+        api('/api/data/builder').then(r=>{if(!i.isConnected)return;for(const f of r.builds||[]){if(!['failed','interrupted','cancelled','underfilled'].includes(f.status)||[...i.options].some(o=>o.value===f.id))continue;const o=make('option',f.id+' · '+f.status);o.value=f.id;i.append(o)}i.value=p[k]}).catch(()=>{});
+      }else if(k==='unlimited'&&n.operation==='tns-acquire-data'){
+        field('Entire file list (no aggregate limit)',v,x=>{p[k]=x;mark();render();inspector()});
+      }else if(k==='target_bytes'&&n.operation==='tns-acquire-data'){
+        field('Stored original files (bytes)',v,x=>{p[k]=x;mark()});
+      }else if(k==='download_bytes'&&n.operation==='tns-acquire-data'){
+        field('Download budget bytes (0 = automatic)',v,x=>{p[k]=x;mark()});
+      }else if(k==='specialist_count'&&n.operation==='tns-prepare-data'){
+        field('Independent specialists (0 = dense)',v,x=>{p[k]=x;mark()});
+      }else if(k==='ref'){
         const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'}]);
         api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if(f.graph_selectable===false||f.ref==='current')continue;if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.display_name||f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='adapter_run'){
@@ -1099,11 +1134,46 @@ window.NodeTorch=(()=>{
         const label=make('label','LoRA target modules');const i=make('textarea');i.setAttribute('aria-label','LoRA target modules');i.rows=3;i.value=v.join('\n');i.onchange=()=>{p[k]=i.value.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);mark()};label.append(i);box.append(label);
       }else if(k==='workers'&&Array.isArray(v)){
         workerPoolField(box,n,p,k);
+      }else if(k==='reference_worker'){
+        box.append(make('label','Public reference worker'));
+        box.append(registeredWorkerSelect(v,x=>{p[k]=x;mark()},'Public reference worker'));
+      }else if(k==='expert_workers'&&Array.isArray(v)){
+        expertWorkersField(box,p,k);
       }else{
         const opts=spec.choices?.[k]||(k==='type'?['byte','bpe']:k==='architecture'?['qwen3','modern']:k==='format'?['safetensors','checkpoint']:null);
-        field(k,v,x=>{p[k]=x;mark();if(k==='update'&&n.operation==='tns-posttrain-update'){render();inspector()}},opts)
+        field(k,v,x=>{p[k]=x;mark();if((k==='update'&&n.operation==='tns-posttrain-update')||k==='architecture'||k==='strategy'){render();inspector()}},opts)
       }
     }
+  }
+  function registeredWorkerSelect(value,changed,title){
+    const select=make('select');select.setAttribute('aria-label',title);
+    const add=(name,label=name)=>{if([...select.options].some(o=>o.value===name))return;const o=make('option',label);o.value=name;select.append(o)};
+    add('','Select worker');add('local');if(value)add(value);select.value=value||'';
+    select.onchange=()=>changed(select.value);
+    api('/api/state?include_curves=0').then(r=>{
+      if(!select.isConnected)return;
+      for(const [name,info] of Object.entries(r.nodes||{})){
+        add(name,name+(info.online===false?' (offline)':'')+(info.enabled===false?' (disabled)':''));
+      }
+    }).catch(()=>{});
+    return select
+  }
+  function expertWorkersField(box,p,k){
+    const list=make('div',null,'graph-worker-list');
+    const draw=()=>{
+      list.replaceChildren();
+      p[k].forEach((worker,i)=>{
+        const title='Specialist '+i+' worker',row=make('div',null,'graph-worker-row');
+        const select=registeredWorkerSelect(worker,x=>{p[k][i]=x;mark()},title);
+        const remove=button('×',()=>{p[k].splice(i,1);mark();draw()});
+        remove.setAttribute('aria-label','Remove specialist '+i);
+        row.append(make('span','Specialist '+i),select,remove);list.append(row)
+      });
+      if(!p[k].length)list.append(make('p','No specialists assigned','small muted'));
+    };
+    box.append(make('label','Specialist assignments'),make('p','Match the model specialist count. Each selected worker must belong to the connected pool. A worker can train multiple slots sequentially.','small muted'),list,
+      button('Add specialist assignment',()=>{if(p[k].length<64){p[k].push('');mark();draw()}}));
+    draw()
   }
   function workerPoolField(box,n,p,k){
     const holder=make('div',null,'graph-worker-pool'),list=make('div',null,'graph-worker-list');
@@ -1179,6 +1249,12 @@ window.NodeTorch=(()=>{
       eln.classList.toggle('executing',!!running);eln.classList.toggle('done',!!done);
       eln.querySelector('.graph-node-progress')?.remove();
       if(running){
+        const dataProgress=result?.acquisition||result?.preparation;
+        if(dataProgress){
+          const summary=result?.acquisition?(dataProgress.files_done||0)+' / '+(dataProgress.files_total||0)+' files · '+((dataProgress.stored_bytes||0)/1e6).toFixed(2)+' MB':(dataProgress.phase||dataProgress.status)+(dataProgress.shards_total?' · '+(dataProgress.shards_done||0)+' / '+dataProgress.shards_total+' shards':'');
+          eln.append(make('div',summary,'graph-node-progress'));
+          continue;
+        }
         const p=runInfo.progress,training=['trunk','tns-posttrain'].includes(runInfo.stage);
         const worker=result?.worker||(training?runInfo.worker:null),location=worker?' · '+worker:'';
         eln.append(make('div',(training&&p?.total?'Step '+p.step+'/'+p.total+' · loss '+Number(p.loss).toFixed(3):
@@ -1191,6 +1267,12 @@ window.NodeTorch=(()=>{
           progress.append(make('span',result.download.filename),download);
         }else if(result.inference){
           progress.append(make('pre',result.inference.continuation||'(No generated tokens)','graph-playground-result'),make('span','Open node to try another prompt.'));
+        }else if(result.acquisition){
+          progress.append(make('span','Stored dataset · '+result.dataset_ref));
+          progress.append(make('span',(result.acquisition.files_done||0)+' files · '+((result.acquisition.stored_bytes||0)/1e6).toFixed(2)+' MB'));
+        }else if(result.preparation){
+          progress.append(make('span','Prepared dataset · '+result.dataset_ref));
+          if(result.preparation_id)progress.append(make('span',result.preparation_id.slice(0,12)));
         }else if(result.outputs?.adapter){
           progress.append(make('span',result.outputs.adapter.filename+' · '+result.outputs.adapter.run_id));
         }else if(result.outputs?.prepared){

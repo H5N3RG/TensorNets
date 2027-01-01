@@ -11,15 +11,18 @@ from functools import lru_cache
 GRAPH_PROTOCOL = 14
 GRAPH_RESUME_PROTOCOL = 15
 GRAPH_POSTTRAIN_PROTOCOL = 16
+GRAPH_FLEXOLMO_PROTOCOL = 17
 CORE = {
     "tns-dataset": dict(label="Dataset library",category="Data",role="init",inputs={},outputs={"dataset":"DatasetRef"},params={"ref":"","token_budget":80000000,"validation_fraction":0.05,"seed":0,"allow_partial":False}),
     "tns-tokenizer": dict(label="Prepared tokens / tokenizer",category="Data",role="operation",inputs={"dataset":"DatasetRef"},outputs={"tokens":"TokenDataset","tokenizer":"Tokenizer"},params={"type":"byte","vocab_size":256}),
-    "tns-model": dict(label="Causal LM architecture",category="Model",role="operation",inputs={"tokenizer":"Tokenizer"},outputs={"model":"Model"},params={"architecture":"qwen3","d_model":128,"n_layers":2,"n_heads":4,"n_kv_heads":2,"ctx_len":128,"ffn_mult":4,"grad_checkpointing":False}),
+    "tns-acquire-data": dict(label="Acquire Dataset",category="Data",role="exit",inputs={"pool":"WorkerPool"},outputs={},params={"source_id":"","target_bytes":64000000,"download_bytes":0,"unlimited":False,"allow_partial":False,"resume_id":""}),
+    "tns-prepare-data": dict(label="Prepare Dataset",category="Data",role="exit",inputs={"dataset":"DatasetRef","pool":"WorkerPool"},outputs={},params={"tokenizer_type":"bpe","vocab_size":8192,"context_length":128,"specialist_count":0,"deduplicate":False},choices={"tokenizer_type":[{"value":"byte","label":"Byte"},{"value":"bpe","label":"BPE"}]}),
+    "tns-model": dict(label="Causal LM architecture",category="Model",role="operation",inputs={"tokenizer":"Tokenizer"},outputs={"model":"Model"},params={"architecture":"qwen3","d_model":128,"n_layers":2,"n_heads":4,"n_kv_heads":2,"ctx_len":128,"ffn_mult":4,"grad_checkpointing":False,"specialist_count":2,"flex_top_k":2},choices={"architecture":[{"value":"qwen3","label":"Qwen3 Dense"},{"value":"modern","label":"Native Dense"},{"value":"flexolmo","label":"FlexOlmo"}]}),
     "torch-optimizer": dict(label="Optimizer",category="Torch",role="operation",inputs={"model":"Model"},outputs={"optimizer":"Optimizer"},params={"implementation":"AdamW","options":{"lr":0.0003}}),
     "torch-scheduler": dict(label="Learning rate scheduler",category="Torch",role="operation",inputs={"optimizer":"Optimizer"},outputs={"scheduler":"Scheduler"},params={"implementation":"None","options":{}}),
     "tns-worker-pool": dict(label="Worker Pool",category="Network",role="init",inputs={},outputs={"pool":"WorkerPool"},params={"workers":[]}),
-    "tns-distribution": dict(label="Distribution Strategy",category="Network",role="operation",inputs={"pool":"WorkerPool"},optional_inputs=["pool"],outputs={"execution":"ExecutionContext"},params={"strategy":"single"},choices={"strategy":[{"value":"single","label":"Single worker"},{"value":"coordinator","label":"Coordinator only"}]}),
-    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","execution":"ExecutionContext","resume":"TrainingCheckpoint"},optional_inputs=["execution","resume"],outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
+    "tns-distribution": dict(label="Distribution Strategy",category="Network",role="operation",inputs={"pool":"WorkerPool"},optional_inputs=["pool"],outputs={"execution":"ExecutionContext"},params={"strategy":"single","reference_worker":"","expert_workers":[]},choices={"strategy":[{"value":"single","label":"Single worker"},{"value":"coordinator","label":"Coordinator only"},{"value":"flexolmo","label":"FlexOlmo independent specialists"}]}),
+    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","execution":"ExecutionContext","resume":"TrainingCheckpoint"},optional_inputs=["execution","resume"],outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4,"expert_steps":200,"expert_batch_size":4}),
     # A terminal-capable operation is not necessarily a sink: saving creates a
     # reusable model artifact with a pinned architecture and tokenizer.
     "tns-save-model": dict(label="Save Model",category="Model",role="exit",inputs={"checkpoint":"Checkpoint","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"format":"safetensors"}),
@@ -39,11 +42,11 @@ CORE = {
 
 def context_workers(execution,available,local_name):
     """One placement order for all native compute operations."""
-    available=list(available)
+    import worker_pool
+    if execution["strategy"]=="flexolmo":
+        raise ValueError("FlexOlmo distribution requires a compatible FlexOlmo trainer")
     wanted=["local"] if execution["strategy"]=="coordinator" else execution["workers"]
-    if not wanted:return available
-    names=[local_name if name=="local" else name for name in wanted]
-    return [name for name in names if name in available]
+    return worker_pool.select_names(wanted,available,local_name=local_name)
 
 
 # Exceptions are capability constraints, not a menu of optimizer names. These

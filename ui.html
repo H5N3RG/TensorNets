@@ -338,6 +338,7 @@
         <label class="field">Original file target (GB)<input id="cb-target" type="number" min="0.001" step="any" value="0.064"></label>
         <label class="field">Max download payload (GB)<input id="cb-download" type="number" min="0.002" step="any" placeholder="Auto"></label>
         <label class="field">Acquisition worker <select id="cb-worker"><option value="">Automatic · enabled workers</option></select></label>
+        <div class="field"><label><input id="cb-pool-enabled" type="checkbox"> Use explicit Worker Pool</label><div id="cb-pool" class="dataset-worker-pool" role="group" aria-label="Acquisition Worker Pool" hidden></div></div>
         <label><input id="cb-unlimited" type="checkbox"> Entire file list (no aggregate acquisition limit)</label>
       </div>
       <p class="small muted">Source files are retained unchanged. Editing an endpoint never deletes data or changes a pinned job. Token preparation is independent.</p>
@@ -357,6 +358,7 @@
           <label class="field" id="prep-tokenizer-field">Tokenizer<select id="prep-tokenizer-type"><option value="bpe">BPE</option><option value="byte">Byte</option></select></label>
           <label class="field" id="prep-vocab-field">Vocabulary size<input id="prep-vocab" type="number" min="256" max="1000000" value="8192"></label>
           <label class="field">Context length<input id="prep-context" type="number" min="8" max="32768" value="128"></label>
+          <label class="field" id="prep-specialist-field">FlexOlmo specialist count (0 for Dense)<input id="prep-specialists" type="number" min="0" max="64" step="1" value="0"><span class="small muted">For FlexOlmo, match the graph model’s specialist count. Preparation creates the reference-training data shard and each specialist’s data shard.</span></label>
           <label class="field">Token budget<input id="prep-token-budget" type="number" min="1024" step="1" value="80000000"></label>
           <label class="field">Validation fraction<input id="prep-validation" type="number" min="0.01" max="0.95" step="0.01" value="0.05"></label>
           <label class="field">Split seed<input id="prep-seed" type="number" min="0" step="1" value="0"></label>
@@ -365,6 +367,7 @@
       </div>
       <div class="grid" id="prep-pretraining-options">
         <label class="field">Preparation worker<select id="prep-worker"><option value="">Automatic · enabled workers</option></select></label>
+        <div class="field"><label><input id="prep-pool-enabled" type="checkbox"> Use explicit Worker Pool</label><div id="prep-pool" class="dataset-worker-pool" role="group" aria-label="Preparation Worker Pool" hidden></div></div>
         <label><input id="prep-dedup" type="checkbox"> Optional exact document deduplication (skip if provider already filtered)</label>
       </div>
       <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" id="prep-go-config" data-page="training" hidden>Pretraining Configuration</button><button id="prep-graph" type="button" class="subtle" hidden>Add recipe to Graph</button></div>
@@ -379,7 +382,7 @@
   <div class="dataset-view dataset-pane" data-data-panel="jobs" hidden>
     <div class="dataset-pane-title"><h3>Acquisition jobs</h3><button type="button" id="cb-refresh" class="subtle">Refresh</button></div>
     <div class="controls"><select id="cb-jobs" aria-label="Corpus builds"><option value="">No builds</option></select><button type="button" id="cb-resume" disabled>Resume</button><button type="button" id="cb-cancel" disabled>Cancel</button></div>
-    <p id="cb-job-status" role="status" class="small muted">No acquisition selected.</p><progress id="cb-job-progress" max="1" value="0" hidden></progress>
+    <p id="cb-job-status" role="status" class="small muted">No acquisition selected.</p><progress id="cb-job-progress" max="1" value="0" hidden></progress><div id="cb-job-tasks" class="dataset-worker-tasks" aria-label="Acquisition file groups"></div>
     <div class="dataset-section-divider"><p class="small muted">All acquisition jobs use the existing coordinator and worker scheduler. Completed original files appear in Library; prepare them separately.</p></div>
   </div>
 </div>

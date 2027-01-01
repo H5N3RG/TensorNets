@@ -28,7 +28,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 16
+PROTOCOL = 17
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -478,6 +478,9 @@ def run(job):
         if flex:m.seal(flexolmo_backend.calibration_batches(all_train,ctx_len,dev,seed))
     elif t == "expert":
         trunk_raw = fetch_artifact('trunk', trunk_path)
+        if (graph_recipe or {}).get("flexolmo"):
+            if not flex or hashlib.sha256(trunk_raw).hexdigest()!=graph_recipe.get("anchor_sha256"):
+                raise ValueError("Specialist received a reference different from its pinned sealed graph anchor")
         trunk = core.unpack(factory.create("trunk"), trunk_raw, expected_training=training, label="trunk.pt").to(dev).eval().requires_grad_(False)
         shard_index = shard["index"] if isinstance(shard, dict) and shard.get("index") is not None else architecture.specialist_shard(training,slot)
         core.seed_all(seed + slot + 1)
@@ -495,7 +498,7 @@ def run(job):
             lr=hp["lr"]["expert"], size=hp["batch_size"]["expert"], ctx_len=ctx_len,
             grad_clip=grad_clip, weight_decay=weight_decay, seed=seed + slot + 1, precision=resolved,
             grad_accum_steps=grad_accum, warmup_steps=warmup, min_lr_ratio=min_lr_ratio,
-            resume_meta=resume_meta, state_out=train_state, betas=betas,
+            resume_meta=resume_meta, state_out=train_state, betas=betas,graph_recipe=graph_recipe,
         )
     else:
         core.seed_all(seed)

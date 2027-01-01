@@ -116,9 +116,9 @@ class H:
                     return s.send(sp.status())
                 if request.method!="POST":return s.send({"error":"Method not allowed"},code=405)
                 d=request.get_json(force=True)
-                if "recipe" in d:return s.send(sp.library_action(d.get("action"),d["recipe"],d.get("worker"),d.get("deduplicate",False)))
+                if "recipe" in d:return s.send(sp.library_action(d.get("action"),d["recipe"],d.get("worker"),d.get("deduplicate",False),workers=d.get("workers")))
                 if d.get("action")=="cancel":return s.send(sp.cancel())
-                if d.get("action")=="prepare":return s.send(sp.start(d.get("worker"),d.get("deduplicate",False)))
+                if d.get("action")=="prepare":return s.send(sp.start(d.get("worker"),d.get("deduplicate",False),workers=d.get("workers")))
                 raise ValueError("Unknown preparation action")
             except (ValueError,TypeError,KeyError,OSError) as ex:return s.send({"error":str(ex)},code=400)
 
@@ -908,6 +908,8 @@ class H:
                         reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
                         if candidate.get("graph_recipe") and candidate.get("type")=="posttrain" and proto<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:
                             server_state.event(name,"Graph posttraining needs worker protocol 16","WARN")
+                        elif candidate.get("graph_recipe",{}).get("flexolmo") and proto<nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL:
+                            server_state.event(name,"Graph FlexOlmo needs worker protocol 17","WARN")
                         elif candidate.get("graph_recipe",{}).get("resume") and proto<nodetorch_ops.GRAPH_RESUME_PROTOCOL:
                             server_state.event(name,"Graph continuation needs worker protocol 15","WARN")
                         elif candidate.get("graph_recipe") and proto<nodetorch_ops.GRAPH_PROTOCOL:
@@ -1019,6 +1021,7 @@ class H:
                                       extra_secrets=(request.headers.get("X-Peer-Secret", ""),),
                                       message=str(error) if error else "Checkpoint saved and worker finished",
                                       checkpoint_committed=bool(completed_job.get("checkpoint_committed")) or not bool(error),
+                                      **({"checkpoint_sha256":completed_job["checkpoint_sha256"]} if completed_job.get("checkpoint_sha256") else {}),
                                       **post_results, **(completed_job.get("progress") or {}))
                     server_state.active.pop(name, None)
                     if completed_job.get("type")=="posttrain":

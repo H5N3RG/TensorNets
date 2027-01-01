@@ -16,6 +16,7 @@ import job_events
 import preprocessing as prep
 import server_state as state
 import tokenizer
+import worker_pool
 
 _lock=threading.RLock()
 _active={}
@@ -72,17 +73,22 @@ def _finish(pid,j,status,message):
     _active.pop(pid,None)
     job_events.finish(j["event_id"],"completed" if status=="complete" else status,message=message,preparation_id=pid)
 
-def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None,exclusive=False,library_recipe=None):
+def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None,exclusive=False,library_recipe=None,workers=None):
     if type(deduplicate) is not bool:raise ValueError("deduplicate must be boolean")
     with state.lock:
+        if worker and workers:raise ValueError("Select either a single preparation worker or a worker pool")
+        requested=worker_pool.configured_names(workers if workers is not None else [],local_name=state.local_worker_name)
+        if worker:requested=worker_pool.configured_names([worker],local_name=state.local_worker_name);worker=requested[0]
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
         t=copy.deepcopy(training if training is not None else state.settings["training"])
         import server_training
         if not post_objective and not server_training.requires_preparation(t) and server_training.corpus_ready(t):
             return {"status":"already_tokenized","message":"Selected dataset needs no tokenization"}
-        if worker and not state.settings["workers"].get(worker,{}).get("enabled"):raise ValueError("Select an enabled worker")
+        for name in requested:
+            if not state.settings["workers"].get(name,{}).get("enabled"):
+                raise ValueError(f"Selected preparation worker is not registered and enabled: {name}")
         if not any(p.get("enabled") and state.nodes.get(n,{}).get("protocol",0)>=(13 if post_objective else prep.PROTOCOL)
-                   for n,p in state.settings["workers"].items() if not worker or worker==n):
+                   for n,p in state.settings["workers"].items() if not requested or n in requested):
             raise ValueError("Select an enabled worker updated to protocol "+("13" if post_objective else "12"))
     spec,local,tok=snapshot(t,post_objective,sequence_length)
     pid=prep.identity(spec)
@@ -92,6 +98,9 @@ def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequ
         if pid in _active:
             if exclusive:raise ValueError("An independent preparation is already running for these data")
             if _active[pid]["deduplicate"]!=deduplicate:raise ValueError("Preparation already running with a different curation choice")
+            active_pool=_active[pid].get("workers",[])
+            if requested and requested!=active_pool:
+                raise ValueError("Preparation already running with a different worker selection")
             if library_recipe is not None and not _active[pid].get("library_recipe"):
                 _active[pid]["library_recipe"]=library_recipe
                 corpus_builder.atomic_json(directory(pid)/"status.json",_public(_active[pid]))
@@ -112,7 +121,7 @@ def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequ
                 if previous.get("deduplicate_requested")==deduplicate:tok=previous["tokenizer_json"]
             except (OSError,ValueError,TypeError,KeyError):pass
         event=job_events.begin("preprocessing",preparation_id=pid,node=worker,type="posttraining_data" if post_objective else "preprocessing")
-        j={"id":pid,"status":"queued","phase":"waiting_workers","event_id":event,"worker":worker,
+        j={"id":pid,"status":"queued","phase":"waiting_workers","event_id":event,"worker":worker,"workers":requested,
            "training":t,"spec":spec,"local":str(local) if local else None,"tokenizer_json":tok,"deduplicate":deduplicate,"purpose":"posttraining" if post_objective else "pretraining",
            "source_curation":"provider-filtered" if spec["source"]["kind"]=="prepared" and all(prep.known_curation(x) for x in spec["source"]["tiles"]) else "unknown-or-partial"}
         if library_recipe is not None:j["library_recipe"]=library_recipe
@@ -172,9 +181,13 @@ def poll(name,peer_id):
     import server_corpus
     with _lock:
         _expire()
-        if state.nodes.get(name,{}).get("protocol",0)<prep.PROTOCOL or name not in server_corpus._peers:return None
+        if (state.nodes.get(name,{}).get("protocol",0)<prep.PROTOCOL or
+                server_corpus._peers.get(name,{}).get("peer_id")!=peer_id or
+                not state.settings["workers"].get(name,{}).get("enabled")):return None
         for j in _active.values():
-            if j["status"]=="queued" and j["worker"] in (None,name) and (not j["spec"].get("post_objective") or state.nodes.get(name,{}).get("protocol",0)>=13):
+            if (j["status"]=="queued" and j["worker"] in (None,name)
+                    and (not j.get("workers") or name in j["workers"])
+                    and (not j["spec"].get("post_objective") or state.nodes.get(name,{}).get("protocol",0)>=13)):
                 j.update(status="running",phase="preparing",worker=name,peer_id=peer_id,lease=secrets.token_hex(16),deadline=time.monotonic()+120)
                 corpus_builder.atomic_json(directory(j["id"])/"status.json",_public(j))
                 return {k:j[k] for k in ("id","spec","training","tokenizer_json","deduplicate","lease","worker")}
@@ -241,11 +254,11 @@ def cancel_receipt(pid,event_id):
     return False
 
 
-def library_action(action,recipe,worker=None,deduplicate=False):
+def library_action(action,recipe,worker=None,deduplicate=False,workers=None):
     from server_data import preparation_recipe
     d,t,objective,seq=preparation_recipe(recipe)
     if action=="status":return {**status(t,objective,seq),"library_recipe":d}
-    if action=="prepare":return start(worker,deduplicate,training=t,post_objective=objective,sequence_length=seq,library_recipe=d)
+    if action=="prepare":return start(worker,deduplicate,training=t,post_objective=objective,sequence_length=seq,library_recipe=d,workers=workers)
     if action=="cancel":return cancel(t,objective,seq)
     raise ValueError("Unknown library preparation action")
 
@@ -262,7 +275,7 @@ def library_variants(ref):
             if not isinstance(d,dict) or d.get("ref")!=ref or r.get("id")!=path.parent.name:continue
             with _lock:
                 if r.get("status") in ("queued","running") and r["id"] not in _active:r["status"]="interrupted"
-            rows.append({k:r.get(k) for k in ("id","status","event_id","library_recipe","message","tokens","examples","curation","deduplicate","worker","shards_done","shards_total")})
+            rows.append({k:r.get(k) for k in ("id","status","event_id","library_recipe","message","tokens","examples","curation","deduplicate","worker","workers","shards_done","shards_total")})
         except (OSError,ValueError,TypeError):continue
     return sorted(rows,key=lambda x:x["id"] or "")
 

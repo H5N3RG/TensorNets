@@ -113,8 +113,8 @@ def delete(sid, revision):
 
 def snapshot(sid, options, revision=None):
     """Resolve registry entry exactly once before the ordinary builder starts."""
-    if not isinstance(options,dict) or set(options)-{"target_bytes","max_download_bytes","worker"}:
-        raise ValueError("With a saved source, only acquisition budgets and worker may be overridden")
+    if not isinstance(options,dict) or set(options)-{"target_bytes","max_download_bytes","worker","workers"}:
+        raise ValueError("With a saved source, only acquisition budgets and worker placement may be overridden")
     row=get(sid)
     if revision is not None and revision!=_revision(row):raise ValueError("Source changed; refresh and reselect")
     return {**{k:row[k] for k in ("manifest_url","download_hosts","contains","direct_file")},**options}

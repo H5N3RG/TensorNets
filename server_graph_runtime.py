@@ -14,11 +14,13 @@ from pathlib import Path
 import config
 import nodetorch
 import nodetorch_ops as ops
+import worker_pool
 import server_state as state
 import server_training as training
 import job_events
 import server_graph_artifacts as artifacts
 import graph_posttraining as postgraph
+import graph_data_jobs
 from corpus_builder import atomic_json
 
 
@@ -63,23 +65,45 @@ def _dataset(t,p):
 
 
 def _pool(params):
-    workers=params["workers"]
-    if not isinstance(workers,list) or len(workers)>256 or any(
-            not isinstance(w,str) or not w.strip() or len(w)>256 for w in workers):
-        raise ValueError("Worker Pool needs a list of worker names; empty means automatic")
-    if len(set(workers))!=len(workers):
-        raise ValueError("Worker Pool contains duplicate names")
-    if "auto" in workers:raise ValueError("Leave the Worker Pool empty for automatic selection")
-    return {"workers":workers.copy()}
+    return {"workers":worker_pool.validate_names(params["workers"])}
 
 
 def _strategy(params,pool=None):
     strategy=params["strategy"]
-    if strategy not in ("single","coordinator"):
-        raise ValueError("Unsupported distribution strategy; Single worker and Coordinator only are available")
+    if strategy not in ("single","coordinator","flexolmo"):
+        raise ValueError("Unsupported distribution strategy")
     if strategy=="coordinator" and pool is not None:
         raise ValueError("Coordinator only does not accept a Worker Pool")
-    return {"strategy":strategy,"workers":(pool or {}).get("workers",[])}
+    result={"strategy":strategy,"workers":(pool or {}).get("workers",[])}
+    if strategy=="flexolmo":
+        workers=result["workers"]
+        reference=params["reference_worker"]; experts=params["expert_workers"]
+        if not workers:
+            raise ValueError("FlexOlmo needs an explicit Worker Pool")
+        if not isinstance(experts,list) or not 1<=len(experts)<=64:
+            raise ValueError("Assign each FlexOlmo specialist a worker in slot order")
+        for worker in [reference,*experts]:
+            worker_pool.validate_names([worker])
+        result.update(reference_worker=reference,expert_workers=experts.copy())
+    return result
+
+
+def _resolve_flex_workers_locked(t, execution):
+    """Pin explicit worker assignments. Repeated workers run sequentially."""
+    if execution["strategy"]!="flexolmo":
+        raise ValueError("FlexOlmo requires the FlexOlmo distribution strategy")
+    if len(execution["expert_workers"])!=len(t["experts"]):
+        raise ValueError("Assign exactly one worker per FlexOlmo specialist slot")
+    pool=worker_pool.configured_names(execution["workers"],local_name=state.local_worker_name)
+    names=[worker_pool.configured_names([name],local_name=state.local_worker_name)[0]
+           for name in [execution["reference_worker"],*execution["expert_workers"]]]
+    available=training._available_enabled_workers_locked(t,min_protocol=ops.GRAPH_FLEXOLMO_PROTOCOL,require_slot=False)
+    for name in names:
+        if name not in pool:
+            raise ValueError(f"Assigned worker {name!r} is not in the connected Worker Pool")
+        if name not in available:
+            raise ValueError(f"Assigned worker {name!r} is not online, enabled, idle and compatible (graph protocol {ops.GRAPH_FLEXOLMO_PROTOCOL})")
+    return {"reference":names[0],"experts":names[1:]}
 
 
 def _resolve_worker_locked(t, execution, resume=None):
@@ -146,20 +170,32 @@ def _compile_train(nodes, links, key, inputs):
         # Prepared datasets supply their pinned tokenizer; no classic UI path.
         t["tokenizer"].update(type=p["type"],vocab_size=p["vocab_size"],path="")
         m=dict(params("tns-model"));arch=m.pop("architecture")
-        if arch not in ("modern","qwen3"):raise ValueError("Select Native Dense or Qwen3 Dense")
+        count=m.pop("specialist_count");top_k=m.pop("flex_top_k")
+        if arch not in ("modern","qwen3","flexolmo"):raise ValueError("Select Native Dense, Qwen3 Dense or FlexOlmo")
         t["model"].update(m,arch_type=arch,vocab_size=p["vocab_size"])
         t["experts"]=[]
+        if arch=="flexolmo":
+            if type(count) is not int or not 1<=count<=64:
+                raise ValueError("FlexOlmo needs 1–64 independent specialists")
+            t["model"]["flex_top_k"]=top_k
+            t["experts"]=[{"name":f"specialist{i}","width":m["d_model"]*m["ffn_mult"]} for i in range(count)]
     except Exception as ex:err(roles["tns-model"],ex)
     try:
         p=params("tns-train")
         t["hyperparameters"].update({k:p[k] for k in ("grad_accum_steps","grad_clip","eval_rounds","eval_batch_size")})
         t["hyperparameters"]["steps"]["trunk"]=p["steps"]
         t["hyperparameters"]["batch_size"]["trunk"]=p["batch_size"]
+        if t["experts"]:
+            t["hyperparameters"]["steps"]["expert"]=p["expert_steps"]
+            t["hyperparameters"]["batch_size"]["expert"]=p["expert_batch_size"]
         optimizer=copy.deepcopy(params("torch-optimizer"));scheduler=copy.deepcopy(params("torch-scheduler"))
         # Preserve the selected hyperparameters in ordinary run metadata too.
         t=config.validate_training(t)
-        if p["steps"]>500000:raise ValueError("Worker supports at most 500000 steps in one job")
+        if p["steps"]>500000 or (t["experts"] and p["expert_steps"]>500000):raise ValueError("Worker supports at most 500000 steps in one job")
         effective=ops.probe(optimizer,scheduler,p["steps"])
+        if t["experts"]:
+            specialist=ops.probe(optimizer,scheduler,p["expert_steps"])
+            t["hyperparameters"]["lr"]["expert"]=float(specialist["lr"])
         t["hyperparameters"]["lr"]["trunk"]=float(effective.get("lr",t["hyperparameters"]["lr"]["trunk"]))
         t["hyperparameters"]["weight_decay"]=float(effective.get("weight_decay",0.0))
         t=config.validate_training(t)
@@ -171,6 +207,7 @@ def _compile_train(nodes, links, key, inputs):
     tok_hash=None
     try:
         if resume is not None:
+            if t["experts"]:raise ValueError("Exact graph checkpoint continuation currently supports dense models only")
             import graph_resume
             roles["tns-load-training-checkpoint"]=dependency(key,"resume","tns-load-training-checkpoint","checkpoint")
             graph_resume.validate_recipe(resume,t,ref,optimizer,scheduler)
@@ -190,13 +227,19 @@ def _compile_train(nodes, links, key, inputs):
     with state.lock:
         worker_key=roles.get("tns-distribution",key)
         if not state.settings["roles"]["coordinator"]:err(worker_key,"Coordinator role disabled")
-        try:worker=_resolve_worker_locked(t,execution,resume)
+        assignment=None
+        try:
+            if t["experts"]:
+                assignment=_resolve_flex_workers_locked(t,execution)
+                worker=assignment["reference"]
+            else:
+                worker=_resolve_worker_locked(t,execution,resume)
         except ValueError as ex:err(worker_key,ex)
         if state.active or state.jobs or state.preparing_jobs or state.merge_running or (state.pipeline or {}).get("status")=="running" or state.inference_lock.locked():
             err(worker_key,"Wait for current jobs and inference to finish")
     if errors:return {"ready":False,"errors":errors}
     return {"ready":True,"errors":[],"training":t,"worker":worker,"execution_context":execution,"roles":roles,"dataset_ref":ref,
-            "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash,"resume":resume}
+            "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash,"resume":resume,"assignment":assignment}
 
 
 def _order(nodes,links):
@@ -229,7 +272,7 @@ def _plan_distribution(ctx,key,inputs):
 def _plan_train(ctx,key,inputs):
     recipe=_compile_train(ctx["nodes"],ctx["links"],key,inputs)
     if not recipe["ready"]:return recipe
-    return {"recipe":recipe,"outputs":{"checkpoint":{"format":"checkpoint","dense":True,
+    return {"recipe":recipe,"outputs":{"checkpoint":{"format":"checkpoint","dense":not bool(recipe["training"]["experts"]),
         "arch_hash":config.arch_hash(recipe["training"]),"tokenizer_sha256":recipe["tokenizer_sha256"],
         "vocab_size":recipe["training"]["model"]["vocab_size"],"training":recipe["training"]}}}
 
@@ -241,6 +284,8 @@ def _plan_save(ctx,key,inputs):
     _artifact_context(inputs)
     fmt=_params(ctx,key)["format"]
     if fmt not in ("safetensors","checkpoint"):raise ValueError("Choose safetensors or checkpoint")
+    if not inputs["checkpoint"]["dense"] and fmt!="safetensors":
+        raise ValueError("FlexOlmo has several independent checkpoints; Save Model must assemble Safetensors")
     return {"outputs":{"artifact":{**inputs["checkpoint"],"format":fmt}}}
 
 
@@ -276,6 +321,7 @@ def _plan_download(ctx,key,inputs):return {"outputs":{}}
 # Extension point: adding a native operation requires only a node contract plus
 # its planner and runner. The executor does not impose a list of mandatory nodes.
 PLANNERS={
+    **graph_data_jobs.PLANNERS,
     **dict.fromkeys(RECIPE_OPERATIONS,_plan_recipe),
     "tns-worker-pool":_plan_pool,
     "tns-distribution":_plan_distribution,
@@ -344,6 +390,7 @@ def compile_graph(graph):
         if "recipe" in plans[k]:
             r=plans[k]["recipe"]
             placements[k]={"worker":r["worker"],"execution_context":r["execution_context"]}
+            if r.get("assignment"):placements[k]["assignment"]=r["assignment"]
         elif "placement" in plans[k]:placements[k]=plans[k]["placement"]
         elif nodes[k]["operation"] in ARTIFACT_COMPUTE:
             placements[k]={"worker":"Coordinator","execution_context":{"strategy":"coordinator","workers":[]}}
@@ -435,6 +482,17 @@ def node_metrics(workflow_id,event_id,node_key):
     if result is None:raise ValueError("Unknown execution node")
     if result.get("operation") not in ("tns-train","tns-posttrain") or not result.get("run_id"):
         return {"available":False,"node":node_key,"reason":"No training execution recorded for this node"}
+    if result.get("assignment"):
+        import server_jobs
+        pipe=job_events.get(result.get("event_id")) or {}
+        receipts=job_events.training_receipts_for_pipeline(result["run_id"],pipe.get("job_id"))
+        stages=[]
+        for receipt in receipts:
+            detail=server_jobs.detail(receipt["event_id"],include_hidden=True)
+            if detail:
+                label="Public reference" if receipt["type"]=="trunk" else f"Specialist {receipt['slot']}"
+                stages.append({"available":True,"label":label,**detail})
+        return {"available":bool(stages),"node":node_key,"stages":stages,"assignment":result["assignment"]}
     eid=result.get("training_event_id")
     if not eid:
         pipe=job_events.get(result.get("event_id")) or {}
@@ -478,7 +536,29 @@ class PendingTraining:
             raise RuntimeError(receipt.get("message") or "Training failed")
         # A committed checkpoint is verified by the existing worker upload
         # protocol. Resolve it by exact run ID, never by the active model.
-        return {"checkpoint":artifacts.resolve(rid+":trunk")[0]}
+        anchor=artifacts.resolve(rid+":trunk")[0]
+        if pipe.get("graph_context",{}).get("assignment"):
+            from corpus_store import hash_file
+            folder=training.run_dir_for(rid)
+            meta=training.load_run_meta(rid)
+            if hash_file(folder/"trunk.pt")[0]!=meta.get("graph_anchor_sha256"):
+                raise ValueError("The sealed public reference changed after specialist training")
+            # Match every specialist to its exact committed stage receipt.
+            receipts=job_events.training_receipts_for_pipeline(rid,pipe["id"])
+            files={}
+            assignment=pipe["graph_context"]["assignment"]
+            for i,worker in enumerate(assignment["experts"]):
+                path=folder/f"expert{i}.pt"
+                matches=[r for r in receipts if r.get("type")=="expert" and r.get("slot")==i and r.get("node")==worker and r.get("status")=="completed"]
+                if not path.is_file() or path.is_symlink() or len(matches)!=1:
+                    raise ValueError("Missing specialist checkpoint or exact completed receipt")
+                digest=hash_file(path)[0]
+                if matches[0].get("checkpoint_sha256")!=digest:
+                    raise ValueError("Specialist checkpoint differs from its committed worker receipt")
+                files[path.name]=digest
+            return {"checkpoint":{"kind":"flexolmo-checkpoint-set","reference":anchor,
+                                   "expert_sha256":files,"run_id":rid,"dense":False}}
+        return {"checkpoint":anchor}
 
 
 def _run_recipe(ex,key,inputs):
@@ -489,19 +569,27 @@ def _run_train(ex,key,inputs):
     recipe=ex.plan["plans"][key]["recipe"]
     # A reusable context stays a policy; actual worker selection is refreshed
     # at each dispatch so a former preflight candidate is never blindly used.
+    assignment=None
     with state.lock:
-        worker=_resolve_worker_locked(recipe["training"],recipe["execution_context"],recipe.get("resume"))
+        if recipe["training"]["experts"]:
+            assignment=_resolve_flex_workers_locked(recipe["training"],recipe["execution_context"])
+            if assignment!=recipe["assignment"]:raise ValueError("FlexOlmo worker assignment changed before dispatch")
+            worker=assignment["reference"]
+        else:
+            worker=_resolve_worker_locked(recipe["training"],recipe["execution_context"],recipe.get("resume"))
     context={"workflow_id":ex.wid,"revision":ex.revision,"roles":recipe["roles"],"dataset_ref":recipe["dataset_ref"],
              "optimizer":recipe["optimizer"],"scheduler":recipe["scheduler"],"format":"checkpoint",
              "graph_event_id":ex.row["event_id"],"train_node":key,
              "execution_context":recipe["execution_context"],"worker":worker}
     if recipe.get("resume"):context["resume"]=recipe["resume"]
-    result=training.start_pipeline(steps=recipe["training"]["hyperparameters"]["steps"]["trunk"],new_run=True,
+    if assignment:context["assignment"]=assignment
+    result=training.start_pipeline(steps=None if assignment else recipe["training"]["hyperparameters"]["steps"]["trunk"],new_run=True,
         no_merge=True,training_override=recipe["training"],graph_context=context,workflow=ex.graph,worker=worker)
     pipe=result["pipeline"]
     ex.row.update(run_id=result["run_id"],worker=worker,pipeline_id=pipe["id"],stage="trunk")
     ex.row["node_results"][key].update(run_id=result["run_id"],event_id=pipe["event_id"],training_event_id=result["trunk"].get("event_id"),
                                                   training_job_id=result["trunk"].get("job_id"),worker=worker,execution_context=recipe["execution_context"])
+    if assignment:ex.row["node_results"][key]["assignment"]=assignment
     ex.persist()
     if ex.stop_flag.is_set():
         training.stop_training_jobs()
@@ -519,11 +607,22 @@ def _run_save(ex,key,inputs):
     else:
         rid=source["run_id"]
         with artifacts.model_access():
-            artifacts.inspect_artifact(source)
+            if source.get("kind")=="flexolmo-checkpoint-set":
+                from corpus_store import hash_file
+                artifacts.inspect_artifact(source["reference"])
+                folder=training.run_dir_for(rid)
+                meta=training.load_run_meta(rid)
+                if hash_file(folder/"trunk.pt")[0]!=meta.get("graph_anchor_sha256"):
+                    raise ValueError("Sealed reference changed before assembly")
+                for name,digest in source["expert_sha256"].items():
+                    path=folder/name
+                    if not path.is_file() or path.is_symlink() or hash_file(path)[0]!=digest:
+                        raise ValueError("Specialist checkpoint changed before assembly")
+            else:artifacts.inspect_artifact(source)
             if not (training.run_dir_for(rid)/"merged.safetensors").is_file():
                 training._assert_run_corpus_unchanged(rid,training.load_run_meta(rid)["training"])
                 with state.lock:
-                    eid=job_events.begin("merge",run_id=rid,type="merge",dense=True)
+                    eid=job_events.begin("merge",run_id=rid,type="merge",dense=source.get("kind")!="flexolmo-checkpoint-set")
                     state.merge_running=True;state.merge_event_id=eid
                 training.merge_job(rid,eid)
                 r=job_events.get(eid)
@@ -559,6 +658,7 @@ def _run_inference(ex,key,inputs):
 
 
 RUNNERS={
+    **graph_data_jobs.RUNNERS,
     **dict.fromkeys(RECIPE_OPERATIONS,_run_recipe),
     "tns-train":_run_train,
     "tns-posttrain-data":postgraph.run_data,

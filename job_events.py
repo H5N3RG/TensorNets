@@ -290,12 +290,18 @@ def graph_history(workflow_id,*,limit=20,before=None):
     finally:conn.close()
 
 
-def training_receipt_for_pipeline(run_id,pipeline_id):
-    """Legacy graph results did not pin the worker event; recover only a
-    unique, matching durable child receipt, never another run's metrics."""
-    if not run_id or not pipeline_id or not (_root()/"agent_job_events.sqlite3").is_file():return None
+def training_receipts_for_pipeline(run_id,pipeline_id):
+    """Exact durable training receipts for every stage of this pipeline."""
+    if not run_id or not pipeline_id or not (_root()/"agent_job_events.sqlite3").is_file():return []
     conn=_connect(_root())
     try:
-        rows=conn.execute("SELECT payload FROM receipts WHERE json_extract(payload,'$.kind')='training' AND json_extract(payload,'$.run_id')=? AND json_extract(payload,'$.pipeline_id')=?",(run_id,pipeline_id)).fetchall()
-        return json.loads(rows[0][0]) if len(rows)==1 else None
+        rows=conn.execute("SELECT payload FROM receipts WHERE json_extract(payload,'$.kind')='training' AND json_extract(payload,'$.run_id')=? AND json_extract(payload,'$.pipeline_id')=? ORDER BY json_extract(payload,'$.created_at')",
+                          (run_id,pipeline_id)).fetchall()
+        return [json.loads(row[0]) for row in rows]
     finally:conn.close()
+
+
+def training_receipt_for_pipeline(run_id,pipeline_id):
+    """Recover a unique legacy child receipt; never borrow another run's metrics."""
+    rows=training_receipts_for_pipeline(run_id,pipeline_id)
+    return rows[0] if len(rows)==1 else None

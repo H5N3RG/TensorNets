@@ -69,6 +69,7 @@ def _literal(obj):
 def _model_spec(p,tok):
     t=config.operator_default_training()
     m=dict(p);arch=m.pop("architecture")
+    m.pop("specialist_count",None);m.pop("flex_top_k",None)
     if arch not in ("modern","qwen3"):raise ValueError("Portable export supports Native Dense and Qwen3")
     t["tokenizer"].update(type=tok["type"],vocab_size=tok["vocab_size"],path="")
     t["model"].update(m,arch_type=arch,vocab_size=tok["vocab_size"])
@@ -139,7 +140,10 @@ class Lowerer:
             if self.nodes[k]["operation"]!="tns-train" and op["params"]["strategy"]!="coordinator":
                 raise ValueError(f"{k}: remote artifact operations cannot be exported")
     def train(self,k):
-        p=self.nodes[k]["params"];v=self.vars[k]
+        p=dict(self.nodes[k]["params"]);v=self.vars[k]
+        # Portable trainers are dense; specialist-only controls belong to
+        # the distributed FlexOlmo runtime, not the standalone train() call.
+        p.pop("expert_steps",None);p.pop("expert_batch_size",None)
         self.placement(k)
         if self.links[k].get("resume"):
             raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")
@@ -197,6 +201,8 @@ class Lowerer:
                     self.emit(f"    {v} = save_model({src}_model, {src}_spec, {src}_tokenizer, {src}_metrics, {src}_optimizer, {src}_scheduler, args.output / {v!r}, {p['format']!r})")
                 elif op in ("tns-posttrain-data","tns-posttrain-update","tns-posttrain","tns-lora-adapter","tns-load-adapter","tns-compose-lora","tns-download-adapter"):
                     raise ValueError("Posttraining graph currently requires the TensorNets preparation and worker runtime")
+                elif op in ("tns-acquire-data","tns-prepare-data"):
+                    raise ValueError("Manifest acquisition and library preparation require the TensorNets data worker runtime")
                 elif op=="tns-load-training-checkpoint":
                     raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")
                 elif op=="tns-load-model":

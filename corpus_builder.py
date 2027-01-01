@@ -20,6 +20,7 @@ import urllib.request
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from worker_pool import validate_names
 from corpus_store import hash_file, MAX_DOC_CHARS, ORIGINAL_FORMAT, ORIGINAL_PROTOCOL, SOURCE_SUFFIXES, _verify_file
 
 # Reference configuration only; custom lists retain their own explicit host policy.
@@ -82,7 +83,7 @@ def url_host(url):
 
 def validate_spec(raw):
     if not isinstance(raw,dict):raise ValueError("Corpus request must be an object")
-    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","download_hosts","text_mode","direct_file"}:
+    if set(raw)-{"manifest_url","target_bytes","max_download_bytes","contains","worker","workers","download_hosts","text_mode","direct_file"}:
         raise ValueError("Use the static URL-list corpus contract; old corpus descriptors are not supported")
     url=raw.get("manifest_url",DEFAULT_LIST)
     url_host(url)
@@ -98,7 +99,10 @@ def validate_spec(raw):
     if not isinstance(contains,str) or len(contains)>200:raise ValueError("Invalid file path filter")
     worker=raw.get("worker")
     if worker is not None and (not isinstance(worker,str) or len(worker)>80):raise ValueError("Invalid worker")
-    out={"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"contains":contains,"worker":worker,"download_hosts":hosts}
+    workers=validate_names(raw.get("workers",[]),max_name_length=80)
+    if worker and workers:raise ValueError("Select either a single worker or a Worker Pool")
+    out={"manifest_url":url,"target_bytes":target,"max_download_bytes":budget,"contains":contains,"worker":worker or None,"download_hosts":hosts}
+    if workers:out["workers"]=workers
     if raw.get("text_mode",ORIGINAL_MODE)!=ORIGINAL_MODE:raise ValueError("Old acquisition plan: start a new original-file acquisition; completed datasets remain readable")
     direct=raw.get("direct_file",False)
     if type(direct) is not bool:raise ValueError("direct_file must be boolean")
