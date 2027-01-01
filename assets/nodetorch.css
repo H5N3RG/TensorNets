@@ -114,3 +114,19 @@
 
 .graph-node-download{display:block;width:100%;margin-top:5px;font-size:11px;padding:5px 6px}
 .graph-playground-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;margin:4px 0;font:inherit;color:var(--ink)}
+
+/* Contextual, typed connection suggestions are a transient canvas overlay. */
+.graph-port{cursor:crosshair;touch-action:none}
+.graph-scroll.wiring,.graph-scroll.wiring *{cursor:crosshair!important}
+.graph-port.wire-compatible{background:var(--accent-soft);color:var(--accent)}
+.graph-port.wire-target{outline:2px solid var(--accent);outline-offset:-1px}
+.graph-port.wire-invalid{outline:2px solid #d34b4b;outline-offset:-1px}
+.graph-wire-preview{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-dasharray:7 4;vector-effect:non-scaling-stroke;pointer-events:none;opacity:.95}
+.graph-wire-preview.invalid{stroke:#d34b4b}
+.graph-wire-menu{z-index:10;width:min(315px,calc(100% - 12px));max-height:calc(100% - 12px);padding:9px;overflow:auto}
+.graph-wire-menu .graph-popover-head{margin-bottom:5px}
+.graph-wire-menu h3{line-height:1.3;overflow-wrap:anywhere;min-width:0}
+#graph-wire-search{width:100%;padding:8px 9px;margin:0 0 6px}
+#graph-wire-options button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:transparent;border:0;border-radius:7px;padding:8px 9px;font-size:12px}
+#graph-wire-options button:hover,#graph-wire-options button:focus-visible{background:var(--accent-soft);outline:none}
+#graph-wire-options .graph-wire-detail{font-size:11px;color:var(--muted);overflow-wrap:anywhere}

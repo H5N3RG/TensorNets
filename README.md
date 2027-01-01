@@ -776,7 +776,13 @@ closure/sparse/callback-based implementations excluded. Parameters are derived
 from their signatures. Connect the typed ports (or import `samples/graph-dense.json` as an example workflow
 below). Selecting an alternate compatible optimizer/scheduler changes the actual
 worker training loop, not just its label. An already connected input can be
-rewired to a different compatible output.
+rewired to a different compatible output. Drag any input or output port: a
+live cable follows the pointer, and dropping on an empty canvas opens a
+searchable list of compatible native and generated node types. Selecting a
+specific matching port places the node near the drop and connects it
+automatically. Drop on an existing compatible port to wire it directly;
+invalid types, cycles and cancelled drags leave the original connection
+unchanged. The click-to-connect gesture remains available.
 
 Run saves a valid draft, checks required inputs, init/exit, data/tokenizer
 identity and optimizer/model lineage (including across nested subgraphs),

@@ -822,7 +822,7 @@
         <div class="controls"><button id="graph-import" type="button" class="subtle">Import JSON</button><input id="graph-import-file" type="file" accept=".json,application/json" hidden><button id="graph-export" type="button" class="subtle">Export JSON</button><button id="graph-reload" type="button" class="subtle">Reload</button><button id="graph-save" type="button" class="primary" disabled>Apply graph</button></div>
         <details class="graph-diagnostics"><summary>Validation <span id="graph-diag-count" class="pill">–</span></summary><div id="graph-diagnostic-list" class="small muted">Apply the graph to validate its structure.</div></details>
         <button id="graph-preflight" type="button" class="subtle">Validate execution</button>
-        <p class="small muted">Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Native operations run through the worker scheduler. Custom Python source remains design-only.</p>
+        <p class="small muted">Drag a port onto another port or onto empty canvas for compatible node suggestions. Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Native operations run through the worker scheduler. Custom Python source remains design-only.</p>
       </details>
       <input id="graph-search" type="search" placeholder="Search generated nodes" aria-label="Search nodes">
       <div id="graph-palette-list"></div>
@@ -836,6 +836,11 @@
       </div>
     </div>
     <div id="graph-context-menu" class="graph-context-menu" role="menu" aria-label="Node actions" hidden></div>
+    <div id="graph-wire-menu" class="graph-wire-menu graph-popover" role="dialog" hidden aria-labelledby="graph-wire-heading">
+      <div class="graph-popover-head"><h3 id="graph-wire-heading">Compatible nodes</h3><button type="button" class="subtle" id="graph-wire-close" aria-label="Cancel connection">×</button></div>
+      <input id="graph-wire-search" type="search" placeholder="Search compatible nodes" aria-label="Search compatible nodes" autocomplete="off">
+      <div id="graph-wire-options"></div>
+    </div>
     <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Selected node inspector">
       <div class="graph-popover-head"><h3>Node editor</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close node editor">×</button></div><div id="graph-inspector-content"></div>
     </div>

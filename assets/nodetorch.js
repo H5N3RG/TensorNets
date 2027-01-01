@@ -5,11 +5,11 @@ window.NodeTorch=(()=>{
   let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
   let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
   const invalidFields=new Map();
-  let contextNode=null,viewportSize=null;
+  let contextNode=null,viewportSize=null,wireDrag=null,wireMenu=null;
   const openNow=()=>!el('page-graph').hidden;
   function msg(text){el('graph-status').textContent=text}
   function lockEditor(value){
-    if(value)closeContext();
+    if(value){wireDrag?.cancel?.();closeContext();closeWireMenu()}
     document.querySelector('.graph-editor').inert=value;
     el('graph-name').disabled=value||!graph;
     for(const key of ['graph-import','graph-reload','graph-definition-generate'])el(key).disabled=value;
@@ -76,7 +76,7 @@ window.NodeTorch=(()=>{
     let level=rootGraph;
     trail.forEach((step,i)=>{const n=level.nodes.find(n=>n.id===step.id);if(!n)return;level=n.graph;box.append(make('span','›'),button(n.label,()=>backTo(i+1)))})
   }
-  function clearSelection(){closeContext();selected=null;pending=null;multi.clear()}
+  function clearSelection(){closeContext();closeWireMenu();selected=null;pending=null;multi.clear()}
   function openSubgraph(n){
     if(n.kind!=='subgraph'||gesture||busy)return;
     trail.push({id:n.id,panX,panY,zoom});graph=n.graph;refreshCatalog();palette();clearSelection();render();inspector();breadcrumb();fit()
@@ -87,7 +87,7 @@ window.NodeTorch=(()=>{
     palette();clearSelection();panX=camera.panX;panY=camera.panY;zoom=camera.zoom;render();inspector();breadcrumb()
   }
   function accept(r){
-    closeContext();
+    closeContext();closeWireMenu();
     const changed=workflowId!==r.workflow_id;
     mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;workflows=r.workflows||[];rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null}
@@ -137,7 +137,7 @@ window.NodeTorch=(()=>{
     finally{busy=false}
   }
   function setPalette(open){
-    if(open)closeContext();
+    if(open){closeContext();closeWireMenu()}
     el('graph-palette').hidden=!open;el('graph-plus').setAttribute('aria-expanded',String(open));
     if(open){palette();el('graph-search').focus()}
   }
@@ -243,20 +243,44 @@ window.NodeTorch=(()=>{
     rect(v.x,v.y,v.w,v.h,'none','var(--muted)');
   }
   function changeZoom(next,anchorX,anchorY){
-    if(!graph||gesture)return;closeContext();
+    if(!graph||gesture)return;closeContext();closeWireMenu();
     const viewport=el('graph-scroll'),cx=anchorX??viewport.clientWidth/2,cy=anchorY??viewport.clientHeight/2;
     const x=(cx-panX)/zoom,y=(cy-panY)/zoom;
     zoom=Math.max(.001,Math.min(2,next));panX=cx-x*zoom;panY=cy-y*zoom;
     canvasSize();
   }
   function fit(){
-    if(!graph||gesture)return;closeContext();
+    if(!graph||gesture)return;closeContext();closeWireMenu();
     const b=bounds(),viewport=el('graph-scroll'),w=b.right-b.left,h=b.bottom-b.top,padding=55;
     const inspectorWidth=el('graph-inspector').hidden?0:el('graph-inspector').offsetWidth+25;
     const available=Math.max(viewport.clientWidth*.55,viewport.clientWidth-inspectorWidth);
     zoom=Math.max(.001,Math.min(1,(available-2*padding)/w,(viewport.clientHeight-2*padding)/h));
     panX=available/2-(b.left+b.right)/2*zoom;panY=viewport.clientHeight/2-(b.top+b.bottom)/2*zoom;
     canvasSize();
+  }
+  // The same type, single-input replacement and acyclic checks govern click,
+  // drag and auto-insert. The server independently validates the saved draft.
+  function compatibleTypes(a,b){return a!==undefined&&b!==undefined&&(a===b||a==='any'||b==='any')}
+  function connectionPlan(from,to){
+    const src=nodeBy(from.node),dst=nodeBy(to.node);
+    if(!src||!dst)return {error:'Connection endpoint no longer exists.'};
+    if(src.id===dst.id)return {error:'Cannot connect a node to itself.'};
+    const a=portMap(src,'out')[from.port],b=portMap(dst,'in')[to.port];
+    if(!compatibleTypes(a,b))return {error:'Incompatible port types: '+a+' → '+b};
+    const oldEdge=graph.edges.find(e=>e.to.node===to.node&&e.to.port===to.port);
+    const reachable=new Set([dst.id]),queue=[dst.id];
+    while(queue.length){const k=queue.pop();for(const e of graph.edges){if(e.from.node===k&&e!==oldEdge&&!reachable.has(e.to.node)){reachable.add(e.to.node);queue.push(e.to.node)}}}
+    if(reachable.has(src.id))return {error:'This connection would create a cycle.'};
+    return {oldEdge};
+  }
+  function connectPorts(from,to,selectNode=null){
+    const result=connectionPlan(from,to);
+    if(result.error){msg(result.error);return false}
+    const edge={id:result.oldEdge?.id||id('edge'),from:copy(from),to:copy(to)};
+    graph.edges=graph.edges.filter(x=>x!==result.oldEdge).concat(edge);
+    pending=null;multi.clear();selected=selectNode?{kind:'node',id:selectNode}:{kind:'edge',id:edge.id};
+    closeWireMenu();mark();render();
+    if(selectNode)el('graph-inspector').hidden=true;else inspector();return true
   }
   function outputClick(n,port){
     if(busy)return;
@@ -267,13 +291,156 @@ window.NodeTorch=(()=>{
   function inputClick(n,port){
     if(busy)return;
     if(!pending){multi.clear();selected={kind:'node',id:n.id};render();inspector();return}
-    const from=nodeBy(pending.node),a=portMap(from,'out')[pending.port],b=portMap(n,'in')[port];
-    if(from.id===n.id){msg('Cannot connect a node to itself.');return}
-    if(a!==b&&a!=='any'&&b!=='any'){msg('Incompatible port types: '+a+' → '+b);return}
-    const oldEdge=graph.edges.find(e=>e.to.node===n.id&&e.to.port===port);
-    const reachable=new Set([n.id]),queue=[n.id];while(queue.length){const k=queue.pop();for(const e of graph.edges.filter(e=>e.from.node===k&&e!==oldEdge)){if(!reachable.has(e.to.node)){reachable.add(e.to.node);queue.push(e.to.node)}}}
-    if(reachable.has(from.id)){msg('This connection would create a cycle.');return}
-    const e={id:oldEdge?.id||id('edge'),from:copy(pending),to:{node:n.id,port}};graph.edges=graph.edges.filter(x=>x!==oldEdge).concat(e);pending=null;selected={kind:'edge',id:e.id};mark();render();inspector()
+    if(!connectPorts(pending,{node:n.id,port}))render()
+  }
+  function portEndpoint(p){return {node:p.closest('.graph-node').dataset.node,port:p.dataset.port}}
+  function wirePair(origin,dir,target){return dir==='out'?[origin,target]:[target,origin]}
+  function wirePlan(origin,dir,p){
+    if(p.dataset.direction===dir)return {error:'Connect an output to an input.'};
+    return connectionPlan(...wirePair(origin,dir,portEndpoint(p)))
+  }
+  function clearWireHighlights(){
+    el('graph-nodes').querySelectorAll('.graph-port').forEach(p=>p.classList.remove('wire-compatible','wire-target','wire-invalid','pending','incompatible'));
+    el('graph-scroll').classList.remove('wiring')
+  }
+  function highlightWire(origin,dir){
+    clearWireHighlights();
+    for(const p of el('graph-nodes').querySelectorAll('.graph-port')){
+      const ep=portEndpoint(p);
+      if(ep.node===origin.node&&ep.port===origin.port&&p.dataset.direction===dir)p.classList.add('pending');
+      else if(!wirePlan(origin,dir,p).error)p.classList.add('wire-compatible');
+      else p.classList.add('incompatible')
+    }
+    el('graph-scroll').classList.add('wiring')
+  }
+  function dropTarget(point){
+    return document.elementFromPoint(point.x,point.y)
+  }
+  function worldPoint(point){
+    const r=el('graph-surface').getBoundingClientRect();
+    return {x:(point.x-r.left)/zoom,y:(point.y-r.top)/zoom}
+  }
+  function wireMove(ev){
+    const w=wireDrag;if(!w)return;
+    w.point={x:ev.clientX,y:ev.clientY};
+    if(!w.dragged&&Math.hypot(w.point.x-w.start.x,w.point.y-w.start.y)<4)return;
+    if(!w.dragged){
+      w.dragged=true;closeWireMenu();closeContext();setPalette(false);pending=null;multi.clear();selected=null;
+      el('graph-inspector').hidden=true;
+      el('graph-nodes').querySelectorAll('.graph-node.selected').forEach(box=>box.classList.remove('selected'));
+      highlightWire(w.origin,w.dir);msg('Drop onto a compatible port or empty canvas')
+    }
+    w.target?.classList.remove('wire-target','wire-invalid');
+    w.target=dropTarget(w.point)?.closest('.graph-port')||null;
+    const valid=w.target&&!wirePlan(w.origin,w.dir,w.target).error;
+    w.target?.classList.add(valid?'wire-target':'wire-invalid');
+    updateWirePreview()
+  }
+  function startWire(e,n,port,dir){
+    if(e.button!==0||busy||gesture)return;
+    e.preventDefault();e.stopPropagation();
+    const origin={node:n.id,port},point={x:e.clientX,y:e.clientY},control=e.currentTarget;
+    const w={origin,dir,start:point,point,dragged:false,target:null};
+    wireDrag=w;
+    w.cancel=pointerGesture(control,e,'wire',wireMove,ev=>{
+      if(ev.type==='pointerup')wireMove(ev);
+      wireDrag=null;
+      clearWireHighlights();
+      updateWirePreview();
+      if(ev.type!=='pointerup'||busy){render();msg('Connection cancelled');return}
+      if(!w.dragged){
+        if(dir==='out')outputClick(n,port);else inputClick(n,port);
+        return
+      }
+      const target=dropTarget(w.point);
+      const p=target?.closest('.graph-port');
+      if(p){
+        const result=wirePlan(origin,dir,p);
+        if(result.error){msg(result.error);render();return}
+        connectPorts(...wirePair(origin,dir,portEndpoint(p)));return
+      }
+      if(target?.closest('#graph-scroll')&&!target.closest('.graph-node,.graph-edge-hit')){
+        openWireMenu(origin,dir,w.point);
+      }else{msg('Connection cancelled');render()}
+    })
+  }
+  function wireSuggestions(){
+    if(!wireMenu)return [];
+    const {origin,dir}=wireMenu,n=nodeBy(origin.node);if(!n)return [];
+    const expected=portMap(n,dir)[origin.port],ports=dir==='out'?'inputs':'outputs',items=[];
+    for(const [native,lib] of [[true,coreCatalog],[false,catalog]]){
+      for(const [kind,spec] of Object.entries(lib)){
+        for(const [port,type] of Object.entries(spec[ports]||{})){
+          if(compatibleTypes(expected,type))items.push({native,kind,spec,port,type,exact:expected===type})
+        }
+      }
+    }
+    return items.sort((a,b)=>Number(b.exact)-Number(a.exact)||Number(b.native)-Number(a.native)||a.spec.label.localeCompare(b.spec.label)||a.port.localeCompare(b.port))
+  }
+  function placeWireMenu(){
+    if(!wireMenu)return;
+    const menu=el('graph-wire-menu'),r=document.querySelector('.graph-editor').getBoundingClientRect();
+    menu.style.left=Math.max(6,Math.min(wireMenu.point.x-r.left+8,r.width-menu.offsetWidth-6))+'px';
+    menu.style.top=Math.max(6,Math.min(wireMenu.point.y-r.top+8,r.height-menu.offsetHeight-6))+'px'
+  }
+  function renderWireOptions(){
+    const list=el('graph-wire-options');list.replaceChildren();
+    const query=el('graph-wire-search').value.toLowerCase().trim();
+    const items=wireSuggestions().filter(x=>(x.kind+' '+x.spec.label+' '+x.spec.category+' '+x.port+' '+x.type).toLowerCase().includes(query));
+    for(const item of items){
+      const b=button(null,()=>insertConnected(item));
+      b.dataset.kind=item.kind;b.dataset.native=String(item.native);b.dataset.port=item.port;
+      b.append(make('strong',item.spec.label),make('span',(item.native?'Core':'Python · design-only')+' · '+item.spec.category+' · '+item.port+' : '+item.type,'graph-wire-detail'));
+      list.append(b)
+    }
+    if(!items.length)list.append(make('p',query?'No matching compatible nodes.':'No compatible node types in the library.','small muted'));
+    placeWireMenu()
+  }
+  function openWireMenu(origin,dir,point){
+    const src=nodeBy(origin.node);if(!src)return;
+    closeContext();setPalette(false);
+    wireMenu={origin,dir,point,world:worldPoint(point)};
+    el('graph-wire-heading').textContent=(dir==='out'?'Connect to input · ':'Connect from output · ')+portMap(src,dir)[origin.port];
+    el('graph-wire-search').value='';el('graph-wire-menu').hidden=false;
+    renderWireOptions();updateWirePreview();
+    el('graph-wire-search').focus({preventScroll:true});
+  }
+  function closeWireMenu(){
+    if(!wireMenu)return;
+    wireMenu=null;el('graph-wire-menu').hidden=true;
+    updateWirePreview()
+  }
+  function insertConnected(item){
+    if(!wireMenu||busy)return;
+    const {origin,dir,world}=wireMenu,src=nodeBy(origin.node);
+    if(!src){closeWireMenu();return}
+    const spec=(item.native?coreCatalog:catalog)[item.kind],targetPorts=dir==='out'?spec?.inputs:spec?.outputs;
+    if(!compatibleTypes(portMap(src,dir)[origin.port],targetPorts?.[item.port])){closeWireMenu();msg('Node definition changed; drag the connection again.');return}
+    const w=196,h=90+35*(Object.keys(spec.inputs||{}).length+Object.keys(spec.outputs||{}).length);
+    const clamp=v=>Math.max(-100000,Math.min(100000,Math.round(v)));
+    const taken=graph.nodes.map(nodeRect);
+    let x=clamp(world.x+(dir==='out'?12:-w-12)),y=clamp(world.y-75);
+    // Keep the new node near the drop origin and avoid covering existing nodes.
+    const collision=(a,b)=>taken.some(r=>a<r.x+r.w+12&&a+w+12>r.x&&b<r.y+r.h+12&&b+h+12>r.y);
+    if(collision(x,y)){
+      let found=false;const base=y;
+      for(let i=1;i<=graph.nodes.length+1&&!found;i++){
+        for(const sign of [1,-1]){const next=clamp(base+sign*i*(h+20));if(!collision(x,next)){y=next;found=true;break}}
+      }
+      if(!found){const b=bounds();x=clamp(b.right+45);y=clamp(b.top)}
+    }
+    const n=newNode(item.kind,x,y,item.native);if(!n)return;
+    graph.nodes.push(n);
+    const ok=connectPorts(...wirePair(origin,dir,{node:n.id,port:item.port}),n.id);
+    if(!ok){graph.nodes.pop();closeWireMenu();render();return}
+    const view=el('graph-scroll').getBoundingClientRect(),placed=el('graph-node-'+n.id).getBoundingClientRect(),pad=16;
+    // At an edge of the viewport pan only as far as needed to reveal the new
+    // node, rather than snapping the camera back to the palette origin.
+    panX+=placed.width>view.width-2*pad?view.left+view.width/2-(placed.left+placed.width/2):
+      placed.left<view.left+pad?view.left+pad-placed.left:placed.right>view.right-pad?view.right-pad-placed.right:0;
+    panY+=placed.height>view.height-2*pad?view.top+view.height/2-(placed.top+placed.height/2):
+      placed.top<view.top+pad?view.top+pad-placed.top:placed.bottom>view.bottom-pad?view.bottom-pad-placed.bottom:0;
+    canvasSize();drawEdges()
   }
   function pointerGesture(target,e,kind,move,end){
     if(gesture)return;
@@ -289,10 +456,11 @@ window.NodeTorch=(()=>{
     }
     target.addEventListener('pointermove',onMove);target.addEventListener('pointerup',finish);
     target.addEventListener('pointercancel',finish);target.addEventListener('lostpointercapture',finish);
+    return ()=>finish({pointerId:pid,type:'pointercancel'});
   }
   function drag(e,n,box){
     if(e.button!==0||busy||gesture)return;
-    e.preventDefault();e.stopPropagation();
+    e.preventDefault();e.stopPropagation();closeWireMenu();
     if(e.shiftKey){
       if(selected?.kind==='node'&&!multi.size&&!['boundary_in','boundary_out'].includes(nodeBy(selected.id)?.kind))multi.add(selected.id);
       if(!['boundary_in','boundary_out'].includes(n.kind)){if(multi.has(n.id))multi.delete(n.id);else multi.add(n.id)}
@@ -360,7 +528,7 @@ window.NodeTorch=(()=>{
   function contextMenu(e,n){
     e.preventDefault();e.stopPropagation();
     if(!graph||busy||gesture||!nodeBy(n.id))return;
-    closeContext();setPalette(false);contextNode=n.id;pending=null;
+    closeContext();closeWireMenu();setPalette(false);contextNode=n.id;pending=null;
     // The menu itself is the current editor. Do not leave an unrelated
     // inspector or selected edge on screen; preserve an intentional multi-selection.
     if(!multi.has(n.id)||multi.size<2){multi.clear();selected=null}
@@ -399,7 +567,7 @@ window.NodeTorch=(()=>{
   }
   function render(){
     if(!graph)return;
-    closeContext();const container=el('graph-nodes');container.replaceChildren();
+    closeContext();closeWireMenu();const container=el('graph-nodes');container.replaceChildren();
     for(const n of graph.nodes){
       const box=make('article',null,'graph-node '+n.kind+((selected?.kind==='node'&&selected.id===n.id)||multi.has(n.id)?' selected':''));
       box.id='graph-node-'+n.id;box.dataset.node=n.id;box.style.left=n.x+'px';box.style.top=n.y+'px';
@@ -409,8 +577,9 @@ window.NodeTorch=(()=>{
       h.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))contextMenu(e,n);else if(e.key==='Enter'||e.key===' '){e.preventDefault();editNodeFromMenu(n)}};
       const list=make('div',null,'graph-port-list');
       for(const dir of ['in','out'])for(const [port,type] of Object.entries(portMap(n,dir))){
-        const b=button((dir==='out'?type+' · '+port:port+' · '+type),()=>dir==='out'?outputClick(n,port):inputClick(n,port),'graph-port');
-        b.dataset.direction=dir;b.dataset.port=port;b.title=dir==='out'?'Output '+port+': '+type:'Input '+port+': '+type;
+        const b=button((dir==='out'?type+' · '+port:port+' · '+type),e=>{if(e.detail===0){if(dir==='out')outputClick(n,port);else inputClick(n,port)}},'graph-port');
+        b.onpointerdown=e=>startWire(e,n,port,dir);
+        b.dataset.direction=dir;b.dataset.port=port;b.title=(dir==='out'?'Output ':'Input ')+port+': '+type+' · Drag to connect';
         b.classList.toggle('pending',dir==='out'&&pending?.node===n.id&&pending.port===port);
         b.classList.toggle('connected',dir==='in'&&graph.edges.some(e=>e.to.node===n.id&&e.to.port===port));
         if(pending&&dir==='in'){const from=nodeBy(pending.node),t=from&&portMap(from,'out')[pending.port];b.classList.toggle('incompatible',n.id===pending.node||(t!==type&&t!=='any'&&type!=='any'))}
@@ -426,16 +595,34 @@ window.NodeTorch=(()=>{
     const b=port.getBoundingClientRect(),s=el('graph-surface').getBoundingClientRect();
     return {x:((dir==='out'?b.right:b.left)-s.left)/zoom,y:(b.top+b.height/2-s.top)/zoom}
   }
+  function wirePath(a,b){
+    const d=Math.max(45,Math.abs(a.x-b.x)*.5);
+    return 'M '+a.x+' '+a.y+' C '+(a.x+d)+' '+a.y+' '+(b.x-d)+' '+b.y+' '+b.x+' '+b.y
+  }
+  function updateWirePreview(){
+    const w=wireDrag?.dragged?wireDrag:wireMenu;
+    let line=el('graph-wire-preview');
+    if(!w){line?.remove();return}
+    const fixed=anchor(w.origin,w.dir);
+    if(!fixed){line?.remove();return}
+    const invalid=w.target&&wirePlan(w.origin,w.dir,w.target).error;
+    const other=w.target&&!invalid?anchor(portEndpoint(w.target),w.target.dataset.direction):worldPoint(w.point);
+    if(!other)return;
+    if(!line){line=document.createElementNS('http://www.w3.org/2000/svg','path');line.id='graph-wire-preview';el('graph-edges').append(line)}
+    line.setAttribute('d',w.dir==='out'?wirePath(fixed,other):wirePath(other,fixed));
+    line.setAttribute('class','graph-wire-preview'+(invalid?' invalid':''))
+  }
   function drawEdges(){
     const svg=el('graph-edges');svg.replaceChildren();
     const ns='http://www.w3.org/2000/svg';
     for(const e of graph?.edges||[]){
       const a=anchor(e.from,'out'),b=anchor(e.to,'in');if(!a||!b)continue;
-      const d=Math.max(45,Math.abs(a.x-b.x)*.5),path='M '+a.x+' '+a.y+' C '+(a.x+d)+' '+a.y+' '+(b.x-d)+' '+b.y+' '+b.x+' '+b.y;
+      const path=wirePath(a,b);
       const line=document.createElementNS(ns,'path');line.setAttribute('d',path);line.setAttribute('class','graph-edge'+(selected?.kind==='edge'&&selected.id===e.id?' selected':''));
-      const hit=document.createElementNS(ns,'path');hit.setAttribute('d',path);hit.setAttribute('class','graph-edge-hit');hit.dataset.edge=e.id;hit.onclick=ev=>{ev.stopPropagation();multi.clear();selected={kind:'edge',id:e.id};pending=null;drawEdges();inspector()};
+      const hit=document.createElementNS(ns,'path');hit.setAttribute('d',path);hit.setAttribute('class','graph-edge-hit');hit.dataset.edge=e.id;hit.onclick=ev=>{ev.stopPropagation();closeWireMenu();multi.clear();selected={kind:'edge',id:e.id};pending=null;drawEdges();inspector()};
       svg.append(line,hit)
     }
+    updateWirePreview()
   }
   async function groupSelected(label){
     const ids=multi.size?[...multi]:selected?.kind==='node'?[selected.id]:[];
@@ -647,7 +834,7 @@ window.NodeTorch=(()=>{
 
   }
   async function save(){
-    if(!dirty||busy||!enabled||invalidFields.size)return;
+    if(!dirty||busy||gesture||!enabled||invalidFields.size)return;
     if(remoteRevision){msg('Saved revision changed. Export the draft or reload; no overwrite.');return}
     busy=true;lockEditor(true);
     try{
@@ -657,7 +844,7 @@ window.NodeTorch=(()=>{
     finally{busy=false;lockEditor(false)}
   }
   function replaceDraft(d){rootGraph=copy(d);graph=rootGraph;trail=[];refreshCatalog();palette();clearSelection();invalidFields.clear();el('graph-name').value=rootGraph.name;mark();render();inspector();breadcrumb();fit()}
-  document.addEventListener('pointerdown',e=>{if(contextNode&&!e.target.closest('#graph-context-menu'))closeContext()},true);
+  document.addEventListener('pointerdown',e=>{if(contextNode&&!e.target.closest('#graph-context-menu'))closeContext();if(wireMenu&&!e.target.closest('#graph-wire-menu'))closeWireMenu()},true);
   document.addEventListener('keydown',e=>{
     if(!contextNode||el('graph-context-menu').hidden)return;
     const menu=el('graph-context-menu'),items=[...menu.querySelectorAll('button:not(:disabled)')];
@@ -669,7 +856,7 @@ window.NodeTorch=(()=>{
     items[next]?.focus()
   },true);
   function resize(){
-    closeContext();
+    closeContext();closeWireMenu();
     if(!openNow()||!graph)return;
     const w=el('graph-scroll').clientWidth,h=el('graph-scroll').clientHeight;
     if(!w||!h)return;
@@ -687,7 +874,7 @@ window.NodeTorch=(()=>{
   },{passive:false});
   viewport.addEventListener('pointerdown',e=>{
     if(!graph||busy||gesture||!(e.button===1||(e.button===0&&!e.target.closest('.graph-node,.graph-edge-hit'))))return;
-    e.preventDefault();
+    e.preventDefault();closeWireMenu();
     const sx=e.clientX,sy=e.clientY,px=panX,py=panY,button=e.button;
     let moved=false;
     viewport.classList.add('panning');
@@ -711,10 +898,22 @@ window.NodeTorch=(()=>{
   el('graph-plus').onclick=()=>setPalette(el('graph-palette').hidden);
   el('graph-palette-close').onclick=()=>setPalette(false);
   el('graph-search').oninput=palette;
+  el('graph-wire-search').oninput=renderWireOptions;
+  el('graph-wire-close').onclick=closeWireMenu;
+  el('graph-wire-menu').onkeydown=e=>{
+    if(!wireMenu)return;
+    const items=[...el('graph-wire-options').querySelectorAll('button')],search=el('graph-wire-search'),i=items.indexOf(document.activeElement);
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeWireMenu();el('graph-scroll').focus({preventScroll:true});return}
+    if(e.key==='Enter'&&document.activeElement===search){e.preventDefault();items[0]?.click();return}
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();const next=e.key==='ArrowDown'?i+1:i<0?items.length-1:i-1;
+      if(next<0||next>=items.length)search.focus();else items[next].focus()
+    }
+  };
   el('graph-create-def').onclick=()=>{el('graph-definition-form').hidden=!el('graph-definition-form').hidden};
   el('graph-definition-generate').onclick=generate;
   el('graph-inspector-close').onclick=()=>{clearSelection();render();inspector()};
-  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){setPalette(false);clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
+  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();setPalette(false);clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
   el('graph-reload').onclick=async()=>{if(dirty&&!confirm('Discard unsaved graph changes and reload?'))return;try{await load()}catch(e){msg(e.message)}};
   el('graph-import').onclick=()=>el('graph-import-file').click();
   el('graph-import-file').onchange=async e=>{
@@ -732,8 +931,9 @@ window.NodeTorch=(()=>{
   };
   el('graph-export').onclick=()=>{if(!graph)return;if(invalidFields.size){msg('Fix invalid fields before exporting; invalid JSON cannot be represented in a workflow.');return}const u=URL.createObjectURL(new Blob([JSON.stringify(rootGraph,null,2)],{type:'application/json'})),a=make('a');a.href=u;a.download='nodetorch-workflow.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
   window.addEventListener('resize',resize);
+  window.addEventListener('blur',()=>wireDrag?.cancel?.());
   if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(resize);observer.observe(viewport)};
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
   refresh(true).catch(e=>{el('graph-mode-status').textContent=e.message});
-  return {enabled:()=>enabled,open,refresh,closeContext,resize};
+  return {enabled:()=>enabled,open,refresh,closeContext:()=>{wireDrag?.cancel?.();closeContext();closeWireMenu()},resize};
 })();
