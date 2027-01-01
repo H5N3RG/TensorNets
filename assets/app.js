@@ -290,9 +290,18 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Models & API',settings:'Settings',graph:'Graph'};
-const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',inference:'Model lifecycle, import and API controls remain here. Use Inference Playground nodes for workflow inference.',training:'Compatibility editor for existing direct training configurations. Create new training workflows in Graph.',posttraining:'Compatibility editor for direct posttraining. New workflows use the corresponding Graph nodes.'};
+const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Graph'};
+const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',training:'Compatibility editor for existing direct training configurations. Create new training workflows in Graph.',posttraining:'Compatibility editor for direct posttraining. New workflows use the corresponding Graph nodes.'};
 let userNavigated=false,initialRoleRouted=false;
+let settingsView='providers';
+function showSettingsView(view){
+  if(!['providers','harness','mcp','workspace'].includes(view))return;
+  settingsView=view;
+  document.querySelectorAll('[data-settings-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.settingsView===view)));
+  document.querySelectorAll('[data-settings-panel]').forEach(p=>p.hidden=p.dataset.settingsPanel!==view);
+}
+document.querySelectorAll('[data-settings-view]').forEach(b=>b.onclick=()=>showSettingsView(b.dataset.settingsView));
+
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
   const dlg=$(id);
@@ -313,6 +322,7 @@ function closeNetDialog(id){
 }
 function setNetTab(target){
   page('network');
+  boardView('local');
   if(target==='firewall')openNetDialog('firewall');
   else if(target==='address'||target==='security'||target==='bind')openNetDialog('address');
 }
@@ -327,6 +337,7 @@ function page(p) {
   if(p!=='graph')window.NodeTorch?.closeContext?.();
   if(p==='overview'&&lastState)refreshOverview();
   if(p==='network') {
+    loadBoard().catch(()=>{});
     loadRoles().catch(e=>$('role-message').textContent=e.message);
     loadRadar(true).catch(()=>{});
     loadConfig(false).catch(e=>{if($('network-info'))$('network-info').textContent=e.message});
@@ -334,9 +345,9 @@ function page(p) {
     if(brokerIndexVisible())loadBrokerIndex().catch(()=>{});
   }
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
-if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='settings'){loadAgentConfig().catch(e=>$('ac-msg').textContent=e.message);window.NodeTorch?.refresh(true).catch(()=>{});}
+if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='settings'){showSettingsView(settingsView);$('settings-status').textContent='';loadAgentConfig().catch(e=>$('settings-status').textContent=e.message);window.NodeTorch?.refresh(true).catch(()=>{});}
   if(p==='graph')window.NodeTorch?.open().catch(e=>$('graph-status').textContent=e.message);
-  if(p==='inference'){loadInferenceCatalog(true).catch(()=>{});loadModelImports().catch(()=>{});loadAdapters().catch(()=>{});}
+  if(p==='inference'){renderGalleryLibrary();loadInferenceCatalog(false).catch(()=>{});loadModelImports().catch(e=>$('model-import-status').textContent=e.message);}
   if(p==='posttraining')loadPosttraining().catch(e=>$('post-status').textContent=e.message);
   requestAnimationFrame(refreshVisibleTileGrids)
 }
@@ -348,7 +359,7 @@ document.addEventListener('click',e=>{
   const jump=e.target.closest('[data-net-tab-jump]');
   if(jump){userNavigated=true;setNetTab(jump.dataset.netTabJump);return}
   const el=e.target.closest('[data-page]');
-  if(el){userNavigated=true;page(el.dataset.page)}
+  if(el){userNavigated=true;if(el.dataset.settingsJump)showSettingsView(el.dataset.settingsJump);page(el.dataset.page)}
 });
 ['dialog-firewall','dialog-address'].forEach(id=>{const d=$(id);if(d)d.addEventListener('click',e=>{if(e.target===d)closeNetDialog(id);});});
 async function api(path,body,method) {
@@ -664,13 +675,103 @@ function updateInferConfigSummary() {
   $('infer-length-val').textContent = String(p.max_tokens);
 }
 
+// The Gallery uses one authoritative inference selection and an independent
+// adapter selection (adapters are assets, not callable models).
+let galleryAdapter=null,galleryListKey='';
+const galleryFormats = {safetensors:'Safetensors (.safetensors)',checkpoint:'Checkpoints (.pt)',adapter:'LoRA adapters (.zip)',remote:'Remote / unspecified'};
+const galleryFamilies = {causal_lm:'Causal language model',unknown:'Unknown task'};
+const galleryOrigins = {trained:'Local training',imported:'Imported',remote:'Remote',unknown:'Unknown origin'};
+function setGalleryView(view) {
+  if (!['library','inference','api'].includes(view)) return;
+  document.querySelectorAll('[data-gallery-panel]').forEach(x=>x.hidden=x.dataset.galleryPanel!==view);
+  document.querySelectorAll('[data-gallery-view]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.galleryView===view)));
+  if(view==='api')renderInferApiSettings();
+  if(view==='library')renderGalleryLibrary();
+}
+document.querySelectorAll('[data-gallery-view]').forEach(b=>b.onclick=()=>setGalleryView(b.dataset.galleryView));
+function localModelAsset(variant,metadata,architecture) {
+  return {
+    format:variant==='merged'?'safetensors':'checkpoint',
+    filename:variant==='merged'?'merged.safetensors':variant+'.pt',
+    family:'causal_lm',architecture:architecture||'',origin:'unknown',...metadata,
+  };
+}
+function galleryItems() {
+  const localRun=$('infer-run-select').value || 'all',active=lastState?.run_id;
+  return [
+    ...inferCatalog.map(m=>({...m,kind:'model',asset:m.asset||{format:'remote',family:'unknown',origin:'remote'}})),
+    ...adapterRows.filter(a=>localRun==='all'||a.run_id===(localRun==='active'?active:localRun)).map(a=>({
+      id:'adapter:'+a.run_id,kind:'adapter',label:'LoRA adapter · '+a.run_id,run_id:a.run_id,
+      asset:a.asset||{format:'adapter',filename:'adapter.zip',family:'causal_lm',origin:'trained'},adapter:a,
+    })),
+  ];
+}
+function renderGalleryLibrary() {
+  if($('page-inference').hidden) return;
+  const items=galleryItems();
+  if(galleryAdapter&&!items.some(x=>x.kind==='adapter'&&x.run_id===galleryAdapter))galleryAdapter=null;
+  const model=selectedInferModel(),selected=galleryAdapter?'adapter:'+galleryAdapter:model?.id;
+  const currentAdapter=galleryAdapter?adapterRows.find(x=>x.run_id===galleryAdapter):null;
+  const term=$('gallery-search').value.trim().toLowerCase();
+  const format=$('gallery-format').value,family=$('gallery-family').value,origin=$('gallery-origin').value;
+  const shown=items.filter(m=> (!format||m.asset.format===format)&&(!family||m.asset.family===family)&&(!origin||m.asset.origin===origin)&&
+    (!term||[m.label,m.id,m.run_id,m.asset.filename,m.asset.architecture,galleryFormats[m.asset.format],galleryFamilies[m.asset.family],galleryOrigins[m.asset.origin]].filter(Boolean).join(' ').toLowerCase().includes(term)));
+  $('gallery-count').textContent=String(items.length);
+  const html=Object.entries(galleryFormats).map(([key,title])=>{
+    const group=shown.filter(x=>x.asset.format===key).sort((a,b)=>a.label.localeCompare(b.label));
+    if(!group.length)return '';
+    return '<h4 class="gallery-group-heading">'+esc(title)+' <span class="small muted">'+group.length+'</span></h4>'+group.map(x=>
+      '<button type="button" class="gallery-asset-row" data-gallery-asset="'+esc(x.id)+'" aria-pressed="'+String(selected===x.id)+'">'+
+      '<strong>'+esc(x.label)+'</strong><span>'+esc([x.asset.filename,galleryFamilies[x.asset.family]||'Unknown task',galleryOrigins[x.asset.origin]||'Unknown origin',x.asset.architecture].filter(Boolean).join(' · '))+'</span></button>').join('');
+  }).join('') || '<p class="small muted">No matching model assets.</p>';
+  if(galleryListKey!==html){$('gallery-list').innerHTML=html;galleryListKey=html}
+  const visibleSelection=shown.some(x=>x.id===selected);
+  $('gallery-empty').hidden=visibleSelection;
+  $('gallery-model-detail').hidden=!visibleSelection||!model||!!currentAdapter;
+  $('adapter-panel').hidden=!visibleSelection||!currentAdapter;
+  if(currentAdapter){
+    $('adapter-select').value=currentAdapter.run_id;
+    $('gallery-adapter-meta').textContent=currentAdapter.run_id+' · base '+currentAdapter.base_run+
+      (Number.isFinite(currentAdapter.bytes)?' · '+(currentAdapter.bytes/1048576).toFixed(2)+' MiB':'')+
+      (currentAdapter.base_available?'':' · exact base unavailable; cannot compose');
+    updateAdapterControls();
+  }
+  if(model){
+    $('gallery-model-title').textContent=model.label;
+    $('gallery-model-format').textContent=galleryFormats[model.asset?.format]||'Unspecified';
+    $('gallery-model-id').value=model.apiModel;
+    $('gallery-test-model').disabled=model.source==='federated'||inferRunning||inferDeleting||!lastState?.roles?.coordinator||!!lastState?.merge_running;
+    $('gallery-model-capability').textContent=model.source==='federated'?
+      'Remote endpoint only. Use its own credentials; local inference and deletion are unavailable.':
+      model.variant==='merged'?'Supported for local text inference, Safetensors download and protected deletion.':
+        'Supported for local text inference and protected deletion. Export to Safetensors through a Graph workflow for portable download.';
+  }
+}
+$('gallery-list').onclick=e=>{
+  const id=e.target.closest('[data-gallery-asset]')?.dataset.galleryAsset;
+  if(!id||inferRunning||inferDeleting)return;
+  const item=galleryItems().find(x=>x.id===id);if(!item)return;
+  galleryAdapter=item.kind==='adapter'?item.run_id:null;
+  if(item.kind==='model'){$('infer-model').value=item.id;updateInferSelection(lastState)}
+  renderGalleryLibrary();
+};
+['gallery-search','gallery-format','gallery-family','gallery-origin'].forEach(id=>$(id).addEventListener(id==='gallery-search'?'input':'change',renderGalleryLibrary));
+$('gallery-test-model').onclick=()=>{if(!$('gallery-test-model').disabled){setGalleryView('inference');$('infer-prompt').focus()}};
 function renderInferApiSettings() {
   const field = $('infer-api-enabled');
   field.checked = inferApiSettings?.enabled === true;
   field.disabled = inferApiSaving || !inferApiSettings || !lastState?.roles?.coordinator;
   $('infer-api-status').textContent = !inferApiSettings ? 'Unavailable' : inferApiSettings.available ? 'On' : inferApiSettings.enabled ? 'Coordinator inactive' : 'Off';
   $('infer-api-status').className = 'pill ' + (inferApiSettings?.available ? 'good' : '');
-  $('infer-api-url').textContent = window.location.origin + '/v1';
+  const base=window.location.origin + '/v1';
+  $('infer-api-url').textContent=base;
+  $('gallery-models-url').textContent=base+'/models';
+  $('gallery-chat-url').textContent=base+'/chat/completions';
+  $('gallery-completions-url').textContent=base+'/completions';
+  const model=selectedInferModel(),local=!!model&&model.source!=='federated';
+  $('gallery-api-model').value=local?model.apiModel:'';
+  $('gallery-api-model-note').textContent=local?'The selected ID identifies this model precisely.':model?'Remote models are not exposed through this Coordinator.':'Select a local model in Library or Inference.';
+
 }
 async function loadInferApiSettings() {
   if (inferApiSaving) return;
@@ -748,7 +849,7 @@ async function loadInferDetails(force=false) {
 // Active variants and the historical /v1 catalogue share one selection list.
 // The active alias is never duplicated beside its run-qualified model ID.
 function buildInferCatalog(s) {
-  const selectedRun = $('infer-run-select').value || 'active';
+  const selectedRun = $('infer-run-select').value || 'all';
   const activeRun = s?.run_id;
   const items = [];
   const seen = new Set();
@@ -770,6 +871,7 @@ function buildInferCatalog(s) {
         variant: m.id,
         source: 'local',
         arch: shape ? shape.d_model + 'd · ' + shape.n_layers + 'L · ' + (s.training.experts || []).length + ' exp' : 'Local run',
+        asset:localModelAsset(m.id,inferOpenaiModels.find(x=>x.id===qualified)?.asset,shape?.arch_type),
       });
     }
   }
@@ -787,7 +889,8 @@ function buildInferCatalog(s) {
       run_id: m.run_id,
       variant: m.variant,
       source: 'checkpoint',
-      arch: m.arch_hash ? ('arch ' + String(m.arch_hash).slice(0, 8)) : 'Saved checkpoint',
+      arch: m.asset?.architecture || (m.arch_hash ? ('arch ' + String(m.arch_hash).slice(0, 8)) : 'Saved checkpoint'),
+      asset:localModelAsset(m.variant,m.asset),
     });
   }
 
@@ -817,27 +920,35 @@ function readFederatedCatalog(response) {
         source: 'federated',
         arch: net.network_name || net.network_id || endpoint,
         base_url: endpoint,
+        asset:{format:'remote',family:'unknown',origin:'remote'},
       });
     }
   }
   return entries;
 }
 
+let inferCatalogLoading=false;
 async function loadInferenceCatalog(silent) {
+  if(inferCatalogLoading)return;
+  inferCatalogLoading=true;
+  $('infer-models-refresh').disabled=true;
   try {
-    const [mRes, fRes] = await Promise.all([
-      api('/api/inference/models').catch(() => ({ data: [] })),
-      api('/api/federation/inference/models').catch(() => ({ networks: [] })),
-    ]);
-    inferOpenaiModels = Array.isArray(mRes.data) ? mRes.data : [];
+    const catalog=await api('/api/inference/catalog');
+    inferOpenaiModels=Array.isArray(catalog.local_models)?catalog.local_models:[];
     if (!inferDeleting) for (const id of inferRemoved) {
       if (inferOpenaiModels.some(m=>m.id===id)) inferRemoved.delete(id);
     }
-    inferFederatedModels = readFederatedCatalog(fRes);
+    inferFederatedModels=readFederatedCatalog(catalog.federated);
+    applyAdapters(catalog.adapters||[]);
+    $('gallery-status').textContent=catalog.federated?.error?'Remote catalog unavailable: '+catalog.federated.error:'';
     if (lastState) modelControls(lastState);
     await Promise.all([loadInferApiSettings(),loadInferDetails(true)]);
   } catch (e) {
-    if (!silent) $('infer-status').textContent = e.message;
+    $('gallery-status').textContent='Model catalog unavailable: '+e.message;
+    if (!silent) $('infer-status').textContent=e.message;
+  } finally {
+    inferCatalogLoading=false;
+    $('infer-models-refresh').disabled=false;
   }
 }
 
@@ -894,6 +1005,7 @@ function updateInferSelection(s) {
   const model = selectedInferModel();
   const remote = model?.source === 'federated';
   $('infer-model').disabled = inferRunning || inferDeleting || !inferCatalog.length;
+  $('gallery-list').inert=inferRunning||inferDeleting;
   $('infer-run-select').disabled = inferRunning || inferDeleting;
   $('infer-button').disabled = inferRunning || inferDeleting || !model || remote || !allowed;
   $('compare-button').hidden=lastState?.training?.experts?.length===0;
@@ -907,14 +1019,14 @@ function updateInferSelection(s) {
   renderInferApiSettings();
   loadInferDetails().catch(()=>{});
   updateInferDelete();
+  renderGalleryLibrary();
 }
 
 function modelControls(s) {
   const runs = s.runs || [];
   const runSel = $('infer-run-select');
-  const prevRun = runSel.value || 'active';
-  const runOpts = ['<option value="active">Active run' + (s.run_id ? ' (' + esc(s.run_id) + ')' : '') + '</option>'];
-  if (runs.length) runOpts.push('<option value="all">All saved runs (' + runs.length + ')</option>');
+  const prevRun = runSel.value || 'all';
+  const runOpts = ['<option value="all">All saved runs (' + runs.length + ')</option>', '<option value="active">Active run' + (s.run_id ? ' (' + esc(s.run_id) + ')' : '') + '</option>'];
   for (const r of runs) {
     const rid = r.run_id || '';
     if (!rid) continue;
@@ -944,7 +1056,7 @@ function renderInferChat() {
   if (!inferChatHistory.length) {
     box.innerHTML = '<div class="infer-empty-state">'
       + '<h3>Inference Playground</h3>'
-      + '<p class="small">Send a prompt to test your trained TensorNets model interactively. Select a model above, and adjust generation settings in the Configuration card.</p>'
+      + '<p class="small">Send a prompt to test your trained TensorNets model interactively. Select a model above, and adjust generation settings beside the chat.</p>'
       + '<div class="infer-quick-chips">'
       + '<button type="button" class="infer-chip" data-infer-prompt="Once upon a time ">Once upon a time</button>'
       + '<button type="button" class="infer-chip" data-infer-prompt="The future of distributed AI is ">Distributed AI</button>'
@@ -1115,7 +1227,7 @@ $('infer-chat-messages').addEventListener('click', e => {
   $('infer-prompt').value = chip.dataset.inferPrompt;
   $('infer-prompt').focus();
 });
-$('infer-model').onchange = () => updateInferSelection(lastState);
+$('infer-model').onchange = () => {galleryAdapter=null;updateInferSelection(lastState)};
 $('infer-run-select').onchange = () => {
   modelKey = '';
   if (lastState) modelControls(lastState);
@@ -2218,7 +2330,8 @@ $('ap-preset').onchange=()=>{
   syncProviderFormForType();
 };
 
-$('ap-reset').onclick=()=>{$('agent-provider-form').reset();$('ap-client-id').value='';$('ap-enabled').checked=true;$('ap-msg').textContent='';$('ap-models-msg').textContent='';syncProviderFormForType()};
+$('ap-reset').onclick=()=>{$('agent-provider-form').reset();$('ap-client-id').value='';$('ap-enabled').checked=true;$('ap-msg').textContent='';$('ap-models-msg').textContent='';$('provider-editor-title').textContent='Add / edit provider';syncProviderFormForType()};
+$('provider-new').onclick=()=>{$('ap-reset').click();$('ap-name').focus()};
 
 $('agent-provider-form').onsubmit=async e=>{
   e.preventDefault();
@@ -2353,7 +2466,9 @@ $('agent-provider-list').onclick=async e=>{
       $('ap-client-id').value=prov.client_id||'';
       $('ap-enabled').checked=!!prov.enabled;
       $('ap-msg').textContent='Editing '+prov.name;
+      $('provider-editor-title').textContent='Edit provider · '+prov.name;
       syncProviderFormForType();
+      $('agent-provider-form').scrollIntoView({block:'nearest'});
     }
   }else if(dBtn){
     const pid=dBtn.dataset.pDel;
@@ -2408,7 +2523,7 @@ function renderAgentSession(sess){
     const noProv=!hasEnabledProv;
     stream.innerHTML='<div class="card" style="margin:0"><h3 style="margin-bottom:6px">TensorNets Training Agent</h3>'
       +'<p class="small muted">Inspect workers, logs, presets, federation, and orchestrate runs with live tool traces. Write actions ask for approval in <b>Ask</b> mode.</p>'
-      +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="settings" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
+      +(noProv?'<p class="small" style="color:var(--warn)">No LLM provider configured yet. <button type="button" data-page="settings" data-settings-jump="providers" style="padding:4px 9px;font-size:12px">Configure Agent</button></p>':'')
       +'<div class="agent-chips">'
       +'<button type="button" class="agent-chip" data-quick-prompt="Check node and training status">Check node &amp; training status</button>'
       +'<button type="button" class="agent-chip" data-quick-prompt="Recommend a training preset for my current hardware">Recommend preset for my hardware</button>'
@@ -4861,11 +4976,15 @@ function updateAdapterControls(){
   $('adapter-download').disabled=!a;$('adapter-compose').disabled=!a||!a.base_available;$('adapter-delete').disabled=!a;
 }
 async function loadAdapters(){
-  const r=await api('/api/inference/adapters');adapterRows=r.adapters||[];
+  const r=await api('/api/inference/adapters');applyAdapters(r.adapters||[]);
+}
+function applyAdapters(rows){
+  adapterRows=rows;
   const sel=$('adapter-select'),previous=sel.value;
   sel.replaceChildren(new Option('Select saved adapter',''),...adapterRows.map(a=>new Option(a.run_id+' · base '+a.base_run,a.run_id)));
   if(adapterRows.some(x=>x.run_id===previous))sel.value=previous;
   updateAdapterControls();
+  renderGalleryLibrary();
 }
 $('adapter-select').onchange=updateAdapterControls;
 $('adapter-download').onclick=async()=>{
@@ -4878,12 +4997,105 @@ $('adapter-download').onclick=async()=>{
 };
 $('adapter-compose').onclick=async()=>{
   const a=selectedAdapter();if(!a||!a.base_available)return;
-  try{const r=await api('/api/inference/adapters',{run_id:a.run_id});$('adapter-status').textContent='Composition scheduled: '+r.run_id+'. See Overview.'}
+  try{const r=await api('/api/inference/adapters',{run_id:a.run_id});$('adapter-status').textContent='Composition scheduled: '+r.run_id+'. See Settings → Jobs & saved runs.'}
   catch(e){$('adapter-status').textContent=e.message}
 };
 $('adapter-delete').onclick=async()=>{
   const a=selectedAdapter();if(!a||!confirm('Delete only this LoRA adapter? Merged weights remain.'))return;
-  try{await api('/api/inference/adapters',{run_id:a.run_id,revision:a.revision},'DELETE');await loadAdapters();$('adapter-status').textContent='Adapter removed; merged model kept.'}
+  try{await api('/api/inference/adapters',{run_id:a.run_id,revision:a.revision},'DELETE');await loadAdapters();$('gallery-status').textContent='Adapter removed; merged model kept.'}
   catch(e){$('adapter-status').textContent=e.message}
 };
-$('infer-models-refresh').addEventListener('click',()=>{loadModelImports().catch(()=>{});loadAdapters().catch(()=>{})});
+$('infer-models-refresh').addEventListener('click',()=>{loadModelImports().catch(e=>$('model-import-status').textContent=e.message)});
+
+// Optional broker bulletin board: no network request until explicit membership.
+let boardState=null,boardBusy=false,boardWorkflows=[];
+function boardView(name){
+  document.querySelectorAll('[data-network-view]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.networkView===name)));
+  document.querySelectorAll('[data-network-panel]').forEach(x=>x.hidden=x.dataset.networkPanel!==name);
+  if(name!=='local')loadBoard();
+  if(name==='offers')loadBoardWorkflows();
+}
+document.querySelectorAll('[data-network-view]').forEach(x=>x.addEventListener('click',()=>boardView(x.dataset.networkView)));
+function boardReqHtml(rows){return (rows||[]).map(r=>'<p class="small"><b>'+esc(r.architecture)+'</b> · '+esc(Number(r.parameters).toLocaleString())+' parameters · Context '+esc(r.context)+' · Batch '+esc(r.batch_size)+' · Steps '+esc(r.steps)+' · Coordinator precision '+esc(r.precision)+(r.specialists?' · '+esc(r.specialists)+' specialists':'')+' · '+esc((r.weight_bytes_lower_bound/1024**3).toFixed(3))+' GiB full-model 16-bit weights (lower bound, not GPU fit)</p>').join('')}
+function boardButton(action,id,label,cls='subtle'){return '<button type="button" class="'+cls+'" data-board-action="'+esc(action)+'" data-board-id="'+esc(id)+'">'+esc(label)+'</button>'}
+function renderBoard(){
+  const s=boardState||{},b=s.board||s.host||{},m=b.member||{},roles=m.roles||[],offers=b.offers||[],apps=b.applications||[];
+  $('board-enabled').textContent=s.enabled?(s.error?'Board unavailable':'Board joined'):(s.host?'Broker host · no membership':'Standalone');$('board-enabled').className='pill '+(s.enabled&&!s.error?'good':'');
+  $('board-join-form').hidden=!!s.enabled;$('board-joined').hidden=!s.enabled;
+  $('board-joined-meta').textContent=s.enabled?('Broker: '+s.broker_url+' · '+(roles.length?roles.join(' + '):'awaiting broker')+(s.error?' · Unable to contact board; if the host restarted, leave and rejoin.':'')):'';
+  for(const r of ['worker','coordinator']){
+    const el=$('board-'+r);el.disabled=!(s.local_allowed_roles||[]).includes(r);if(el.disabled)el.checked=false;
+  }
+  $('board-local-capabilities').textContent='Local hardware report: '+[s.local_capabilities?.backend,s.local_capabilities?.ram_gb!=null?s.local_capabilities.ram_gb+' GiB RAM':'',s.local_capabilities?.vram_gb!=null?s.local_capabilities.vram_gb+' GiB VRAM':''].filter(Boolean).join(' · ');
+  $('board-publish').disabled=!roles.includes('coordinator')||!!s.error;
+  $('board-preview').disabled=!(s.local_allowed_roles||[]).includes('coordinator');
+  const q=$('board-offer-filter').value.toLowerCase(),visible=offers.filter(o=>[o.title,o.coordinator,...(o.requirements||[]).map(r=>r.architecture)].some(x=>String(x).toLowerCase().includes(q)));
+  setHtmlIfChanged($('board-offers'),visible.length?visible.map(o=>{
+    const mine=o.owner===m.id,applied=apps.some(a=>a.offer_id===o.id&&a.worker===m.id);
+    return '<div class="board-entry"><h4>'+esc(o.title)+' <span class="pill '+(o.open?'good':'')+'">'+esc(o.open?'Open':o.status==='open'?'Unavailable':o.status)+'</span></h4><p>'+esc(o.coordinator)+' · '+esc(o.accepted)+' / '+esc(o.slots)+' accepted · until '+esc(new Date(o.expires_at*1000).toLocaleString())+'</p><p class="small muted">Revision '+esc(o.revision.slice(0,12))+'</p>'+boardReqHtml(o.requirements)+'<div class="controls">'+(mine&&o.status==='open'?boardButton('withdraw',o.id,'Withdraw offer','subtle danger-action'):!mine&&!applied&&o.open&&o.accepted<o.slots&&roles.includes('worker')?boardButton('apply',o.id,'Apply','primary'):'')+'</div></div>'
+  }).join(''):'<p class="muted small">'+(s.enabled||s.host?'No matching advertised jobs.':'Join a Broker board first.')+'</p>');
+  setHtmlIfChanged($('board-applications'),apps.length?apps.map(a=>{
+    const mine=a.worker===m.id;
+    return '<div class="board-entry"><b>'+esc(a.title)+'</b> · '+esc(mine?a.coordinator:a.worker_name)+' <span class="pill">'+esc(a.status)+'</span><div class="controls">'+(!mine&&a.status==='pending'&&roles.includes('coordinator')?boardButton('accept',a.id,'Accept','primary')+boardButton('decline',a.id,'Decline'):'')+(mine&&['pending','accepted'].includes(a.status)?boardButton('cancel',a.id,'Withdraw application'):'')+'</div>'+(a.contact_url&&mine&&a.status==='accepted'?'<p class="small muted">Accepted board assignment. Direct access still requires independent Coordinator approval. Contact: '+esc(a.contact_url)+'</p><button type="button" class="subtle" data-board-contact="'+esc(a.contact_url)+'">Prepare direct connection</button>':'')+'</div>'
+  }).join(''):'No applications.');
+  const members=b.members||[];
+  setHtmlIfChanged($('board-members'),members.length?members.map(x=>'<div class="board-entry"><b>'+esc(x.name)+'</b> <span class="pill '+(x.online?'good':'')+'">'+esc(x.online?'Online':'Offline')+'</span><p>Can · '+esc(x.capabilities?.backend||'Unknown backend')+' · '+esc(x.capabilities?.ram_gb??'–')+' GiB RAM · '+esc(x.capabilities?.vram_gb??'–')+' GiB VRAM <span class="small muted">(self-reported)</span></p><p>May · '+esc((x.roles||[]).join(' + ')||'No board roles')+'</p><p>Does · '+esc(x.accepted_assignments??0)+' accepted board assignments; execution not verified</p><p class="small muted">Reliability · No signed certificate</p></div>').join(''):'No board members.');
+}
+async function loadBoard(){
+  if(boardBusy||$('page-network').hidden)return;
+  boardBusy=true;
+  try{boardState=await api('/api/network/board');renderBoard();if(boardState.error)$('board-message').textContent=boardState.error+' · leave and rejoin if the Broker restarted.'}
+  catch(e){$('board-message').textContent=e.message}
+  finally{boardBusy=false}
+}
+async function boardWrite(body){
+  if(boardBusy)return;
+  boardBusy=true;
+  try{
+    const res=await api('/api/network/board',body);
+    boardState=res;renderBoard();$('board-message').textContent=res.warning||'Board updated.';
+  }catch(e){$('board-message').textContent=e.message}
+  finally{boardBusy=false}
+}
+async function loadBoardWorkflows(){
+  const selector=$('board-workflow');
+  if(lastState?.roles&&!lastState.roles.coordinator){boardWorkflows=[];selector.replaceChildren();return}
+  try{
+    const data=await api('/api/graph?view=status');boardWorkflows=data.workflows||[];
+    const previous=selector.value;
+    setHtmlIfChanged(selector,boardWorkflows.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+' · '+esc(x.revision.slice(0,12))+'</option>').join(''));
+    if(boardWorkflows.some(x=>x.id===previous))selector.value=previous;
+  }catch(e){boardWorkflows=[];selector.replaceChildren();}
+}
+function selectedBoardGraph(){const r=boardWorkflows.find(x=>x.id===$('board-workflow').value);if(!r)throw Error('Select a saved workflow');return{workflow:r.id,revision:r.revision}}
+$('board-join-form').addEventListener('submit',async e=>{
+  e.preventDefault();const roles=['worker','coordinator'].filter(r=>$('board-'+r).checked);
+  if(!roles.length){$('board-message').textContent='Select at least one authorized membership role.';return}
+  if(!confirm('Join this Broker board and advertise your selected roles and hardware? No training is started.'))return;
+  const token=$('board-token').value;$('board-token').value='';
+  await boardWrite({action:'join',url:$('board-url').value,roles,...(token?{token}:{})})
+});
+$('board-leave').onclick=()=>{if(confirm('Leave Broker board and withdraw its active assignments? Direct local connections stay intact.'))boardWrite({action:'leave'})};
+$('board-preview').onclick=async()=>{try{const r=await api('/api/network/board',{action:'preview',...selectedBoardGraph()});$('board-requirements').innerHTML=boardReqHtml(r.requirements)}catch(e){$('board-requirements').textContent=e.message}};
+$('board-workflow').onchange=()=>{$('board-requirements').textContent=''};
+$('board-publish-form').onsubmit=async e=>{
+  e.preventDefault();try{
+    const graph=selectedBoardGraph(),preview=await api('/api/network/board',{action:'preview',...graph});
+    $('board-requirements').innerHTML=boardReqHtml(preview.requirements);
+    if(!confirm('Publish the selected saved graph’s workload metadata and public title? This does not start training.'))return;
+    await boardWrite({action:'publish',...graph,title:$('board-title').value,slots:Number($('board-slots').value),ttl_hours:Number($('board-hours').value)});
+  }catch(e){$('board-message').textContent=e.message}
+};
+$('board-refresh').onclick=()=>{loadBoard();if(!$('board-workflow').closest('[data-network-panel]').hidden)loadBoardWorkflows()};
+$('board-offer-filter').oninput=renderBoard;
+$('page-network').addEventListener('click',e=>{
+  const contact=e.target.closest('[data-board-contact]');
+  if(contact){boardView('local');$('node-connect-target').value=contact.dataset.boardContact;$('node-connect-role').value='coordinator';$('node-connect-target').focus();return}
+  const btn=e.target.closest('[data-board-action]');if(!btn)return;
+  const a=btn.dataset.boardAction,id=btn.dataset.boardId;
+  if(!confirm(a==='accept'?'Accept application? This only records the offer assignment; direct worker approval is still separate.':a==='apply'?'Apply voluntarily to this offer? No work starts automatically.':a==='decline'?'Decline application?':'Withdraw this offer or application?'))return;
+  if(a==='accept'||a==='decline')boardWrite({action:'decide',application_id:id,accept:a==='accept'});
+  else if(a==='cancel')boardWrite({action:a,application_id:id});
+  else boardWrite({action:a,offer_id:id});
+});
+setInterval(()=>{if(!$('page-network').hidden&&!document.hidden)loadBoard()},10000);

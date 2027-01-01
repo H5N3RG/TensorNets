@@ -33,11 +33,17 @@ def test_all_tiles_expanded_by_default_in_markup():
     # Overview, Training Data and Inference intentionally use stable layouts.
     # Every remaining collapsible tile must have an expanded header.
     assert expanded_headers == len(re.findall(r'class="card collapsible-card(?: [^"]*)?"', html))
-    assert expanded_headers >= 4  # Network, Overview, Data and Inference use stable layouts.
+    # Settings migration removes the remaining collapsible cards.
+    settings=html.split('id="page-settings"',1)[1]
+    assert expanded_headers==0
+    assert 'class="dataset-workspace settings-workspace"' in settings
+    assert re.findall(r'data-settings-view="([^"]+)"',settings)==["providers","harness","mcp","workspace"]
     inference = html.split('id="page-inference"', 1)[1].split('id="page-settings"', 1)[0]
     assert 'data-grid-id="inference"' not in inference
-    cards = re.findall(r'<article class="card (infer-[^"]+)"', inference)
-    assert cards == ["infer-playground-card", "infer-config-card", "infer-manager-card", "infer-api-bar"]
+    assert 'class="dataset-workspace gallery-workspace"' in inference
+    assert re.findall(r'data-gallery-view="([^"]+)"',inference)==["library","inference","api"]
+    assert re.findall(r'data-gallery-panel="([^"]+)"',inference)==["library","inference","api"]
+    assert '<article class="card ' not in inference
 
 
 def test_workspace_css_fills_edge_to_edge_and_anchors_sidebar():

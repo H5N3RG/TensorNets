@@ -2472,12 +2472,20 @@ body.tile-dragging-resize * {
 button.danger-action{color:var(--danger,#b52828)}
 button.danger-action:disabled{opacity:.5}
 
-/* Inference: a stable workspace independent of legacy saved tile geometry. */
-.infer-workspace { container-type:inline-size; width:100%; min-width:0; }
-.infer-workspace-grid { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,3.5fr) minmax(0,3.5fr); gap:12px; align-items:stretch; }
-.infer-workspace-grid > .card { min-width:0; margin:0; padding:16px; }
-.infer-workspace-grid .cardhead { gap:8px; flex-wrap:wrap; }
-.infer-workspace-grid .cardhead h2 { font-size:17px; }
+/* Model Gallery uses the same monolithic workspace shell as Training Data. */
+.gallery-workspace{min-width:0}
+.gallery-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:12px}
+.gallery-filters select{min-width:0}
+.gallery-list .gallery-group-heading{display:flex;align-items:center;justify-content:space-between;font-size:.82rem;padding:10px 9px;margin:0;color:var(--muted);background:var(--surface2);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:1}
+.gallery-reference{font-family:monospace;width:100%}
+.gallery-index .gallery-list{max-height:58vh}
+.gallery-index #gallery-search{width:100%;max-width:none}
+.gallery-infer-view{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+.gallery-api-view{padding:18px 20px}
+.gallery-api-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.gallery-api-header h3{margin:0}
+.gallery-api-endpoints dd{font-family:monospace;overflow-wrap:anywhere}
+@container dataset-workspace (max-width:700px){.gallery-infer-view{grid-template-columns:minmax(0,1fr)}.gallery-filters{grid-template-columns:minmax(0,1fr)}.gallery-index .gallery-list{max-height:38vh}}
 .infer-playground-card { display:flex; flex-direction:column; min-height:560px; max-height: max(660px, 85vh); }
 .infer-chat-toolbar { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
 .infer-chat-toolbar select { flex:1 1 0; min-width:120px; }
@@ -2492,9 +2500,6 @@ button.danger-action:disabled{opacity:.5}
 .infer-details-list dt { color:var(--muted); }
 .infer-details-list dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
 .infer-history-stage { margin-top:10px; padding:10px; background:var(--bg); border-radius:10px; overflow-wrap:anywhere; }
-.infer-api-bar { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-.infer-api-bar h2 { font-size:16px; margin:0; }
-.infer-api-bar p { margin:4px 0 0; overflow-wrap:anywhere; }
 .infer-api-control { display:flex; align-items:center; gap:12px; }
 .infer-switch { position:relative; display:inline-flex; width:48px; height:28px; cursor:pointer; }
 .infer-switch input { position:absolute; inset:0; opacity:0; width:100%; height:100%; margin:0; cursor:pointer; }
@@ -2504,15 +2509,6 @@ button.danger-action:disabled{opacity:.5}
 .infer-switch input:checked + span::after { transform:translateX(20px); }
 .infer-switch input:focus-visible + span { outline:2px solid var(--accent); outline-offset:3px; }
 .infer-switch input:disabled + span { opacity:.5; }
-@container (max-width:900px) {
-  .infer-workspace-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .infer-workspace-grid .infer-playground-card { grid-column:1/-1; min-height:480px; max-height:620px; }
-}
-@container (max-width:570px) {
-  .infer-workspace-grid { grid-template-columns:minmax(0,1fr); }
-  .infer-workspace-grid > .card { padding:12px; }
-}
-
 .arch-model-diagram {max-height:440px;overflow:auto;overscroll-behavior:contain;border-radius:12px;}
 .arch-model-diagram svg {display:block;width:100%;height:auto;}
 .arch-diagram-card #arch-download-svg {padding:5px 10px;}
@@ -2596,3 +2592,37 @@ button.danger-action:disabled{opacity:.5}
 /* Classic configurations retain their existing layouts until graph parity. */
 #training-data-binding{margin:16px 0}
 #post-config .data-library-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:16px;align-items:start}
+
+/* Settings uses the same monolithic workspace shell as Training data. */
+.settings-workspace .provider-row{padding:12px 0;margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;overflow-wrap:anywhere}
+.settings-workspace #agent-provider-list{border-top:1px solid var(--line);margin:8px 0;max-height:58vh;overflow:auto}
+.settings-workspace .provider-row-head{align-items:flex-start}
+.settings-workspace .provider-actions button{padding:5px 8px;font-size:12px}
+.settings-workspace .tools-check-grid{grid-template-columns:1fr;gap:0;border-top:1px solid var(--line)}
+.settings-workspace .tool-check{border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:10px 0}
+.settings-workspace .workspace-tool-list{display:flex;flex-direction:column;gap:0;border-top:1px solid var(--line)}
+.settings-workspace .workspace-tool{border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:14px 0}
+.settings-workspace .workspace-tool:hover{background:var(--surface2)}
+.settings-workspace .code-box{max-width:100%;overflow:auto}
+.settings-workspace .settings-harness-split{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.settings-workspace .dataset-pane .grid{min-width:0}
+.settings-workspace #agent-auth-panel{margin-top:16px}
+@container dataset-workspace (max-width:700px){.settings-workspace .settings-harness-split{grid-template-columns:1fr}}
+
+.settings-workspace .field>span:has(input[type=checkbox]){display:flex;align-items:center;gap:8px}
+.settings-workspace input[type=checkbox]{width:auto;margin:0;flex-shrink:0}
+/* Network follows the monolithic dataset workspace; existing direct-role
+   controls remain available in their own workspace view. */
+.network-workspace .net-split {gap:0;align-items:stretch}
+.network-workspace .net-split > .card {border:0;border-radius:0;box-shadow:none;background:transparent;padding:18px 20px}
+.network-workspace .net-split > .card:first-child {border-right:1px solid var(--line)}
+.network-workspace .dataset-view {overflow:auto}
+.network-workspace .board-entry {padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.network-workspace .board-entry:last-child {border-bottom:0}
+.network-workspace .board-entry h4 {margin:0 0 6px}
+.network-workspace .board-entry p {margin:6px 0}
+.network-workspace .board-entry .controls {margin-top:8px;flex-wrap:wrap}
+@container dataset-workspace (max-width:740px) {
+  .network-workspace .net-split > .card:first-child {border-right:0;border-bottom:1px solid var(--line)}
+  .network-workspace .net-split {grid-template-columns:1fr}
+}

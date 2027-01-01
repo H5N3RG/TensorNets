@@ -460,21 +460,11 @@ class H:
             if u.path == "/api/federation/index":
                 return s.send(server_state.federation.broker_index_for_ui())
             if u.path == "/api/federation/inference/models":
-                if server_state.federation.is_configured():
-                    try:
-                        return s.send(server_state.federation.discover_inference_models())
-                    except Exception as ex:
-                        return s.send({"error": str(ex)}, code=502)
-                with server_state.lock:
-                    brk_role = bool(server_state.settings["roles"].get("broker", False))
-                if brk_role:
-                    return s.send(server_state.broker_service.list_inference_models())
-                return s.send({
-                    "networks": [],
-                    "total_networks": 0,
-                    "total_models": 0,
-                    "note": "Not connected to a Broker and local Broker role is disabled",
-                })
+                from server_openai import discover_federated_models
+                try:
+                    return s.send(discover_federated_models())
+                except Exception as ex:
+                    return s.send({"error": str(ex)}, code=502)
             if u.path == "/api/federation/config":
                 d = json.loads(raw) if raw.strip() else {}
                 if not isinstance(d, dict):
@@ -1706,6 +1696,8 @@ def register_routes(app):
     import server_posttraining
     import server_model_import
     import server_nodetorch
+    import server_board
+    app.add_url_rule("/api/network/board",endpoint="network_board",methods=["GET","POST"],view_func=server_board.api)
     app.add_url_rule("/api/graph", endpoint="nodetorch_api", methods=["GET","POST"], view_func=server_nodetorch.api)
     app.add_url_rule("/api/inference/imports",endpoint="model_import_api",methods=["GET","POST"],view_func=server_model_import.api)
     app.add_url_rule("/api/inference/adapters",endpoint="adapter_api",methods=["GET","POST","DELETE"],view_func=server_model_import.adapter_api)

@@ -23,6 +23,7 @@ from flask import Flask, Response, request
 from waitress import create_server
 
 import config
+from broker_board import BulletinBoard
 
 ALLOWED_ARTIFACT_KINDS = ("corpus", "trunk", "expert", "baseline", "merged", "other")
 FORBIDDEN_PAYLOAD_KEYS = frozenset({
@@ -386,6 +387,7 @@ class BrokerService:
         self.networks = {}
         self.runs = {}
         self.leases = {}
+        self.board = BulletinBoard(clock=self._clock, timeout=lambda:self.offline_timeout_s)
 
     @property
     def token(self):
@@ -1144,6 +1146,26 @@ def register_broker_routes(app, service, enabled_fn=None, peer_auth_fn=None):
             if pid and psec and peer_auth_fn(pid, psec):
                 return None
         return _json_response({"error": "Invalid broker token or peer credentials."}, code=403)
+
+    @app.route("/api/broker/v1/board/join", methods=["POST"])
+    def board_join():
+        err=_guard()
+        if err:return err
+        body,err=_read_json_body(request)
+        if err:return err
+        try:return _json_response(service.board.join(body),201)
+        except (ValueError,TypeError,KeyError) as ex:return _json_response({"error":str(ex)},400)
+
+    @app.route("/api/broker/v1/board", methods=["POST"])
+    def board_operate():
+        if enabled_fn is not None and not enabled_fn():
+            return _json_response({"error":"Broker role disabled"},409)
+        body,err=_read_json_body(request)
+        if err:return err
+        try:
+            return _json_response(service.board.operate(request.headers.get("X-Board-Member",""),request.headers.get("X-Board-Key",""),body))
+        except PermissionError as ex:return _json_response({"error":str(ex)},403)
+        except (ValueError,TypeError,KeyError) as ex:return _json_response({"error":str(ex)},400)
 
     @app.route("/api/broker/v1/networks/register", methods=["POST"])
     def broker_register_network():

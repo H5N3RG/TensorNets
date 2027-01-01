@@ -324,10 +324,10 @@ def test_network_ui_single_page_two_column_structure(isolated_net_server, monkey
     js = http.get("/assets/app.js").get_data(as_text=True)
     css = http.get("/assets/app.css").get_data(as_text=True)
 
-    # Single-page Network without sub-tabs
+    # One workspace with explicit Broker board and retained direct connections
     net_html = html[html.index('id="page-network"'):html.index('id="page-data"')]
     assert 'role="tablist"' not in net_html
-    assert 'data-net-tab=' not in net_html
+    assert 'data-network-view="broker"' in net_html and 'data-network-view="local"' in net_html
     assert 'class="net-split"' in net_html and '.net-split' in css
 
     # Two stable cards; all three role switches share one form.

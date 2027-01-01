@@ -70,7 +70,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model, graph.",
+        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model, graph, board.",
     },
     {
         "id": "status",
@@ -169,14 +169,15 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "usage": "tns federation",
         "summary": "Show federation broker connection status, shared capacity, and leases.",
     },
-    {
-        "id": "models",
-        "mode": "read",
-        "topic": "inference",
-        "aliases": (),
-        "usage": "tns models",
-        "summary": "List local and federated inference models.",
-    },
+    {'id': 'board status', 'mode': 'read', 'topic': 'board', 'aliases': (), 'usage': 'tns board status', 'summary': 'Show optional board presence, current offers, member-reported hardware and your applications.'},
+    {'id': 'board join', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board join <url> --roles worker|coordinator [worker|coordinator]', 'summary': 'Join broker bulletin board using already configured Broker or approved-peer credentials; roles must already be enabled locally.'},
+    {'id': 'board leave', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board leave', 'summary': 'Disable this board membership without altering local worker authorization.'},
+    {'id': 'board preview', 'mode': 'read', 'topic': 'board', 'aliases': (), 'usage': 'tns board preview <workflow> --revision <sha>', 'summary': 'Compute workload metadata from an exact saved causal training graph; not execution/device preflight.'},
+    {'id': 'board publish', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board publish <workflow> --revision <sha> --title <name> --slots <n> [--hours <n>]', 'summary': "Publish a saved workflow's metadata, without training, code transfer, worker permission changes or data."},
+    {'id': 'board apply', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board apply <offer>', 'summary': 'Apply as a voluntary worker to an available offer.'},
+    {'id': 'board decide', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board decide <application> --accept|--decline', 'summary': 'Offer owner explicitly decides an application; not a direct worker credential or training lease.'},
+    {'id': 'board withdraw', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board withdraw <offer>', 'summary': 'Withdraw your offer and its active applications.'},
+    {'id': 'board cancel', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board cancel <application>', 'summary': 'Withdraw your own application or accepted offer assignment.'},
     {
         "id": "infer",
         "mode": "read",
@@ -217,6 +218,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"corpus status","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus status [--id <build_id>]",
      "summary":"Inspect verified original-file size and background acquisition progress."},
     {"id":"corpus inspect","mode":"read","topic":"corpus","aliases":(),"usage":"tns corpus inspect","summary":"Show the static URL-file-list contract and text/code/developer reference manifests."},
+    {"id":"model list","mode":"read","topic":"model","aliases":("models",),"usage":"tns model list","summary":"List Model Gallery assets: exact local model IDs with storage format, task and origin; LoRA adapters and advertised remote models (alias: tns models)."},
     {"id":"model imports","mode":"read","topic":"model","aliases":(),"usage":"tns model imports","summary":"List local staged Safetensors model folders under model_imports/."},
     {"id":"model import","mode":"write","topic":"model","aliases":(),"usage":"tns model import <folder>","summary":"Import a staged TensorNets dense or supported external Qwen3 Safetensors and tokenizer as a new model; no remote code."},
     {"id":"model adapters","mode":"read","topic":"model","aliases":(),"usage":"tns model adapters","summary":"List saved LoRA adapters, base references and revisions."},
@@ -423,8 +425,11 @@ def build_tns_index() -> str:
              "No shell; Ask mode approves writes.",
              "tns help <topic|command> for flags."]
     for topic in ("graph", *(t for t in TOPICS if t != "graph")):
-        names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
-        if topic=="graph":names=names.replace(", graph ",", ");names=names.removeprefix("graph ")
+        ids = [c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic]
+        # Uniform command groups use their topic as the common command prefix.
+        # Mixed topics (workers, config, network) retain full command names.
+        prefix=topic+" "
+        names=", ".join(cid[len(prefix):] for cid in ids) if ids and all(cid.startswith(prefix) for cid in ids) else ", ".join(ids)
         lines.append(f"{topic}: {names}")
     return "\n".join(lines)
 
@@ -672,6 +677,25 @@ def corpus_preparation_request(action,args):
 
 
 def add_operator_arguments(p, cmd_id):
+    if cmd_id.startswith("board "):
+        action=cmd_id.split()[1]
+        if action=="join":
+            p.add_argument("url")
+            p.add_argument("--roles",nargs="+",choices=("coordinator","worker"),required=True)
+        if action in ("preview","publish"):
+            p.add_argument("workflow")
+            p.add_argument("--revision",required=True)
+        if action=="publish":
+            p.add_argument("--title",required=True)
+            p.add_argument("--slots",type=int,required=True)
+            p.add_argument("--hours",type=int,default=24)
+        if action in ("apply","withdraw"):p.add_argument("offer")
+        if action in ("decide","cancel"):p.add_argument("application")
+        if action=="decide":
+            group=p.add_mutually_exclusive_group(required=True)
+            group.add_argument("--accept",dest="accept",action="store_true")
+            group.add_argument("--decline",dest="accept",action="store_false")
+        return
     """Reusable argument grammar for standalone CLI and in-process Harness."""
     if cmd_id=="graph get":
         g=p.add_mutually_exclusive_group()
@@ -746,6 +770,17 @@ def add_operator_arguments(p, cmd_id):
 
 def operator_request(cmd_id, args):
     group, action=cmd_id.split()
+    if group=="board":
+        path="/api/network/board"
+        if action=="status":return "GET",path,None
+        body={"action":action}
+        if action=="join":body.update(url=args["url"],roles=args["roles"])
+        if action in ("preview","publish"):body.update(workflow=args["workflow"],revision=args["revision"])
+        if action=="publish":body.update(title=args["title"],slots=args["slots"],ttl_hours=args["hours"])
+        if action in ("apply","withdraw"):body["offer_id"]=args["offer"]
+        if action in ("decide","cancel"):body["application_id"]=args["application"]
+        if action=="decide":body["accept"]=args["accept"]
+        return "POST",path,body
     if group=="graph":
         if action=="get":
             from urllib.parse import quote
@@ -785,6 +820,7 @@ def operator_request(cmd_id, args):
             if not re.fullmatch(r"[a-f0-9]{64}",args["revision"]):raise TnsParseError("Graph revision must be a SHA-256")
             return "POST","/api/graph",{"action":"apply","revision":args["revision"],"operations":ops}
     if group=="model":
+        if action=="list":return "GET","/api/inference/catalog",None
         if action=="imports":return "GET","/api/inference/imports",None
         if action=="import":return "POST","/api/inference/imports",{"folder":args["folder"]}
         if action=="adapters":return "GET","/api/inference/adapters",None
@@ -844,13 +880,13 @@ def corpus_build_request(a):
 
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
-    if cmd_id.startswith(("sources ","web ","posttrain ","model ","graph ")):
+    if cmd_id.startswith(("sources ","web ","posttrain ","model ","graph ","board ")):
         add_operator_arguments(p,cmd_id)
     elif cmd_id.startswith("arch "):
         add_arch_arguments(p, cmd_id.split(" ", 1)[1])
     elif cmd_id == "help":
         p.add_argument("topic", nargs="*", default=[])
-    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "models", "files list"):
+    elif cmd_id in ("status", "preflight", "presets", "config get", "workers", "runs", "index", "federation", "files list"):
         pass
     elif cmd_id == "metrics":
         p.add_argument("--run", dest="run_id", default="")

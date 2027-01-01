@@ -1,6 +1,5 @@
 /* Standard workflow workspace, sharing the existing design tokens. */
 #graph-import-file[hidden]{display:none!important}
-.compatibility-card{margin-bottom:18px}
 .workspace-tool-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:10px;margin:12px 0}
 .workspace-tool{display:flex;align-items:center;text-align:left;gap:12px;min-width:0;padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:11px}
 .workspace-tool:hover{border-color:var(--accent)}
@@ -12,7 +11,6 @@
 .legacy-page-notice[hidden]{display:none!important}
 .legacy-page-notice p{margin:4px 0 0}
 #network-worker-roster:not(:has(#network-legacy-slots:checked:not(:disabled))) .legacy-slot-control{display:none!important}
-.settings-section-heading{font-size:17px;margin:6px 0 12px}
 /* Full-bleed canvas; node library lives at the sidebar boundary. */
 .workspace-body:has(#page-graph:not([hidden])){padding:0!important;gap:0;min-height:0}
 #page-graph{min-height:100dvh;width:100%;flex:1}

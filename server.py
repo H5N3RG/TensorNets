@@ -15,6 +15,7 @@ import radar
 import server_agent
 import server_auth
 import server_federation
+import server_board
 import server_openai
 import server_routes
 import server_state
@@ -110,11 +111,14 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, terminate)
     fed_thread = None
+    board_thread = None
     try:
         thread = threading.Thread(target=server_workers.run_local_worker, args=(stop, host, port, server_state.local_worker_name, a.local_worker_device), daemon=True)
         thread.start()
         fed_thread = threading.Thread(target=server_federation.run_federation_loop, args=(stop,), daemon=True)
         fed_thread.start()
+        board_thread = threading.Thread(target=server_board.run_board_loop, args=(stop,), daemon=True)
+        board_thread.start()
         if server_state.settings["firewall"].get("lan_discovery", True) and os.environ.get("TN_NO_LAN_RADAR") != "1":
             server_state.lan_radar.start(port=server_state.settings["firewall"].get("lan_discovery_port", 8709))
         server.run()
@@ -124,6 +128,8 @@ if __name__ == "__main__":
         server_state.radar_manager.stop_all_pollers()
         if thread is not None:
             thread.join(timeout=6)
+        if board_thread is not None:
+            board_thread.join(timeout=3)
         if fed_thread is not None:
             fed_thread.join(timeout=3)
         server.close()

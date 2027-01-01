@@ -208,6 +208,7 @@ def adapters():
             base=lineage["base_run"]
             out.append({"run_id":rid,"base_run":base,"revision":artifact_revision(p),"bytes":p.stat().st_size,
                         "merged_available":(p.parent/"merged.safetensors").is_file(),
+                        "asset":{"filename":"adapter.zip","format":"adapter","family":"causal_lm","origin":"trained"},
                         "base_available":(st.run_dir_for(base)/"merged.safetensors").is_file()})
         except (ValueError,OSError,KeyError):continue
     return {"adapters":out}

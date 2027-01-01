@@ -214,13 +214,15 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-nav")).to_be_visible()
             expect(page.locator("#page-graph")).to_be_visible()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
-            assert page.locator("#primary-navigation button[data-page]:visible").evaluate_all("(nodes)=>nodes.map(n=>n.dataset.page)")==["graph","network","data","settings"]
+            assert page.locator("#primary-navigation button[data-page]:visible").evaluate_all("(nodes)=>nodes.map(n=>n.dataset.page)")==["graph","network","data","inference","settings"]
             assert page.locator("#graph-mode-enabled").count()==0
             page.locator("nav [data-page=settings]").click()
             expect(page.locator("#page-settings")).to_be_visible()
             expect(page.locator("#agent-provider-list")).to_be_visible()
+            workspace=page.locator("[data-settings-view=workspace]")
+            if workspace.count(): workspace.click()
             expect(page.locator("#workspace-tools-card [data-page=overview]")).to_be_visible()
-            expect(page.locator("#workspace-tools-card [data-page=inference]")).to_be_visible()
+            assert page.locator("#workspace-tools-card [data-page=inference]").count()==0
             expect(page.locator("#workspace-tools-card [data-page=training]")).to_be_hidden()
             page.locator("#workspace-tools-card [data-page=overview]").click()
             expect(page.locator("#page-overview")).to_be_visible()

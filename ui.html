@@ -30,7 +30,7 @@
   </g>
 </svg></div><div class="brand-label"><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div>
 <button type="button" id="sidebar-toggle" aria-label="Collapse navigation" aria-expanded="true" aria-controls="primary-navigation" title="Collapse navigation"><span aria-hidden="true">«</span></button></div>
-<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
+<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
 <div class="sidebar-tools" role="group" aria-label="Workspace tools">
   <button id="agent-toggle" class="sidebar-command" type="button" aria-controls="agent-drawer" aria-expanded="false" aria-label="Agent" title="Agent"><span class="nav-icon" aria-hidden="true">⚡︎</span><span class="nav-label">Agent</span></button>
   <button id="log-toggle" class="sidebar-command" type="button" aria-controls="log-drawer" aria-expanded="false" aria-label="Log console" title="Log console"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">Log console</span></button>
@@ -41,7 +41,7 @@
 <div id="role-mode-banner" class="role-mode-banner" hidden><div class="role-mode-text"><strong id="role-mode-title"></strong> <span id="role-mode-desc" class="small muted"></span></div><div class="role-mode-actions"><button type="button" class="subtle" id="role-mode-net-btn" data-page="network">Open Network</button></div></div>
 <div id="legacy-page-notice" class="legacy-page-notice" hidden>
   <div><strong id="legacy-page-title"></strong><p class="small muted" id="legacy-page-description"></p></div>
-  <div class="controls"><button type="button" class="subtle" data-page="settings">Workspace tools</button><button type="button" class="primary" data-page="graph">Return to Graph</button></div>
+  <div class="controls"><button type="button" class="subtle" data-page="settings" data-settings-jump="workspace">Workspace tools</button><button type="button" class="primary" data-page="graph">Return to Graph</button></div>
 </div>
 <section class="page" id="page-overview" hidden>
   <div class="overview-stack">
@@ -64,6 +64,48 @@
   </div>
 </section>
 <section class="page" id="page-network" hidden>
+<div class="dataset-workspace network-workspace" aria-label="Network workspace">
+  <header class="dataset-workspace-header"><div><h2>Network</h2><p class="small muted">Local roles · optional Broker board · independent permissions</p></div><div class="controls"><span id="board-enabled" class="pill">Standalone</span><button id="board-refresh" type="button" class="subtle">Refresh</button></div></header>
+  <div class="dataset-workspace-tabs" role="group" aria-label="Network views">
+    <button type="button" data-network-view="broker" aria-pressed="false">Broker setup</button>
+    <button type="button" data-network-view="offers" aria-pressed="false">Job offers</button>
+    <button type="button" data-network-view="members" aria-pressed="false">Members &amp; reliability</button>
+    <button type="button" data-network-view="local" aria-pressed="true">Local roles &amp; connections</button>
+  </div>
+  <div class="dataset-workspace-status"><span id="board-message" class="small status-text" role="status"></span></div>
+  <div class="dataset-view dataset-split" data-network-panel="broker" hidden>
+    <div class="dataset-pane">
+      <h3>Broker membership</h3><p class="muted small">Join voluntarily with roles you already enabled locally. Standalone training and direct connections work without this board.</p>
+      <form id="board-join-form">
+        <label class="field">Broker URL<input id="board-url" type="url" required placeholder="https://broker.example:8700"></label>
+        <label class="field">Broker token (or existing approved peer)<input id="board-token" type="password" autocomplete="off"></label>
+        <p class="small muted">Public Brokers require HTTPS. HTTP is for a trusted private network or Tailnet only. Registration shares your instance name and hardware report; a Coordinator explicitly shares its contact URL with accepted applicants.</p>
+        <fieldset class="network-role-picker"><legend class="eyebrow">Membership permissions</legend><label><input id="board-worker" type="checkbox">Worker · apply</label><label><input id="board-coordinator" type="checkbox">Coordinator · publish and decide</label></fieldset>
+        <p class="small muted">Enable a missing role yourself in Local roles &amp; connections. Joining never changes roles or firewall settings.</p>
+        <button type="submit" class="primary">Join Broker board</button>
+      </form>
+      <div id="board-joined" hidden><p id="board-joined-meta"></p><button id="board-leave" type="button" class="subtle danger-action">Leave board</button></div>
+    </div>
+    <div class="dataset-pane"><h3>Control plane, not transport</h3><p>Coordinators advertise a saved workflow's requirements. Workers apply voluntarily. The Coordinator decides.</p><p class="small muted">Approval is a board assignment only. A Worker still needs an independently approved direct connection and an enabled Worker entry before Graph can assign work.</p><p class="small muted">The Broker does not receive model weights, training data or executable graphs. Board registrations and offers are ephemeral; if the Broker restarts, leave and rejoin, then republish.</p><div id="board-local-capabilities" class="small muted"></div></div>
+  </div>
+  <div class="dataset-view dataset-split" data-network-panel="offers" hidden>
+    <div class="dataset-pane"><div class="dataset-pane-title"><h3>Job offers</h3><input id="board-offer-filter" type="search" placeholder="Filter offers" aria-label="Filter job offers"></div><div id="board-offers" class="small muted">Join a Broker board first.</div></div>
+    <div class="dataset-pane">
+      <h3>Publish saved workflow</h3><form id="board-publish-form">
+        <label class="field">Saved Graph<select id="board-workflow"></select></label>
+        <label class="field">Public offer title<input id="board-title" maxlength="120" required placeholder="Describe the job without private information"></label>
+        <div class="grid"><label class="field">Open worker slots<input id="board-slots" type="number" min="1" max="64" required value="1"></label><label class="field">Offer expires after (hours)<input id="board-hours" type="number" min="1" max="168" value="24" required></label></div>
+        <div class="controls"><button type="button" id="board-preview" class="subtle">Compute requirements</button><button type="submit" class="primary" id="board-publish">Publish offer</button></div>
+      </form><div id="board-requirements" class="small muted"></div>
+      <p class="small muted">Metadata estimates only; preflight remains a separate Graph operation. Currently causal LM training only.</p>
+      <div class="dataset-section-divider"><h3>My applications &amp; decisions</h3><div id="board-applications" class="small muted">No applications.</div></div>
+    </div>
+  </div>
+  <div class="dataset-view dataset-split" data-network-panel="members" hidden>
+    <div class="dataset-pane"><h3>Board members</h3><p class="small muted">Can: self-reported hardware. May: explicitly registered membership roles. Does: accepted board assignments, not verified execution.</p><div id="board-members" class="small muted">Join a Broker board first.</div></div>
+    <div class="dataset-pane"><h3>Reliability</h3><p class="pill">No signed certificate issued</p><p>Availability history and accepted result validation are separate, not a single score. No trusted counts are currently available.</p><p class="small muted">A future certificate must carry broker-verified lifecycle counts, an observation window, member-key binding, signature and expiration. An accepted assignment does not establish correct computation.</p></div>
+  </div>
+  <div data-network-panel="local" class="dataset-view">
 <div class="net-split">
   <article class="card network-local" aria-labelledby="network-instance-title">
     <div class="cardhead"><h2 id="network-instance-title">This instance</h2><span id="instance-id-pill" class="pill">ID …</span></div>
@@ -86,14 +128,14 @@
         <p class="small muted">Manages registered workers, datasets and training jobs.</p>
       </section>
       <section class="network-role-panel" id="network-broker-fields" hidden>
-        <h3>Broker</h3><p class="small muted">Federation control plane for matching independent Coordinator networks. Manage registered networks under Network nodes.</p>
+        <h3>Broker</h3><p class="small muted">Metadata-only Broker service. Joining a board and enabling this server's Broker role are separate actions.</p>
       </section>
       <p id="coordinator-hardware" class="small muted"></p>
       <p class="small muted">A running worker finishes its current job before switching. Coordinator changes respect active jobs.</p>
       <div class="controls"><button class="primary" type="submit">Apply roles</button><span id="role-message" class="status-text" role="status"></span></div>
     </form>
     <details class="net-details" id="fed-settings-details" hidden>
-            <summary>Federation settings</summary>
+            <summary>Legacy federation settings</summary>
             <div class="net-details-body">
               <form id="fed-config-form">
                 <div class="grid">
@@ -171,7 +213,7 @@
             <p class="small muted" id="bidx-auto">Read-only tracker view · updates automatically while open. Tokens, addresses, paths, and corpus contents are never listed.</p>
           </div></div></details>
     <details class="net-details" id="fed-leases-details" hidden>
-            <summary>Federated runs &amp; leases <span id="fed-lease-count" class="pill" style="margin-left:6px">0 leases</span></summary>
+            <summary>Legacy federated runs &amp; leases <span id="fed-lease-count" class="pill" style="margin-left:6px">0 leases</span></summary>
             <div class="net-details-body">
               <form id="fed-run-form">
                 <div class="grid">
@@ -188,6 +230,8 @@
             </div>
           </details>
   </article>
+</div>
+</div>
 </div>
 
 <dialog id="dialog-firewall" class="net-dialog" aria-labelledby="dialog-firewall-title">
@@ -587,9 +631,62 @@
   </form>
 </section>
 <section class="page" id="page-inference" hidden>
-<div class="infer-workspace">
-  <div class="infer-workspace-grid">
-    <article class="card infer-playground-card">
+<div class="dataset-workspace gallery-workspace" aria-label="Model Gallery workspace">
+  <header class="dataset-workspace-header">
+    <div><h2>Model Gallery</h2><p class="small muted">Model assets · inference playground · API deployment</p></div>
+    <div class="controls"><button id="infer-models-refresh" type="button" class="subtle">Refresh</button></div>
+  </header>
+  <div class="dataset-workspace-tabs" role="group" aria-label="Model Gallery views">
+    <button type="button" data-gallery-view="library" aria-pressed="true">Library <span id="gallery-count" class="small muted"></span></button>
+    <button type="button" data-gallery-view="inference" aria-pressed="false">Inference</button>
+    <button type="button" data-gallery-view="api" aria-pressed="false">API</button>
+  </div>
+  <div class="dataset-workspace-status"><span id="gallery-status" role="status" class="small status-text"></span></div>
+  <div class="dataset-view dataset-split" data-gallery-panel="library">
+    <div class="dataset-pane dataset-index gallery-index">
+      <div class="dataset-pane-title"><h3>Model assets</h3></div>
+      <input id="gallery-search" type="search" placeholder="Search name, architecture or run…" aria-label="Search model assets">
+      <div class="gallery-filters">
+        <label class="field">Format<select id="gallery-format"><option value="">All formats</option><option value="safetensors">Safetensors (.safetensors)</option><option value="checkpoint">Checkpoint (.pt)</option><option value="adapter">LoRA adapter (.zip)</option><option value="remote">Remote / unspecified</option></select></label>
+        <label class="field">Task / family<select id="gallery-family"><option value="">All tasks</option><option value="causal_lm">Causal language model</option><option value="unknown">Unknown / unspecified</option></select></label>
+        <label class="field">Origin<select id="gallery-origin"><option value="">All origins</option><option value="trained">Local training</option><option value="imported">Imported</option><option value="remote">Remote</option><option value="unknown">Unknown</option></select></label>
+        <label class="field">Run filter (local)<select id="infer-run-select" aria-label="Run filter"><option value="all">All saved runs</option><option value="active">Active run</option></select></label>
+      </div>
+      <div id="gallery-list" class="data-library-list gallery-list" aria-label="Cataloged model assets"></div>
+      <p class="small muted">Format describes storage; task, architecture and origin describe the model independently. Only existing TensorNets-supported assets are cataloged. Remote format and capabilities are not inferred.</p>
+    </div>
+    <div class="dataset-pane dataset-inspector infer-manager-card">
+      <div id="gallery-empty" class="dataset-empty"><span aria-hidden="true">✦</span><h3>Select a model asset</h3><p class="muted">Inspect exact model references, artifact metadata and training history.</p></div>
+      <div id="gallery-model-detail" hidden>
+        <div class="dataset-pane-title"><h3 id="gallery-model-title">Model</h3><span id="gallery-model-format" class="pill"></span></div>
+        <label class="field">Model ID<input id="gallery-model-id" class="gallery-reference" readonly></label>
+        <button id="gallery-test-model" type="button" class="primary">Open in Inference</button>
+        <p id="gallery-model-capability" class="small muted"></p>
+        <p id="infer-model-info" class="small muted" aria-live="polite">No trained model variants detected yet.</p>
+      <div id="infer-model-details" class="small" aria-live="polite"></div>
+      <details id="infer-history"><summary>Training history</summary><div id="infer-history-content" class="small muted">Select a trained model.</div></details>
+      <div class="controls"><button id="download-model" type="button" class="subtle">Download selected Safetensors</button><button id="infer-model-delete" type="button" class="subtle danger-action" disabled>Delete selected model</button></div>
+      <p id="infer-model-delete-reason" class="small muted"></p>
+      <p id="infer-model-delete-status" class="small muted" role="status"></p>
+      </div>
+      <div id="adapter-panel" hidden>
+        <div class="dataset-pane-title"><h3>LoRA adapter</h3><span class="pill">ZIP · Safetensors adapter</span></div>
+        <p class="small muted">Each adapter can be exported independently or composed with its exact original base. The existing merged model remains usable if its adapter is removed.</p>
+        <p id="gallery-adapter-meta" class="small muted"></p><label hidden>Saved adapter<select id="adapter-select"><option value="">No adapters</option></select></label>
+        <div class="controls"><button type="button" id="adapter-download" disabled>Download LoRA</button><button type="button" id="adapter-compose" disabled>Compose model</button><button type="button" id="adapter-delete" class="danger-action" disabled>Remove adapter</button></div>
+        <p id="adapter-status" class="small status-text" role="status"></p>
+      </div>
+      <div class="dataset-section-divider"><details class="advanced" id="model-import-panel">
+        <summary>Import external base models</summary>
+        <p class="small muted">Place a folder with local Safetensors and tokenizer.json under <code>model_imports/</code> on this Coordinator. A supported Qwen3 Hugging Face folder also includes config.json. No remote model code is executed.</p>
+        <label class="field">Staged folder<select id="model-import-folder"><option value="">No folders</option></select></label>
+        <div class="controls"><button type="button" class="subtle" id="model-import-refresh">Refresh folders</button><button type="button" id="model-import-start" disabled>Import model</button></div>
+        <p id="model-import-status" class="small status-text" role="status"></p>
+      </details></div>
+    </div>
+  </div>
+  <div class="dataset-view dataset-split gallery-infer-view" data-gallery-panel="inference" hidden>
+    <div class="dataset-pane infer-playground-card">
       <div class="cardhead"><h2>Chat</h2><span class="pill" id="infer-play-pill">Idle</span></div>
       <div class="infer-chat-toolbar">
         <select id="infer-model" aria-label="Active inference model"><option value="">No model trained yet</option></select>
@@ -610,9 +707,9 @@
         </form>
       </div>
     </div>
-    </article>
-    <article class="card infer-config-card">
-      <div class="cardhead"><h2>Inference Configuration</h2></div>
+    </div>
+    <div class="dataset-pane infer-config-card">
+      <div class="cardhead"><h3>Inference configuration</h3></div>
       <span class="pill" id="infer-cfg-pill">No model · T=0.8</span>
       <div class="infer-cfg-section">
         <div class="infer-cfg-head">
@@ -654,61 +751,47 @@
           </label>
         </div>
       </div>
-    </article>
-    <article class="card infer-manager-card">
-      <div class="cardhead"><h2>Model Manager</h2><button id="infer-models-refresh" type="button" class="subtle">Refresh</button></div>
-      <label class="field">Run filter<select id="infer-run-select"><option value="active">Active run</option></select></label>
-      <p id="infer-model-info" class="small muted" aria-live="polite">No trained model variants detected yet.</p>
-      <div id="infer-model-details" class="small" aria-live="polite"></div>
-      <details id="infer-history"><summary>Training history</summary><div id="infer-history-content" class="small muted">Select a trained model.</div></details>
-      <div class="controls"><button id="download-model" type="button" class="subtle">Download selected Safetensors</button><button id="infer-model-delete" type="button" class="subtle danger-action" disabled>Delete selected model</button></div>
-      <p id="infer-model-delete-reason" class="small muted"></p>
-      <p id="infer-model-delete-status" class="small muted" role="status"></p>
-      <details class="advanced" id="model-import-panel">
-        <summary>Import external base models</summary>
-        <p class="small muted">Place a folder with local Safetensors and tokenizer.json under <code>model_imports/</code> on this Coordinator. A supported Qwen3 Hugging Face folder also includes config.json. No remote model code is executed.</p>
-        <label class="field">Staged folder<select id="model-import-folder"><option value="">No folders</option></select></label>
-        <div class="controls"><button type="button" class="subtle" id="model-import-refresh">Refresh folders</button><button type="button" id="model-import-start" disabled>Import model</button></div>
-        <p id="model-import-status" class="small status-text" role="status"></p>
-      </details>
-      <details class="advanced" id="adapter-panel">
-        <summary>LoRA adapters</summary>
-        <p class="small muted">Each adapter can be exported independently or composed with its exact original base. The existing merged model remains usable if its adapter is removed.</p>
-        <label class="field">Saved adapter<select id="adapter-select"><option value="">No adapters</option></select></label>
-        <div class="controls"><button type="button" id="adapter-download" disabled>Download LoRA</button><button type="button" id="adapter-compose" disabled>Compose model</button><button type="button" id="adapter-delete" class="danger-action" disabled>Remove adapter</button></div>
-        <p id="adapter-status" class="small status-text" role="status"></p>
-      </details>
-    </article>
-    <article class="card infer-api-bar">
-      <div><h2>OpenAI-Compatible API server</h2><p class="small muted" id="infer-api-url">/v1</p><p id="infer-api-note" class="small muted">External clients only. The local chat remains available.</p></div>
+    </div>
+
+  </div>
+  <div class="dataset-view dataset-pane gallery-api-view" data-gallery-panel="api" hidden>
+    <div class="gallery-api-header">
+      <div><h3>OpenAI-compatible API server</h3><p class="small muted" id="infer-api-url">/v1</p><p id="infer-api-note" class="small muted">External clients only. The local chat remains available.</p></div>
       <div class="infer-api-control"><span id="infer-api-status" class="pill">Loading…</span><label class="infer-switch"><input id="infer-api-enabled" type="checkbox" role="switch" aria-label="Enable external inference API" disabled><span aria-hidden="true"></span></label></div>
-    </article>
+    </div>
+
+    <p>Expose this Coordinator's local, supported language-model variants through authenticated OpenAI-compatible endpoints. This switch controls external API availability; it does not open a firewall, forward ports or publish the host to the internet.</p>
+    <dl class="infer-details-list gallery-api-endpoints">
+      <dt>GET</dt><dd id="gallery-models-url">/v1/models</dd>
+      <dt>POST</dt><dd id="gallery-chat-url">/v1/chat/completions</dd>
+      <dt>POST</dt><dd id="gallery-completions-url">/v1/completions</dd>
+      <dt>Authentication</dt><dd>Authorization: Bearer &lt;instance-token&gt; or X-Token header</dd>
+    </dl>
+    <label class="field">Selected model ID<input id="gallery-api-model" class="gallery-reference" readonly></label>
+    <p class="small muted" id="gallery-api-model-note"></p>
+    <p class="small muted">Text chat and completions only; multimodal inputs, diffusion inference and streaming are not yet supported. Remote models require their own endpoint and credentials.</p>
   </div>
 </div>
 </section>
 <section class="page" id="page-settings" hidden>
-<article class="card compatibility-card" id="workspace-tools-card">
-  <div class="cardhead"><div><h2>Workspace tools</h2><p class="small muted">Graph is the standard workspace for new pipelines. Jobs and model management remain accessible here while their graph-native controls are completed.</p></div><span class="pill good">Graph standard</span></div>
-  <div class="workspace-tool-list">
-    <button type="button" class="workspace-tool" data-page="overview"><span class="workspace-tool-icon" aria-hidden="true">▦</span><span><strong>Jobs &amp; saved runs</strong><span>Inspect all receipts, manage previous runs and clear history.</span></span><span aria-hidden="true">›</span></button>
-    <button type="button" class="workspace-tool" data-page="inference"><span class="workspace-tool-icon" aria-hidden="true">✦</span><span><strong>Models &amp; API</strong><span>Manage saved models and adapters, import external weights and configure the inference server.</span></span><span aria-hidden="true">›</span></button>
+<div class="dataset-workspace settings-workspace" aria-label="Settings workspace">
+  <header class="dataset-workspace-header">
+    <div><h2>Settings</h2><p class="small muted">Provider access · agent behavior · integration</p></div>
+    <div class="controls"><button id="agent-open-drawer-from-cfg" type="button" class="subtle">Open Agent Chat</button></div>
+  </header>
+  <div class="dataset-workspace-tabs" role="group" aria-label="Settings views">
+    <button type="button" data-settings-view="providers" aria-pressed="true">Providers</button>
+    <button type="button" data-settings-view="harness" aria-pressed="false">Agent harness</button>
+    <button type="button" data-settings-view="mcp" aria-pressed="false">MCP</button>
+    <button type="button" data-settings-view="workspace" aria-pressed="false">Workspace tools</button>
   </div>
-  <details class="advanced" id="classic-training-tools"><summary>Classic pipeline editors</summary>
-    <p class="small muted">Compatibility tools for existing direct-training configurations. Build new pretraining and posttraining pipelines in Graph instead.</p>
-    <div class="controls">
-      <button type="button" class="subtle" data-page="training">Classic pretraining</button>
-      <button type="button" class="subtle" data-page="posttraining">Classic posttraining</button>
-    </div>
-  </details>
-</article>
-<h2 class="settings-section-heading">Agent configuration</h2>
-<div class="card-grid" data-grid-id="agent">
-<div class="card collapsible-card" data-collapsible="agent-providers">
-  <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Providers &amp; Endpoints</h2></div><div class="card-header-meta"><span class="pill" id="agent-providers-pill">0 providers</span><button id="agent-open-drawer-from-cfg" type="button" class="primary">Open Agent Chat</button></div></div>
-  <div class="card-body">
-  <p class="muted">Configure any OpenAI-compatible endpoint (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, or another TensorNets node), Anthropic API (API key), or official Sign in with ChatGPT. Raw API keys and OAuth tokens are never written to <code>config.json</code>.</p>
+  <div class="dataset-workspace-status"><span id="settings-status" class="small status-text" role="status"></span></div>
+  <div class="dataset-view dataset-split settings-provider-split" data-settings-panel="providers">
+    <div class="dataset-pane dataset-index">
+      <div class="dataset-pane-title"><h3>Providers &amp; endpoints</h3><span class="pill" id="agent-providers-pill">0 providers</span></div>
+  <p class="muted">OpenAI-compatible endpoints, Anthropic API and Sign in with ChatGPT. API keys and OAuth tokens stay out of <code>config.json</code>.</p>
   <div id="agent-provider-list" class="muted small">Loading providers …</div>
-  <div id="agent-auth-panel" class="pair-card" style="margin-top:14px" hidden>
+  <div id="agent-auth-panel" class="dataset-section-divider" hidden>
     <div class="cardhead"><h3 id="agent-auth-title">Provider Sign-In</h3><button id="agent-auth-close" type="button" class="subtle">Close</button></div>
     <p class="small muted" id="agent-auth-note">Optional user-initiated sign-in. Credentials are stored locally in <code>.tensornets/agent_auth.json</code> (0600 permissions).</p>
     <div class="controls" style="margin-bottom:10px">
@@ -740,12 +823,9 @@
       </div>
     </form>
   </div>
-  </div>
-</div>
-
-<div class="card collapsible-card" data-collapsible="agent-add">
-  <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Add / Edit Provider</h2></div><div class="card-header-meta"><span class="small muted">Preset or custom endpoint</span></div></div>
-  <div class="card-body">
+    </div>
+    <div class="dataset-pane">
+      <div class="dataset-pane-title"><h3 id="provider-editor-title">Add / edit provider</h3><button id="provider-new" type="button" class="subtle">+ New provider</button></div>
   <form id="agent-provider-form">
     <div class="grid">
       <label class="field">Quick preset
@@ -815,13 +895,11 @@
       <span id="ap-msg" class="status-text"></span>
     </div>
   </form>
+    </div>
   </div>
-</div>
-
-<div class="card collapsible-card" data-collapsible="agent-settings">
-  <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>Harness &amp; Behavior Settings</h2></div><div class="card-header-meta"><span class="small muted">Autonomy, safety &amp; tools</span></div></div>
-  <div class="card-body">
-  <form id="agent-config-form">
+  <form id="agent-config-form" class="dataset-view dataset-split settings-harness-split" data-settings-panel="harness" hidden>
+    <div class="dataset-pane">
+      <h3>Behavior</h3><p class="small muted">Set the default model, autonomy and agent limits.</p>
     <div class="grid">
       <label class="field">Default provider
         <select id="ac-default-provider"><option value="">Auto (first enabled provider)</option></select>
@@ -845,23 +923,39 @@
         <textarea id="ac-system-prompt" rows="4"></textarea>
       </label>
     </div>
-    <h3 style="margin-top:14px">Enabled Harness Tools</h3>
+
+    </div>
+    <div class="dataset-pane">
+    <h3>Enabled Harness Tools</h3>
     <div id="agent-tools-grid" class="tools-check-grid"></div>
     <div class="controls" style="margin-top:10px">
       <button type="submit" class="primary">Save agent settings</button>
       <span id="ac-msg" class="status-text"></span>
     </div>
-  </form>
-  </div>
-</div>
 
-<div class="card collapsible-card" data-collapsible="agent-mcp">
-  <div class="card-header" role="button" tabindex="0" aria-expanded="true"><div class="card-header-main"><span class="card-chevron" aria-hidden="true">▸</span><h2>External MCP Server</h2></div><div class="card-header-meta"><button id="agent-copy-mcp" type="button" class="subtle">Copy JSON</button></div></div>
-  <div class="card-body">
+    </div>
+  </form>
+  <div class="dataset-view dataset-pane" data-settings-panel="mcp" hidden>
+    <div class="dataset-pane-title"><h3>External MCP server</h3><button id="agent-copy-mcp" type="button" class="subtle">Copy JSON</button></div>
   <p class="small muted">Connect external MCP clients (Claude Desktop, Cursor, OpenClaw) directly to this TensorNets coordinator via stdio:</p>
   <pre id="agent-mcp-snippet" class="code-box">Loading …</pre>
   </div>
-</div>
+  <div class="dataset-view dataset-pane" data-settings-panel="workspace" hidden>
+<article id="workspace-tools-card">
+  <div class="cardhead"><div><h2>Workspace tools</h2><p class="small muted">Graph is the standard workspace for new pipelines. Manage historical jobs and retained direct-training compatibility tools.</p></div><span class="pill good">Graph standard</span></div>
+  <div class="workspace-tool-list">
+    <button type="button" class="workspace-tool" data-page="overview"><span class="workspace-tool-icon" aria-hidden="true">▦</span><span><strong>Jobs &amp; saved runs</strong><span>Inspect all receipts, manage previous runs and clear history.</span></span><span aria-hidden="true">›</span></button>
+  </div>
+  <details class="advanced" id="classic-training-tools"><summary>Classic pipeline editors</summary>
+    <p class="small muted">Compatibility tools for existing direct-training configurations. Build new pretraining and posttraining pipelines in Graph instead.</p>
+    <div class="controls">
+      <button type="button" class="subtle" data-page="training">Classic pretraining</button>
+      <button type="button" class="subtle" data-page="posttraining">Classic posttraining</button>
+    </div>
+  </details>
+</article>
+
+  </div>
 </div>
 </section>
 <section class="page" id="page-graph">

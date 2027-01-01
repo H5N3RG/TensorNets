@@ -163,16 +163,6 @@ def _agent_tool_get_federation_status(args):
     return _internal_api("GET", "/api/federation/status")
 
 
-def _agent_tool_list_federated_models(args):
-    local_models = server_openai.list_openai_models()
-    fed = {}
-    try:
-        fed = _internal_api("GET", "/api/federation/inference/models")
-    except Exception as ex:
-        fed = {"error": str(ex)}
-    return {"local_models": local_models, "federated": fed}
-
-
 def _extract_error_response_message(resp, fallback="Request failed"):
     """Extract a clean, human-readable error message from a Flask Response or (Response, code) tuple."""
     obj = resp[0] if isinstance(resp, tuple) and resp else resp
@@ -924,7 +914,6 @@ _TNS_HANDLERS = {
     "logs": _agent_tool_get_logs,
     "index": _agent_tool_broker_index,
     "federation": _agent_tool_get_federation_status,
-    "models": _agent_tool_list_federated_models,
     "infer": _agent_tool_run_inference,
     "eval": _tns_eval,
     "compare": _tns_compare,
@@ -945,7 +934,7 @@ _TNS_HANDLERS = {
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
     **{c["id"]: _tns_arch for c in agent_tns.list_commands() if c["id"].startswith("arch ")},
-    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model ","graph "))},
+    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model ","graph ","board "))},
 }
 
 

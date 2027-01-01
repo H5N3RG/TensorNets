@@ -25,8 +25,8 @@ def _run_created_unix(rdir):
         return int(time.time())
 
 
-def list_openai_models():
-    """List all locally available trained variants in OpenAI /v1/models format."""
+def list_openai_models(*, catalog=False):
+    """List locally available variants; add asset metadata only for the internal catalog."""
     entries = []
     seen = set()
     with server_state.lock:
@@ -43,6 +43,7 @@ def list_openai_models():
             training = meta["training"]
             ah = meta["arch_hash"]
         except Exception:
+            meta = {}
             training = None
             ah = by_id.get(rid, {}).get("arch_hash", "")
         created = _run_created_unix(rdir)
@@ -51,7 +52,7 @@ def list_openai_models():
             if mid in seen:
                 continue
             seen.add(mid)
-            entries.append({
+            entry = {
                 "id": mid,
                 "object": "model",
                 "created": created,
@@ -59,7 +60,17 @@ def list_openai_models():
                 "run_id": rid,
                 "variant": m["id"],
                 "arch_hash": ah,
-            })
+            }
+            if catalog:
+                artifact = model_artifact(rdir, m["id"])
+                entry["asset"] = {
+                    "filename": artifact.name,
+                    "format": "safetensors" if artifact.suffix == ".safetensors" else "checkpoint",
+                    "family": "causal_lm",
+                    "architecture": (training or {}).get("model", {}).get("arch_type"),
+                    "origin": "imported" if meta.get("imported") else "trained" if meta else "unknown",
+                }
+            entries.append(entry)
 
     if act_id and act_id in by_id:
         add_run_variants(act_id, "tensornets")
@@ -69,6 +80,42 @@ def list_openai_models():
     for r in runs:
         add_run_variants(r["run_id"], r["run_id"])
     return entries
+
+
+def discover_federated_models():
+    """Read the existing Federation discovery projection, without model access."""
+    if server_state.federation.is_configured():
+        return server_state.federation.discover_inference_models()
+    with server_state.lock:
+        brk_role = bool(server_state.settings["roles"].get("broker", False))
+    if brk_role:
+        return server_state.broker_service.list_inference_models()
+    return {"networks": [], "total_networks": 0, "total_models": 0,
+            "note": "Not connected to a Broker and local Broker role is disabled"}
+
+
+def model_gallery_catalog():
+    """One read-only catalog for the panel, terminal CLI and Harness.
+
+    Concrete run-qualified IDs avoid duplicate local model aliases. Remote
+    advertisements are preserved, not reclassified or contacted for inference.
+    """
+    from server_model_import import adapters
+    local = [m for m in list_openai_models(catalog=True)
+             if m["id"] == m["run_id"] + ":" + m["variant"]]
+    try:
+        remote = discover_federated_models()
+    except Exception as ex:
+        # Keep local assets available even when the Broker cannot be reached.
+        remote = {"error": str(ex), "networks": []}
+    return {"local_models": local, "adapters": adapters()["adapters"], "federated": remote}
+
+
+def model_gallery_api():
+    err = server_auth._require_api_token()
+    if err:
+        return err
+    return server_auth.json_response(model_gallery_catalog())
 
 
 def advertised_inference_models():
@@ -378,7 +425,7 @@ def openai_list_models():
     err = _authorize_inference()
     if err:
         return err
-    return server_auth.json_response({"object": "list", "data": list_openai_models()})
+    return server_auth.json_response({"object": "list", "data": list_openai_models(catalog=request.path == "/api/inference/models")})
 
 
 def openai_completions():
@@ -490,6 +537,7 @@ def openai_chat_completions():
 
 def register_routes(app):
     app.add_url_rule("/api/inference/settings", "inference_settings", api_switch, methods=["GET", "POST"])
+    app.add_url_rule("/api/inference/catalog", "inference_catalog", model_gallery_api, methods=["GET"])
     app.add_url_rule("/api/inference/models", "internal_inference_models", openai_list_models, methods=["GET"])
     app.add_url_rule("/api/inference/models", "delete_inference_model", delete_model, methods=["DELETE"])
     app.add_url_rule("/api/inference/chat", "internal_inference_chat", openai_chat_completions, methods=["POST"])

@@ -12,7 +12,7 @@ Every machine runs the same installation. Roles are independent toggles under **
 
 - **Worker:** Executes compute jobs (trunk, expert, baseline) on CUDA/ROCm, Intel XPU, Apple MPS, experimental Vulkan, or CPU, and reports hardware capabilities (backend, device name, VRAM/RAM, precision) to its Coordinator.
 - **Coordinator:** Owns a local/private network of Workers, manages training runs (`run/<run_id>/`), corpus, checkpoints, merging, inference, and the control panel. **Fully autonomous** — solo and LAN users never need a Broker.
-- **Broker:** Optional federation control plane. Autonomous Coordinators register aggregate capacity, request federated runs using declarative training specs, and match leases across networks. Bulk weights and corpora always transfer **directly** between Coordinators using lease-scoped tokens and sha256 verification — never through the Broker.
+- **Broker:** Optional federation control plane and opt-in metadata-only job board. Coordinators advertise saved workflows and Workers voluntarily apply; older aggregate-capacity lease matching remains a compatibility path. Bulk weights and corpora always transfer **directly** between Coordinators using lease-scoped tokens and sha256 verification — never through the Broker.
 
 ## Rootless Setup & Hardware Audit
 
@@ -207,7 +207,8 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Graph:** The default Coordinator workspace. Compose, preflight and execute typed training, data preparation, evaluation, model export and inference workflows. The contextual Node library and Workflows drawers open next to the sidebar.
 - **Network:** One workspace for independent roles, hardware, connections, registered workers, peer approvals, LAN radar and Broker networks. Worker-only and broker-only instances open Network automatically. Classic expert-slot assignments remain available under an explicit compatibility control.
 - **Training data:** One dataset workspace with Library, Sources, Preparation and Acquisition jobs. Browse and upload exact DatasetRefs, manage source endpoints and acquisition budgets, explicitly prepare independent reusable recipes, and send a dataset or prepared recipe directly to the Graph draft.
-- **Settings:** Interface preferences, agent providers, auth, behavior, tools and MCP. Workspace tools retain **Jobs & saved runs** (durable job receipts, measured progress, history and run deletion) and **Models & API** (model imports, management, adapter handling and external inference API). Classic pretraining/posttraining editors remain in a collapsed compatibility section during migration. The independent Agent and Log console drawers remain accessible throughout the panel. Use the double chevrons beside the logo to collapse or expand the sidebar. Setup Wizard uses the same server-side validation and configuration operations.
+- **Model Gallery:** One model workspace with Library, Inference and API views. Browse all saved runs by asset format, task and origin; inspect exact model references and training history, manage adapters and imports, test supported local models and control authenticated API serving.
+- **Settings:** One workspace matching Training Data, with Providers (endpoint list and editor), Agent harness (behavior and enabled tools), MCP integration, and Workspace tools. The latter retain **Jobs & saved runs** (durable job receipts, measured progress, history and run deletion). Classic pretraining/posttraining editors remain in a collapsed compatibility section during migration. The independent Agent and Log console drawers remain accessible throughout the panel. Use the double chevrons beside the logo to collapse or expand the sidebar. Setup Wizard uses the same server-side validation and configuration operations.
 
 Graph is always available; no activation switch is required. Existing workflows, datasets, model weights, checkpoints and run history are preserved. Classic direct training interfaces remain available for functionality not yet fully replaced by graph workflows. This is a staged migration, not a second training backend.
 
@@ -217,6 +218,61 @@ preset in the panel populates the draft without altering the corpus or hardware.
 Run controls use the applied configuration, never an unapplied draft. Old runs stay
 on disk when a data or architecture change requires a fresh run; explicit resume
 uses the pinned run settings. Existing CLI and harness commands remain available.
+
+## Optional Broker job board
+
+Standalone and direct-LAN training remain independent of Broker participation.
+The Network workspace offers four views: Broker setup, Job offers, Members &
+reliability, and Local roles & connections. The latter preserves direct Worker
+control, Radar, firewall, addresses, and legacy federation settings. The Board
+starts disabled. Configure a Broker service first, then join explicitly in
+**Network → Broker setup**, selecting only locally enabled Worker and/or
+Coordinator roles. The saved per-member credential is private to the instance;
+joining alone changes neither roles, Worker permissions, firewall policy nor
+network bind/public exposure. Public addresses require HTTPS; HTTP is limited
+to loopback, trusted private IPs or Tailnet addresses.
+
+A Coordinator publishes an exact saved native causal-training Graph revision,
+a deliberately public title, number of volunteers, and an offer lifetime
+(1–168 hours). The local preview analytically computes architecture, parameter
+count, context, largest batch/stage step count and total 16-bit weight size as
+a lower bound. It works before Workers are available but does not replace full
+Graph preflight or estimate a guaranteed VRAM fit. Posttraining offers are not
+yet supported. Only metadata reaches the Broker; no graph definitions, sources,
+prompts, model files, data files or training commands. Other joined Workers can
+apply; the Coordinator explicitly accepts or declines. Approved applicants see
+the Coordinator's advertised contact URL and can prepare a direct connection.
+Neither acceptance nor publication supplies a credential to execute a training
+job: use the existing separately approved direct connection, Worker enable
+setting, Graph placement, and execution preflight. There are no unsolicited
+Worker advertisements.
+
+The command registry exposes the same contracts to CLI and Harness:
+
+```bash
+tns board status
+# Join in the UI for token entry, or use credentials already configured for the Broker.
+tns board join http://192.168.1.50:8700 --roles coordinator
+tns graph list
+tns board preview <workflow_id> --revision <sha256>
+tns board publish <workflow_id> --revision <sha256> --title "Volunteer training" --slots 2 --hours 24
+tns board apply <offer_id>
+tns board decide <application_id> --accept  # or --decline
+tns board withdraw <offer_id>
+tns board cancel <application_id>
+tns board leave
+```
+
+Member hardware is self-reported, permitted roles are declared membership
+permissions, and accepted assignments are **not verified computation**. This
+version has no signed reliability certificate: it must not count an accepted
+offer as completed or correctly trained work. Measured lifecycle availability
+and checked/accepted results will require independently bound real execution
+receipts, broker-issued signed, key-bound and expiring attestations with
+observation windows. The board and its assignments are ephemeral on the Broker,
+expire if a member is offline beyond its timeout, and require rejoining and
+republishing after Broker restart. The local join opt-in alone persists; leaving
+also disables local membership if the Broker is unreachable.
 
 ## Standalone Broker & manual Workers
 
@@ -525,7 +581,7 @@ tns run list
 tns run delete 20261230T123456Z-abcdef12 --confirm
 ```
 
-Settings → Jobs & saved runs → **Saved runs** lists individually removable runs even when their
+Settings → Workspace tools → Jobs & saved runs → **Saved runs** lists individually removable runs even when their
 finished job history or last checkpoint has already been removed.
 Deleting a run requires explicit confirmation, a current artifact revision
 and no active consumers or federated leases. It removes only that local run
@@ -533,6 +589,41 @@ directory (weights, metadata, tokenizer, metrics and logs) and hides its
 finished jobs from Overview, retaining durable agent wake receipts. Other
 runs and datasets remain intact. Flat legacy runs must be managed via
 individual models; the run root is never recursively deleted.
+
+## Model Gallery
+
+The Model Gallery is the output-asset counterpart to Training Data. It separates
+**storage format**, **task/family**, **architecture**, and **origin** rather than
+assuming that a file extension determines what a model does.
+
+The Library groups supported output assets into:
+
+- **Safetensors** — exported `merged.safetensors` weights for local inference.
+- **Checkpoints** — local `.pt` training variants (trunk, expert and baseline).
+  A checkpoint is not automatically a portable model; arbitrary `.ckpt` files
+  are not imported.
+- **LoRA adapters** — saved `adapter.zip` artifacts containing adapter weights.
+  These may be downloaded, composed with their exact base, or removed independently,
+  but are not directly selectable for inference.
+- **Remote / unspecified** — models announced by another Coordinator. Their underlying
+  storage format, architecture and task are not guessed; remote APIs require remote credentials.
+
+The current locally supported model family is causal text language modeling; a
+different architecture, quantization or task (multimodal, diffusion, etc.) is not
+made runnable by adding a catalog label. The classification is kept independent
+so new backends can introduce additional tasks and artifact formats without
+replacing the Gallery. The internal `GET /api/inference/models` expands existing
+run-qualified model entries with optional `asset` metadata. The authenticated
+`GET /api/inference/catalog` combines exact local assets, adapters and existing
+Federation discovery for the Gallery, ordinary CLI and Harness. Public
+`GET /v1/models` and Broker advertisements retain their existing contract.
+
+Library filters select exact run-qualified model IDs. Inference uses the same
+selection and existing authenticated playground. API exposes the instance URL,
+model ID, authenticated text endpoints and the server's existing enable/disable
+switch. Run `tns model list` in the terminal or Harness (legacy Harness alias
+`tns models`), with `tns model imports` and `tns model adapters` for direct asset
+operations. The Gallery does not create a second catalog or inference engine.
 
 ## OpenAI-compatible inference API (`/v1`)
 
@@ -542,7 +633,7 @@ Every Coordinator can serve trained models over standard OpenAI-compatible endpo
 - `POST /v1/completions` — standard text completions (`model`, `prompt`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
 - `POST /v1/chat/completions` — standard chat completions (`model`, `messages`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
 
-Settings → Models & API exposes temperature, output length (1–2048),
+Model Gallery → Inference exposes temperature, output length (1–2048),
 top-k, top-p (nucleus), min-p, repetition penalty, frequency/presence penalties,
 seed, stop sequences (up to eight), and optional system context in chat.
 Both public generation endpoints and the internal playground use the same
@@ -560,7 +651,7 @@ disable the Coordinator or authenticated internal panel/Harness inference.
 The external API switch is not a firewall; the panel and admin API retain
 their existing token protection. Technical details and history use the
 selected run's saved metadata and recorded metrics, not the current training
-draft. Remote models show their direct base URL, never receive the local token. Local model variants can be permanently deleted from the Model Manager after confirmation.
+draft. Remote models show their direct base URL, never receive the local token. Local model variants can be permanently deleted from Model Gallery → Library after confirmation.
 The authenticated DELETE operation targets an exact run-qualified checkpoint
 and verifies the selected file revision; queued/running jobs, evaluation/inference
 and known federated leases block deletion. A trunk with dependent expert checkpoint
