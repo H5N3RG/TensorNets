@@ -11,18 +11,18 @@ APP_CSS = ROOT / "assets" / "app.css"
 APP_JS = ROOT / "assets" / "app.js"
 
 
-def test_agent_and_log_anchored_top_left_outside_pages():
+def test_agent_and_log_anchored_in_sidebar_outside_pages():
     html = UI_HTML.read_text(encoding="utf-8")
-    main_idx = html.index("<main>")
-    dock_idx = html.index('<div class="workspace-dock"')
-    dock_left_idx = html.index('<div class="workspace-dock-left">')
+    main_idx = html.index('<main')
+    sidebar_idx = html.index('<aside class="sidebar">')
+    toggle_idx = html.index('id="sidebar-toggle"')
+    tools_idx = html.index('<div class="sidebar-tools"')
     agent_idx = html.index('id="agent-toggle"')
     log_idx = html.index('id="log-toggle"')
     body_idx = html.index('<div class="workspace-body">')
     first_page_idx = html.index('<section class="page"')
-    first_grid_idx = html.index('class="card-grid"')
-
-    assert main_idx < dock_idx < dock_left_idx < agent_idx < log_idx < body_idx < first_page_idx < first_grid_idx
+    assert sidebar_idx < toggle_idx < tools_idx < agent_idx < log_idx < main_idx < body_idx < first_page_idx
+    assert 'class="workspace-dock"' not in html
 
 
 def test_all_tiles_expanded_by_default_in_markup():
@@ -40,7 +40,7 @@ def test_all_tiles_expanded_by_default_in_markup():
     assert cards == ["infer-playground-card", "infer-config-card", "infer-manager-card", "infer-api-bar"]
 
 
-def test_workspace_css_fills_edge_to_edge_and_anchors_dock():
+def test_workspace_css_fills_edge_to_edge_and_anchors_sidebar():
     css = APP_CSS.read_text(encoding="utf-8")
     main_block = re.search(r"main\s*\{([^}]*)\}", css)
     assert main_block, "main CSS block missing"
@@ -48,10 +48,12 @@ def test_workspace_css_fills_edge_to_edge_and_anchors_dock():
     assert "display:flex" in main_block.group(1)
     assert "min-height:100dvh" in main_block.group(1)
 
-    dock_block = re.search(r"\.workspace-dock\s*\{([^}]*)\}", css)
-    assert dock_block, ".workspace-dock CSS block missing"
-    assert "position:sticky" in dock_block.group(1)
-    assert "top:0" in dock_block.group(1)
+    sidebar_block = re.search(r"\.sidebar\s*\{([^}]*)\}", css)
+    assert sidebar_block, ".sidebar CSS block missing"
+    assert "position:sticky" in sidebar_block.group(1)
+    assert "top:0" in sidebar_block.group(1)
+    assert ".layout.sidebar-compact" in css
+    assert "grid-template-columns:64px minmax(0,1fr)" in css
 
     grid_block = re.search(r"\.card-grid\s*\{([^}]*)\}", css)
     assert grid_block, ".card-grid CSS block missing"

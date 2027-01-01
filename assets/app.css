@@ -215,50 +215,6 @@ main {
   align-self:stretch
 }
 
-.workspace-dock {
-  position:sticky;
-  top:0;
-  z-index:15;
-  flex:0 0 auto;
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:12px;
-  flex-wrap:wrap;
-  padding:10px 18px;
-  background:var(--surface);
-  border-bottom:1px solid var(--line)
-}
-
-.workspace-dock-left {
-  display:flex;
-  align-items:center;
-  gap:8px;
-  flex-shrink:0
-}
-
-.workspace-dock-meta {
-  display:flex;
-  align-items:center;
-  gap:12px;
-  min-width:0;
-  flex:1 1 auto;
-  justify-content:flex-end;
-  flex-wrap:wrap
-}
-
-.workspace-dock-meta h1 {
-  font-size:20px;
-  line-height:1.2;
-  letter-spacing:-.4px;
-  margin:0;
-  white-space:nowrap
-}
-
-.dock-eyebrow {
-  display:none
-}
-
 .workspace-body {
   flex:1 1 auto;
   min-height:0;
@@ -694,9 +650,6 @@ details.advanced h3 {
   main {
     padding:0
   }
-  .workspace-dock {
-    padding:10px 14px
-  }
   .workspace-body {
     padding:10px 14px 14px
   }
@@ -750,9 +703,6 @@ details.advanced h3 {
   main {
     padding:0
   }
-  .workspace-dock {
-    padding:8px 12px
-  }
   .workspace-body {
     padding:10px 12px 14px
   }
@@ -776,15 +726,7 @@ details.advanced h3 {
   }
 }
 
-/* Independent, workspace-bounded drawers. The dock and sidebar stay usable. */
-.log-toggle {
-  display:inline-flex;
-  align-items:center;
-  gap:7px;
-  white-space:nowrap;
-  background:var(--surface)
-}
-
+/* Independent, workspace-bounded drawers. The sidebar stays usable. */
 .header-tools {
   display:flex;
   align-items:center;
@@ -795,7 +737,7 @@ details.advanced h3 {
 
 .console-drawer,.agent-drawer {
   position:fixed;
-  top:var(--drawer-top,60px);
+  top:var(--drawer-top,0px);
   bottom:0;
   right:0;
   z-index:20;
@@ -2591,3 +2533,44 @@ button.danger-action:disabled{opacity:.5}
 
 .nav-badge[hidden] {display:none;}
 .workspace-body:has(#page-network:not([hidden])) .role-mode-actions {display:none;}
+
+/* Sidebar is the only persistent navigation/workspace toolbar. */
+.visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip-path:inset(50%);white-space:nowrap;border:0!important}
+.sidebar{gap:16px}
+.sidebar .brand{min-width:0}
+.sidebar .logo{flex:none}
+.sidebar nav,.sidebar-tools{min-width:0}
+.sidebar nav button,.sidebar-command{position:relative;display:flex;align-items:center;gap:10px;min-height:42px;width:100%;text-align:left}
+.sidebar nav button[hidden]{display:none!important}
+.sidebar .nav-icon{width:24px;flex:0 0 24px;text-align:center;font-size:17px;line-height:1}
+.sidebar .nav-label{min-width:0;overflow-wrap:anywhere}
+.sidebar-command{border:0;background:transparent;padding:10px 12px;border-radius:11px}
+.sidebar-command:hover{background:var(--surface2)}
+.sidebar-command[aria-expanded=true]:not(#sidebar-toggle){background:var(--accent-soft);color:var(--accent);font-weight:700}
+.sidebar-tools{display:grid;gap:5px;border-top:1px solid var(--line);padding-top:10px}
+.sidebar #sidebar-toggle{color:var(--muted);padding:5px 12px;min-height:32px}
+.sidebar .foot{display:grid;gap:8px}
+.sidebar .foot .sidebar-command{border:1px solid var(--line);padding:8px 12px}
+.sidebar-run-status{margin:5px 0}
+.sidebar .sidebar-connection{display:flex;align-items:center;min-height:24px}
+.sidebar .sidebar-connection .status-dot{flex:none}
+.layout.sidebar-compact{display:grid;grid-template-columns:64px minmax(0,1fr)}
+.layout.sidebar-compact>.sidebar{position:sticky;top:0;height:100dvh;padding:12px 8px;gap:11px;border-right:1px solid var(--line);border-bottom:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+.sidebar-compact .brand{justify-content:center}
+.sidebar-compact .logo{width:42px;height:42px;border-radius:12px}
+.sidebar-compact .logo svg{width:38px;height:38px}
+.sidebar-compact .brand-label,.sidebar-compact .nav-label,.sidebar-compact .pair-card{display:none!important}
+.sidebar-compact .sidebar nav,.sidebar-compact .sidebar-tools{display:grid;gap:5px;overflow:visible}
+.sidebar-compact .sidebar nav button,.sidebar-compact .sidebar-command,.sidebar-compact .sidebar .foot .sidebar-command{display:flex;align-items:center;justify-content:center;min-width:0;width:100%;height:43px;min-height:43px;padding:0;font-size:18px}
+.sidebar-compact .sidebar #sidebar-toggle{padding:0;height:34px;min-height:34px}
+.sidebar-compact .sidebar .foot{display:grid}
+.sidebar-compact .sidebar .sidebar-connection{justify-content:center}
+.sidebar-compact .sidebar-connection .status-dot{margin:0}
+.sidebar-compact .nav-badge:not([hidden]){position:absolute;top:1px;right:1px;font-size:9px;padding:1px 3px;min-width:13px;border-radius:9px}
+@media(max-width:720px){
+  .layout:not(.sidebar-compact)>.sidebar{gap:10px}
+  .layout:not(.sidebar-compact) .sidebar nav button{width:auto;flex:none}
+  .layout:not(.sidebar-compact) .sidebar-tools{display:flex}
+  .layout:not(.sidebar-compact) .sidebar .foot{display:flex;flex-wrap:wrap}
+  .layout:not(.sidebar-compact) .sidebar .foot .sidebar-command{width:auto}
+}

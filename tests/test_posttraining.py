@@ -218,6 +218,10 @@ def test_posttraining_browser(tmp_path,monkeypatch):
     playwright=pytest.importorskip("playwright.sync_api")
     import server_posttraining as post
     server,state,parent,tok,t=setup(tmp_path,monkeypatch)
+    # This fixture represents an already configured instance. The first-run
+    # wizard is tested separately and must not race the posttraining controls.
+    state.settings["setup_completed"]=True
+    config.save(state.settings)
     client=server.app.test_client();hdr={"X-Token":state.TOKEN}
     root=Path(__file__).resolve().parents[1]
     errors=[]

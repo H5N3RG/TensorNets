@@ -28,10 +28,16 @@
     </g>
     <use href="#monogram" fill="currentColor" stroke="none"/>
   </g>
-</svg></div><div><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
-<nav aria-label="Sidebar"><button data-page="overview" aria-current="page">▦ &nbsp; Overview</button><button data-page="training">◈ &nbsp; Pretraining Configuration</button><button data-page="posttraining">◈ &nbsp; Posttraining Configuration</button><button data-page="network" style="display:flex;align-items:center;gap:6px"><span>◎ &nbsp; Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data">▤ &nbsp; Training data</button><button data-page="inference">✦ &nbsp; Inference</button><button data-page="graph" id="graph-nav" hidden>⛶ &nbsp; Graph <span class="pill small">Lab</span></button><button data-page="settings">⚙ &nbsp; Settings</button></nav>
-<div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div></div><div class="foot"><div><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small">Connecting …</span></div><button id="open-wizard-btn" class="subtle" style="width:100%;margin-top:10px">✦ Setup Wizard</button><button id="login" class="subtle" style="width:100%;margin-top:10px">Change token</button></div>
-</aside><main><div class="workspace-dock" role="region" aria-label="Workspace tools"><div class="workspace-dock-left"><button id="agent-toggle" class="log-toggle dock-btn" aria-controls="agent-drawer" aria-expanded="false">⚡ Agent</button><button id="log-toggle" class="log-toggle dock-btn" aria-controls="log-drawer" aria-expanded="false">▣ Log console</button></div><div class="workspace-dock-meta"><span class="eyebrow dock-eyebrow">TensorNets Control Panel</span><h1 id="page-title">Overview</h1><span class="muted small" id="status">Connecting …</span><span id="server-pill" class="pill">Coordinator</span></div></div><div class="workspace-body">
+</svg></div><div class="brand-label"><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div></div>
+<button type="button" id="sidebar-toggle" class="sidebar-command" aria-label="Collapse navigation" aria-expanded="true" aria-controls="primary-navigation" title="Collapse navigation"><span class="nav-icon" aria-hidden="true">«</span><span class="nav-label">Collapse navigation</span></button>
+<nav id="primary-navigation" aria-label="Sidebar"><button data-page="overview" aria-label="Overview" title="Overview" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-label">Overview</span></button><button data-page="training" aria-label="Pretraining Configuration" title="Pretraining Configuration"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-label">Pretraining Configuration</span></button><button data-page="posttraining" aria-label="Posttraining Configuration" title="Posttraining Configuration"><span class="nav-icon" aria-hidden="true">◇</span><span class="nav-label">Posttraining Configuration</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="inference" aria-label="Inference" title="Inference"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Inference</span></button><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" hidden><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span><span class="pill small nav-label">Lab</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
+<div class="sidebar-tools" role="group" aria-label="Workspace tools">
+  <button id="agent-toggle" class="sidebar-command" type="button" aria-controls="agent-drawer" aria-expanded="false" aria-label="Agent" title="Agent"><span class="nav-icon" aria-hidden="true">⚡︎</span><span class="nav-label">Agent</span></button>
+  <button id="log-toggle" class="sidebar-command" type="button" aria-controls="log-drawer" aria-expanded="false" aria-label="Log console" title="Log console"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">Log console</span></button>
+</div>
+<div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><div id="status" class="small muted sidebar-run-status">Connecting …</div><span id="server-pill" class="pill">Coordinator</span></div>
+<div class="foot"><div class="sidebar-connection"><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small nav-label">Connecting …</span></div><button id="open-wizard-btn" class="subtle sidebar-command" type="button" aria-label="Setup Wizard" title="Setup Wizard"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Setup Wizard</span></button><button id="login" class="subtle sidebar-command" type="button" aria-label="Change token" title="Change token"><span class="nav-icon" aria-hidden="true">⚿</span><span class="nav-label">Change token</span></button></div>
+</aside><main aria-labelledby="page-title"><h1 id="page-title" class="visually-hidden">Overview</h1><div class="workspace-body">
 <div id="role-mode-banner" class="role-mode-banner" hidden><div class="role-mode-text"><strong id="role-mode-title"></strong> <span id="role-mode-desc" class="small muted"></span></div><div class="role-mode-actions"><button type="button" class="subtle" id="role-mode-net-btn" data-page="network">Open Network</button></div></div>
 <section class="page" id="page-overview">
   <div class="overview-stack">
@@ -804,7 +810,7 @@
       <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
     </div>
     <button id="graph-plus" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Add node or open workflow actions">+</button>
-    <button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶ Run</button>
+    <button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button>
     <div id="graph-palette" class="graph-palette graph-popover" hidden aria-label="Node library">
       <div class="graph-popover-head"><h3>Node library</h3><button type="button" id="graph-palette-close" class="subtle" aria-label="Close library">×</button></div>
       <details class="graph-actions"><summary>Workflow actions</summary>
@@ -829,6 +835,7 @@
         <p id="graph-definition-status" class="small muted" role="status"></p>
       </div>
     </div>
+    <div id="graph-context-menu" class="graph-context-menu" role="menu" aria-label="Node actions" hidden></div>
     <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Selected node inspector">
       <div class="graph-popover-head"><h3>Node editor</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close node editor">×</button></div><div id="graph-inspector-content"></div>
     </div>

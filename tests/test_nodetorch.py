@@ -229,6 +229,52 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator(".graph-node").first.locator('[data-direction=out][data-port=result]').click()
             page.locator(".graph-node").last.locator('[data-direction=in][data-port=model]').click()
             expect(page.locator(".graph-edge")).to_have_count(1)
+            # Node-local menu opens via right click, remains inside the canvas,
+            # and duplicates only a node (not its external connections).
+            n=page.locator(".graph-node").first
+            n.locator(".graph-node-head").click(button="right")
+            menu=page.locator("#graph-context-menu")
+            expect(menu).to_be_visible()
+            expect(menu.get_by_role("menuitem",name="Duplicate node")).to_be_enabled()
+            page.screenshot(path=str(tmp_path/"graph-context-menu.png"))
+            menu.get_by_role("menuitem",name="Duplicate node").click()
+            expect(page.locator(".graph-node")).to_have_count(3)
+            expect(page.locator(".graph-edge")).to_have_count(1)
+            duplicate=page.locator(".graph-node").last
+            duplicate.locator(".graph-node-head").click(button="right")
+            menu.get_by_role("menuitem",name="Rename").click()
+            expect(page.get_by_label("Label",exact=True)).to_be_focused()
+            page.get_by_label("Label",exact=True).fill("Copy renamed")
+            duplicate.locator(".graph-node-head").click(button="right")
+            menu.get_by_role("menuitem",name="Delete node").click()
+            expect(page.locator(".graph-node")).to_have_count(2)
+            expect(page.locator(".graph-edge")).to_have_count(1)
+            # Reopen by keyboard, ensure Escape dismisses only the menu.
+            n.locator(".graph-node-head").focus()
+            page.keyboard.press("Shift+F10")
+            expect(menu).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(menu).to_be_hidden()
+            # Collapse rail, preserving navigation icons and the graph.
+            expanded_sidebar=page.locator(".sidebar").bounding_box()["width"]
+            expanded_canvas=page.locator("#graph-scroll").bounding_box()["width"]
+            page.locator("#sidebar-toggle").click()
+            assert page.locator(".sidebar").bounding_box()["width"]==pytest.approx(64,abs=1)
+            assert page.locator("#graph-scroll").bounding_box()["width"]>expanded_canvas+150
+            expect(page.locator("#graph-nav .nav-icon")).to_be_visible()
+            expect(page.locator("#graph-nav .nav-label").first).to_be_hidden()
+            page.screenshot(path=str(tmp_path/"graph-compact.png"))
+            # Context unlink changes only the chosen node's wire.
+            target=page.locator(".graph-node").last
+            target.locator(".graph-node-head").click(button="right")
+            menu.get_by_role("menuitem",name="Disconnect inputs").click()
+            expect(page.locator(".graph-edge")).to_have_count(0)
+            page.locator(".graph-node").first.locator('[data-direction=out][data-port=result]').click()
+            target.locator('[data-direction=in][data-port=model]').click()
+            expect(page.locator(".graph-edge")).to_have_count(1)
+            page.locator("#sidebar-toggle").click()
+            assert page.locator(".sidebar").bounding_box()["width"]==pytest.approx(expanded_sidebar,abs=1)
+            page.locator("#graph-zoom-fit").click()
             # Free camera movement in both axes, including a graph smaller than
             # the viewport (the original scroll-based implementation could not).
             viewport=page.locator("#graph-scroll").bounding_box()

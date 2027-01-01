@@ -324,6 +324,7 @@ function page(p) {
   document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);
   document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
   $('page-title').textContent=titles[p];
+  if(p!=='graph')window.NodeTorch?.closeContext?.();
   if(p==='overview'&&lastState)refreshOverview();
   if(p==='network') {
     loadRoles().catch(e=>$('role-message').textContent=e.message);
@@ -1569,6 +1570,7 @@ function render(s) {
   $('connection-dot').classList.add('online');
   const activeRoleNames=[s.roles?.coordinator?'Coordinator':null,s.roles?.worker?'Worker':null,s.roles?.broker?'Broker':null].filter(Boolean);
   $('connection-status').textContent=(activeRoleNames.length?activeRoleNames.join(' + '):'Instance')+' reachable';
+  $('connection-dot').parentElement.title=$('connection-status').textContent;
   const roleBanner=$('role-mode-banner');
   if(roleBanner) {
     const isCoord=Boolean(s.roles?.coordinator);
@@ -1942,6 +1944,7 @@ async function tick() {
   catch(e) {
     $('status').textContent=e.message;
     $('connection-status').textContent='Connection failed';
+    $('connection-dot').parentElement.title='Connection failed';
     $('connection-dot').classList.remove('online')
   }
   finally {
@@ -3975,10 +3978,9 @@ let drawerPriority='log', drawerGeometry=null, drawerRefreshFrame=0;
 function syncWorkspaceDrawers(priority=null){
   if(priority)drawerPriority=priority;
   const main=document.querySelector('.layout > main');
-  const dock=document.querySelector('.workspace-dock');
-  if(!main||!dock)return;
+  if(!main)return;
   const width=Math.max(0,Math.floor(main.getBoundingClientRect().width));
-  const top=Math.max(0,Math.min(window.innerHeight,Math.round(dock.getBoundingClientRect().bottom)));
+  const top=Math.max(0,Math.min(window.innerHeight,Math.round(main.getBoundingClientRect().top)));
   const height=Math.max(0,window.innerHeight-top);
   const stacked=width<620;
   const size=drawerSizes(width,agentOpen,logOpen,drawerPrefs.agent,drawerPrefs.log,drawerPriority);
@@ -4089,11 +4091,32 @@ function initWorkspaceDrawers(){
   window.addEventListener('scroll',sync,{passive:true});
   if(typeof ResizeObserver==='function'){
     const observer=new ResizeObserver(sync);
-    observer.observe(document.querySelector('.workspace-dock'));
+    observer.observe(document.querySelector('.layout > main'));
+    observer.observe(document.querySelector('.sidebar'));
   }
   sync();
 }
 initWorkspaceDrawers();
+
+// Compact navigation preference is local to the panel, not training settings.
+const sidebarMedia=window.matchMedia('(max-width:720px)');
+let sidebarPreference=null;
+try{sidebarPreference=localStorage.getItem('tn.sidebar.compact')}catch{}
+function applySidebarPreference(){
+  const compact=sidebarPreference===null?sidebarMedia.matches:sidebarPreference==='1';
+  document.querySelector('.layout').classList.toggle('sidebar-compact',compact);
+  const control=$('sidebar-toggle'),label=compact?'Expand navigation':'Collapse navigation';
+  control.setAttribute('aria-expanded',String(!compact));control.setAttribute('aria-label',label);control.title=label;
+  control.querySelector('.nav-label').textContent=label;control.querySelector('.nav-icon').textContent=compact?'»':'«';
+  syncWorkspaceDrawers();window.NodeTorch?.resize?.()
+}
+$('sidebar-toggle').onclick=()=>{
+  sidebarPreference=document.querySelector('.layout').classList.contains('sidebar-compact')?'0':'1';
+  try{localStorage.setItem('tn.sidebar.compact',sidebarPreference)}catch{}
+  applySidebarPreference()
+};
+sidebarMedia.addEventListener('change',applySidebarPreference);
+applySidebarPreference();
 
 // ---- Training Configuration: server-owned resolver, one structural draft ----
 // Editing fields does not validate or estimate a model locally. Every analysis,

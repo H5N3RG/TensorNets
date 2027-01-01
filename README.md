@@ -210,7 +210,7 @@ Open the printed panel URL and sign in with the instance token from `.tensornets
 - **Training data:** Two-pane dataset library and acquisition manager. Browse local files, bundled samples and prepared dataset manifests, upload independent text or JSONL datasets, or acquire a known Common Pile subset/custom HTTPS file list. The separate curation/preprocessing card prepares the selected pretraining or posttraining recipe on a worker. Job progress is shown in Overview, not duplicated here.
 - **Network:** One two-column workspace replaces the former Instance, Workers and Network tabs. **This instance** holds independent role switches, role-specific compute/precision settings, federation configuration, hardware audit, and advanced network controls. **Network nodes** holds a single IP:port connection form, registered workers (including the local worker when enabled), expert slots, device capabilities, peer approvals, LAN radar, and Broker networks/index. Coordinator-only controls appear only for an active Coordinator; worker-only and broker-only instances open Network automatically.
 - **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download, protected local model deletion, external model import and LoRA adapter management). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
-- **Settings:** Interface preferences plus agent providers, auth, behavior, tools and MCP. Enable experimental **Graph Mode** here; classic pages remain the default. The independent Agent and Log console drawers remain accessible throughout the panel. Setup Wizard uses the same server-side validation and configuration operations.
+- **Settings:** Interface preferences plus agent providers, auth, behavior, tools and MCP. Enable experimental **Graph Mode** here; classic pages remain the default. The independent Agent and Log console drawers remain accessible throughout the panel from the collapsible sidebar. The compact icon rail preserves navigation while giving the workspace more horizontal room. No separate top bar is needed. Setup Wizard uses the same server-side validation and configuration operations.
 
 The architecture and training recipe share one draft and one **Apply Configuration**
 action. Data settings are saved separately as a scoped patch. Selecting a training
@@ -540,7 +540,7 @@ It exposes declarative tools for status, presets, configuration, parameter/VRAM 
 
 TensorNets includes a built-in **Training Agent** directly in the Web UI and CLI so you can inspect nodes, logs, presets, and federation or orchestrate training runs conversationally:
 
-- **Slide-in Chat Drawer (Topbar):** Click **⚡ Agent** right next to **▣ Log console** in the top bar to slide open the Agent Harness from the right without leaving your current tab. Features live collapsible tool-call trace cards, quick provider switching, **Ask / Auto** autonomy toggle, inline approval cards for write actions, and a Stop button.
+- **Slide-in Chat Drawer (Sidebar):** Click **⚡ Agent** next to **▣ Log console** in the sidebar to slide open the Agent Harness from the right without leaving your current tab. Features live collapsible tool-call trace cards, quick provider switching, **Ask / Auto** autonomy toggle, inline approval cards for write actions, and a Stop button.
 - **Agent Configuration (Left Sidebar → `Agent`):** Manage LLM providers, test connections & model availability, customize the system prompt, max steps, temperature, max tokens, and per-tool read/write permissions, or copy the external stdio MCP config snippet.
 - **Provider & Auth Flexibility:**
   - **Generic OpenAI-compatible endpoints** (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Open WebUI, other TensorNets `/v1` nodes, or any custom URL)
@@ -755,7 +755,7 @@ The active workflow is shared with the agent.
 
 The internal node core uses a **shared, revisioned intermediate representation (IR)**. Native operations have an executable typed contract; custom Python source remains inert.
 The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generated definitions have a compact delete control independent of the label width; removing a definition retains existing instances. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. The library includes native TNS operations and separate user/agent-generated Python definitions; subgraph interfaces are generated from grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
-edit JSON parameters, drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
+edit JSON parameters, right-click a node for its context menu (edit, rename, center, duplicate, group, disconnect or delete), drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
 custom typed ports and source, import/export a workflow JSON, and explicitly Apply
 to save. Import validates into a draft without replacing the saved workflow. Python code
 is inert text, never executed. Cycles, incompatible ports, input fan-in and
@@ -764,7 +764,7 @@ connections and Python syntax issues are draft diagnostics. Shift-click node hea
 to multi-select, then Group into subgraph. Grouping retains internal and crossing
 connections, deriving typed input and output interface nodes. Open the subgraph
 to edit its contents; the breadcrumb returns to its parent without losing edits.
-Groups can be nested (four levels); a selection that would create a cycle is
+Node duplication retains pinned source, parameters and inner subgraphs, but deliberately does not attach external connections. Use Shift+F10 on a focused node for the same context menu. Interface nodes cannot be deleted or duplicated. Groups can be nested (four levels); a selection that would create a cycle is
 rejected rather than silently altering execution order. Save/export the entire
 workflow, including nested graphs.
 

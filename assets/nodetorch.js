@@ -5,9 +5,11 @@ window.NodeTorch=(()=>{
   let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
   let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
   const invalidFields=new Map();
+  let contextNode=null,viewportSize=null;
   const openNow=()=>!el('page-graph').hidden;
   function msg(text){el('graph-status').textContent=text}
   function lockEditor(value){
+    if(value)closeContext();
     document.querySelector('.graph-editor').inert=value;
     el('graph-name').disabled=value||!graph;
     for(const key of ['graph-import','graph-reload','graph-definition-generate'])el(key).disabled=value;
@@ -74,7 +76,7 @@ window.NodeTorch=(()=>{
     let level=rootGraph;
     trail.forEach((step,i)=>{const n=level.nodes.find(n=>n.id===step.id);if(!n)return;level=n.graph;box.append(make('span','›'),button(n.label,()=>backTo(i+1)))})
   }
-  function clearSelection(){selected=null;pending=null;multi.clear()}
+  function clearSelection(){closeContext();selected=null;pending=null;multi.clear()}
   function openSubgraph(n){
     if(n.kind!=='subgraph'||gesture||busy)return;
     trail.push({id:n.id,panX,panY,zoom});graph=n.graph;refreshCatalog();palette();clearSelection();render();inspector();breadcrumb();fit()
@@ -85,6 +87,7 @@ window.NodeTorch=(()=>{
     palette();clearSelection();panX=camera.panX;panY=camera.panY;zoom=camera.zoom;render();inspector();breadcrumb()
   }
   function accept(r){
+    closeContext();
     const changed=workflowId!==r.workflow_id;
     mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;workflows=r.workflows||[];rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null}
@@ -134,6 +137,7 @@ window.NodeTorch=(()=>{
     finally{busy=false}
   }
   function setPalette(open){
+    if(open)closeContext();
     el('graph-palette').hidden=!open;el('graph-plus').setAttribute('aria-expanded',String(open));
     if(open){palette();el('graph-search').focus()}
   }
@@ -211,7 +215,7 @@ window.NodeTorch=(()=>{
     return {left,top,right,bottom};
   }
   function canvasSize(){
-    const surface=el('graph-surface'),viewport=el('graph-scroll');
+    const surface=el('graph-surface'),viewport=el('graph-scroll');if(viewport.clientWidth&&viewport.clientHeight)viewportSize={w:viewport.clientWidth,h:viewport.clientHeight};
     // Camera translation lives in viewport pixels, independently of world
     // coordinates. No scroll extent or minimum graph coordinate limits panning.
     surface.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+')';
@@ -239,14 +243,14 @@ window.NodeTorch=(()=>{
     rect(v.x,v.y,v.w,v.h,'none','var(--muted)');
   }
   function changeZoom(next,anchorX,anchorY){
-    if(!graph||gesture)return;
+    if(!graph||gesture)return;closeContext();
     const viewport=el('graph-scroll'),cx=anchorX??viewport.clientWidth/2,cy=anchorY??viewport.clientHeight/2;
     const x=(cx-panX)/zoom,y=(cy-panY)/zoom;
     zoom=Math.max(.001,Math.min(2,next));panX=cx-x*zoom;panY=cy-y*zoom;
     canvasSize();
   }
   function fit(){
-    if(!graph||gesture)return;
+    if(!graph||gesture)return;closeContext();
     const b=bounds(),viewport=el('graph-scroll'),w=b.right-b.left,h=b.bottom-b.top,padding=55;
     const inspectorWidth=el('graph-inspector').hidden?0:el('graph-inspector').offsetWidth+25;
     const available=Math.max(viewport.clientWidth*.55,viewport.clientWidth-inspectorWidth);
@@ -304,14 +308,105 @@ window.NodeTorch=(()=>{
       if(moved){n.x=Math.round(x);n.y=Math.round(y);box.style.left=n.x+'px';box.style.top=n.y+'px';drawEdges();queueMap()}
     },()=>{if(moved)mark();render();inspector()});
   }
+  function removeNode(n){
+    if(!nodeBy(n.id)||n.kind.startsWith('boundary_')||busy)return;
+    const prefix=trail.map(x=>x.id).join('/')+'/'+n.id;
+    for(const k of invalidFields.keys())if(k.startsWith(prefix+':')||k.startsWith(prefix+'/'))invalidFields.delete(k);
+    graph.nodes=graph.nodes.filter(x=>x.id!==n.id);
+    graph.edges=graph.edges.filter(e=>e.from.node!==n.id&&e.to.node!==n.id);
+    clearSelection();mark();render();inspector()
+  }
+  function disconnectNode(n,dir){
+    if(!nodeBy(n.id)||busy)return;
+    graph.edges=graph.edges.filter(e=>!(dir==='in'&&e.to.node===n.id)&&!(dir==='out'&&e.from.node===n.id)&&!(dir==='all'&&(e.to.node===n.id||e.from.node===n.id)));
+    clearSelection();selected={kind:'node',id:n.id};mark();render();inspector()
+  }
+  function centerNode(n){
+    if(!nodeBy(n.id))return;
+    const r=nodeRect(n),v=el('graph-scroll'),w=el('graph-inspector').hidden?v.clientWidth:Math.max(v.clientWidth*.55,v.clientWidth-el('graph-inspector').offsetWidth-25);
+    panX=w/2-(r.x+r.w/2)*zoom;panY=v.clientHeight/2-(r.y+r.h/2)*zoom;canvasSize()
+  }
+  function duplicateNode(n){
+    if(!nodeBy(n.id)||n.kind.startsWith('boundary_')||busy)return;
+    if(graph.nodes.length>=200){msg('Node limit reached in this graph.');return}
+    const prefix=trail.map(x=>x.id).join('/')+'/'+n.id;
+    if([...invalidFields.keys()].some(k=>k.startsWith(prefix+':')||k.startsWith(prefix+'/'))){msg('Fix invalid fields before duplicating this node.');return}
+    const clone=copy(n),r=nodeRect(n),taken=graph.nodes.map(nodeRect);
+    clone.id=id('node');clone.label=n.label.slice(0,115)+' copy';
+    const free=(x,y)=>Math.abs(x)<=100000&&Math.abs(y)<=100000&&!taken.some(a=>x<a.x+a.w+20&&x+r.w+20>a.x&&y<a.y+a.h+20&&y+r.h+20>a.y);
+    let found=false;
+    for(let i=1;i<=graph.nodes.length+1&&!found;i++){
+      for(const [x,y] of [[r.x+i*(r.w+44),r.y],[r.x,r.y+i*(r.h+44)],[r.x-i*(r.w+44),r.y],[r.x,r.y-i*(r.h+44)]]){
+        if(free(x,y)){clone.x=x;clone.y=y;found=true;break}
+      }
+    }
+    if(!found){msg('No space for a duplicate within the canvas coordinate limits.');return}
+    // Internal subgraph wiring is part of the node. External wires are not
+    // duplicated; silently attaching them would violate one-input contracts.
+    graph.nodes.push(clone);clearSelection();selected={kind:'node',id:clone.id};mark();render();inspector();centerNode(clone)
+  }
+  function editNodeFromMenu(n,field=null,keepMulti=false){
+    if(!nodeBy(n.id))return;
+    if(!keepMulti)multi.clear();
+    selected={kind:'node',id:n.id};pending=null;render();inspector();
+    if(field==='label')el('graph-inspector-content').querySelector('label input')?.focus();
+    if(field==='group')el('graph-inspector-content').querySelector('[data-group-name]')?.focus();
+  }
+  function closeContext(restoreFocus=false){
+    const target=contextNode;contextNode=null;
+    const menu=el('graph-context-menu');if(menu)menu.hidden=true;
+    if(target){const box=el('graph-node-'+target);box?.classList.remove('context-target');if(restoreFocus)box?.querySelector('.graph-node-head')?.focus()}
+  }
+  function contextMenu(e,n){
+    e.preventDefault();e.stopPropagation();
+    if(!graph||busy||gesture||!nodeBy(n.id))return;
+    closeContext();setPalette(false);contextNode=n.id;pending=null;
+    // The menu itself is the current editor. Do not leave an unrelated
+    // inspector or selected edge on screen; preserve an intentional multi-selection.
+    if(!multi.has(n.id)||multi.size<2){multi.clear();selected=null}
+    el('graph-inspector').hidden=true;
+    el('graph-nodes').querySelectorAll('.graph-node').forEach(box=>box.classList.toggle('selected',multi.has(box.dataset.node)));
+    el('graph-nodes').querySelectorAll('.graph-port.pending,.graph-port.incompatible').forEach(p=>p.classList.remove('pending','incompatible'));
+    drawEdges();
+    el('graph-node-'+n.id)?.classList.add('context-target');
+    const menu=el('graph-context-menu');menu.replaceChildren();menu.hidden=false;
+    const heading=make('div',n.label,'context-heading');heading.setAttribute('role','presentation');menu.append(heading);
+    const boundary=n.kind.startsWith('boundary_');
+    const action=(label,fn,disabled=false,danger=false)=>{
+      const b=button(label,()=>{closeContext();fn()},danger?'danger-action':'subtle');
+      b.setAttribute('role','menuitem');b.disabled=disabled;menu.append(b)
+    };
+    const sep=()=>{const line=make('div',null,'context-separator');line.setAttribute('role','separator');menu.append(line)};
+    if(n.kind==='subgraph')action('Open subgraph',()=>openSubgraph(n));
+    action(boundary?'Inspect interface':'Edit node',()=>editNodeFromMenu(n));
+    if(!boundary)action('Rename',()=>editNodeFromMenu(n,'label'));
+    action('Center in canvas',()=>centerNode(n));
+    if(!boundary){sep();action('Duplicate node',()=>duplicateNode(n));
+      const keep=multi.size>1&&multi.has(n.id);
+      action(keep?'Group selected nodes':'Group into subgraph',()=>editNodeFromMenu(n,'group',keep))
+    }
+    sep();
+    const hasIn=graph.edges.some(x=>x.to.node===n.id),hasOut=graph.edges.some(x=>x.from.node===n.id);
+    action('Disconnect inputs',()=>disconnectNode(n,'in'),!hasIn);
+    action('Disconnect outputs',()=>disconnectNode(n,'out'),!hasOut);
+    action('Disconnect all',()=>disconnectNode(n,'all'),!hasIn&&!hasOut);
+    if(!boundary){sep();action('Delete node',()=>{if(n.kind!=='subgraph'||confirm('Delete this subgraph and all its inner nodes from the draft?'))removeNode(n)},false,true)}
+    const editor=document.querySelector('.graph-editor'),r=editor.getBoundingClientRect(),target=el('graph-node-'+n.id).getBoundingClientRect();
+    const x=(e.type==='keydown'?target.left+20:e.clientX)-r.left,y=(e.type==='keydown'?target.top+20:e.clientY)-r.top;
+    menu.style.left=Math.max(6,Math.min(x,editor.clientWidth-menu.offsetWidth-6))+'px';
+    menu.style.top=Math.max(6,Math.min(y,editor.clientHeight-menu.offsetHeight-6))+'px';
+    menu.querySelector('button:not(:disabled)')?.focus({preventScroll:true})
+  }
   function render(){
     if(!graph)return;
-    const container=el('graph-nodes');container.replaceChildren();
+    closeContext();const container=el('graph-nodes');container.replaceChildren();
     for(const n of graph.nodes){
       const box=make('article',null,'graph-node '+n.kind+((selected?.kind==='node'&&selected.id===n.id)||multi.has(n.id)?' selected':''));
       box.id='graph-node-'+n.id;box.dataset.node=n.id;box.style.left=n.x+'px';box.style.top=n.y+'px';
       const h=make('div',null,'graph-node-head');h.append(make('span',n.kind==='subgraph'?'Subgraph · '+(n.graph.nodes.length-2)+' nodes':n.kind.startsWith('boundary_')?'Interface':n.kind==='core'?coreCatalog[n.operation]?.category||'Core':catalog[n.definition_id]?.category||legacy[n.kind]?.category||'Python','graph-node-kind'),make('strong',n.label+(n.kind==='core'&&n.params.implementation?' · '+n.params.implementation:'')));
-      h.onpointerdown=e=>drag(e,n,box);
+      h.onpointerdown=e=>drag(e,n,box);h.tabIndex=0;h.setAttribute('aria-label',n.label+' node actions');
+      box.oncontextmenu=e=>contextMenu(e,n);
+      h.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))contextMenu(e,n);else if(e.key==='Enter'||e.key===' '){e.preventDefault();editNodeFromMenu(n)}};
       const list=make('div',null,'graph-port-list');
       for(const dir of ['in','out'])for(const [port,type] of Object.entries(portMap(n,dir))){
         const b=button((dir==='out'?type+' · '+port:port+' · '+type),()=>dir==='out'?outputClick(n,port):inputClick(n,port),'graph-port');
@@ -356,7 +451,7 @@ window.NodeTorch=(()=>{
     finally{busy=false;lockEditor(false)}
   }
   function groupControls(box,defaultName='Subgraph'){
-    const name=input('Subgraph name',defaultName,()=>{});box.append(name,button('Group into subgraph',()=>groupSelected(name.querySelector('input').value),'primary'))
+    const name=input('Subgraph name',defaultName,()=>{});name.querySelector('input').dataset.groupName='true';box.append(name,button('Group into subgraph',()=>groupSelected(name.querySelector('input').value),'primary'))
   }
   function coreFields(box,n){
     const spec=coreCatalog[n.operation]||{},p=n.params;
@@ -493,8 +588,9 @@ window.NodeTorch=(()=>{
         box.append(row)
       }
     }
-    const remove=button('Remove node',()=>{for(const k of invalidFields.keys())if(k.startsWith(trail.map(x=>x.id).join('/')+'/'+n.id+':'))invalidFields.delete(k);graph.nodes=graph.nodes.filter(x=>x.id!==n.id);graph.edges=graph.edges.filter(e=>e.from.node!==n.id&&e.to.node!==n.id);selected=null;pending=null;mark();render();inspector()},'subtle danger-action');
-    box.append(make('p','ID: '+n.id,'small muted'),remove);if(n.kind!=='subgraph'){groupControls(box,n.label)}
+    const remove=button('Remove node',()=>{if(n.kind!=='subgraph'||confirm('Delete this subgraph and all its inner nodes from the draft?'))removeNode(n)},'subtle danger-action');
+    box.append(make('p','ID: '+n.id,'small muted'),remove);groupControls(box,n.label)
+
   }
   async function save(){
     if(!dirty||busy||!enabled||invalidFields.size)return;
@@ -507,6 +603,25 @@ window.NodeTorch=(()=>{
     finally{busy=false;lockEditor(false)}
   }
   function replaceDraft(d){rootGraph=copy(d);graph=rootGraph;trail=[];refreshCatalog();palette();clearSelection();invalidFields.clear();el('graph-name').value=rootGraph.name;mark();render();inspector();breadcrumb();fit()}
+  document.addEventListener('pointerdown',e=>{if(contextNode&&!e.target.closest('#graph-context-menu'))closeContext()},true);
+  document.addEventListener('keydown',e=>{
+    if(!contextNode||el('graph-context-menu').hidden)return;
+    const menu=el('graph-context-menu'),items=[...menu.querySelectorAll('button:not(:disabled)')];
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeContext(true);return}
+    if(!['ArrowDown','ArrowUp','Home','End','Tab'].includes(e.key))return;
+    e.preventDefault();e.stopPropagation();
+    const i=items.indexOf(document.activeElement);
+    const next=e.key==='Home'?0:e.key==='End'?items.length-1:e.key==='ArrowUp'||(e.key==='Tab'&&e.shiftKey)?(i-1+items.length)%items.length:(i+1)%items.length;
+    items[next]?.focus()
+  },true);
+  function resize(){
+    closeContext();
+    if(!openNow()||!graph)return;
+    const w=el('graph-scroll').clientWidth,h=el('graph-scroll').clientHeight;
+    if(!w||!h)return;
+    if(viewportSize&&!gesture){panX+=(w-viewportSize.w)/2;panY+=(h-viewportSize.h)/2}
+    viewportSize={w,h};canvasSize();drawEdges()
+  }
   el('graph-run').onclick=()=>executeGraph(true);el('graph-preflight').onclick=()=>executeGraph(false);
   el('graph-zoom-in').onclick=()=>changeZoom(zoom*1.25);
   el('graph-zoom-out').onclick=()=>changeZoom(zoom/1.25);
@@ -562,8 +677,9 @@ window.NodeTorch=(()=>{
     }catch(err){msg(err.message)}
   };
   el('graph-export').onclick=()=>{if(!graph)return;if(invalidFields.size){msg('Fix invalid fields before exporting; invalid JSON cannot be represented in a workflow.');return}const u=URL.createObjectURL(new Blob([JSON.stringify(rootGraph,null,2)],{type:'application/json'})),a=make('a');a.href=u;a.download='nodetorch-workflow.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
-  window.addEventListener('resize',()=>{if(openNow()&&graph){canvasSize();drawEdges()}});
+  window.addEventListener('resize',resize);
+  if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(resize);observer.observe(viewport)};
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
   refresh(true).catch(e=>{el('graph-mode-status').textContent=e.message});
-  return {enabled:()=>enabled,open,refresh};
+  return {enabled:()=>enabled,open,refresh,closeContext,resize};
 })();

@@ -68,13 +68,24 @@ def test_drawers_drag_to_workspace_edge_without_overlap():
                 page.mouse.up()
 
             main = box("main")
-            dock = box(".workspace-dock")
+            assert page.locator(".workspace-dock").count()==0
+            assert_near(main["y"],0)
+            expanded=box(".sidebar")
+            page.locator("#sidebar-toggle").click()
+            assert_near(box(".sidebar")["width"],64)
+            assert box("main")["width"]>main["width"]+150
+            assert page.locator("#agent-toggle").is_visible() and page.locator("#log-toggle").is_visible()
+            assert page.locator('nav [data-page=network] .nav-icon').is_visible()
+            assert not page.locator('nav [data-page=network] .nav-label').is_visible()
+            page.locator("#sidebar-toggle").click()
+            assert_near(box(".sidebar")["width"],expanded["width"])
+            assert_near(box("main")["width"],main["width"])
             open_drawer("agent")
             drag("agent", x=main["x"])
             agent = box("#agent-drawer")
             assert_near(agent["x"], main["x"])
             assert_near(agent["width"], main["width"])
-            assert_near(agent["y"], dock["y"]+dock["height"])
+            assert_near(agent["y"], main["y"])
             assert page.locator("#log-toggle").is_visible()
             # Open log without closing the agent; two adjacent panes, still
             # bounded to the actual workspace, not the sidebar or page dock.
@@ -88,6 +99,12 @@ def test_drawers_drag_to_workspace_edge_without_overlap():
             agent, log = box("#agent-drawer"), box("#log-drawer")
             assert agent["width"] >= 278
             assert_near(agent["x"]+agent["width"], log["x"])
+            # The compact icon rail remains reachable with both panes open.
+            page.locator("#sidebar-toggle").click()
+            assert_near(box(".sidebar")["width"],64)
+            assert box("#agent-drawer")["x"]>=box("main")["x"]-2
+            assert_near(box("#agent-drawer")["x"]+box("#agent-drawer")["width"],box("#log-drawer")["x"])
+            page.locator("#sidebar-toggle").click()
             close_drawer("agent")
             assert page.locator("#log-drawer").get_attribute("aria-hidden") == "false"
             drag("log", x=main["x"])
@@ -121,6 +138,13 @@ def test_drawers_drag_to_workspace_edge_without_overlap():
             page.keyboard.press("Escape")
             assert page.locator("#log-drawer").get_attribute("aria-hidden") == "true"
             assert page.locator("#agent-drawer").get_attribute("aria-hidden") == "false"
+            # Persist an explicit compact preference, then reopen after reload.
+            page.locator("#sidebar-toggle").click()
+            assert_near(box(".sidebar")["width"],64)
+            page.reload()
+            page.wait_for_function("document.querySelector('.layout').classList.contains('sidebar-compact')")
+            assert_near(box(".sidebar")["width"],64)
+            assert page.locator("#agent-toggle").is_visible()
             assert not failures, failures
         finally:
             browser.close()
