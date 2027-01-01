@@ -5126,6 +5126,7 @@ function showCustomNode(row){
 async function loadCustomNodes(){
   if(customBusy)return;
   const r=await api('/api/custom-nodes');
+  if(customSelected&&!customDirty&&!(r.packages||[]).some(x=>x.package===customSelected.package))showCustomNode(null);
   const box=$('custom-list');box.replaceChildren();
   for(const entry of r.packages||[]){
     const b=document.createElement('button');b.type='button';b.className='custom-package-row';
@@ -5149,7 +5150,7 @@ $('custom-file').addEventListener('change',()=>{
 $('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;$('custom-export').disabled=true;updateCustomApprovals();customStatus('Unsaved draft')});
 async function customAction(fn){
   if(customBusy)return;customBusy=true;
-  const controls=['custom-create','custom-save','custom-refresh','custom-test','custom-export','custom-approve','custom-revoke'];
+  const controls=['custom-create','custom-save','custom-refresh','custom-test','custom-export','custom-approve','custom-revoke','custom-delete'];
   controls.forEach(id=>$(id).disabled=true);
   try{await fn()}catch(e){customStatus(e.message)}finally{
     customBusy=false;controls.forEach(id=>$(id).disabled=false);
@@ -5190,6 +5191,7 @@ $('custom-export').addEventListener('click',()=>customAction(async()=>{
 function updateCustomApprovals(){
   $('custom-approve').disabled=customBusy||customDirty||!customSelected||!!customSelected.error||customSelected.trusted;
   $('custom-revoke').disabled=customBusy||customDirty||!customSelected?.trusted;
+  $('custom-delete').disabled=customBusy||customDirty||!customSelected?.digest;
 }
 let pendingCustomReview=null;
 const customApprovalRoute='/api/operator/custom-node-approval';
@@ -5214,6 +5216,28 @@ $('custom-revoke').onclick=()=>customAction(async()=>{
   const {package:pkg,digest}=customSelected;
   await api(customApprovalRoute,{action:'revoke',package:pkg,digest});
   showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(pkg)));customStatus('Approval revoked');window.NodeTorch?.refresh(true).catch(()=>{});
+});
+let pendingCustomDelete=null;
+$('custom-delete').onclick=()=>customAction(async()=>{
+  if(!customSelected?.digest||customDirty)return;
+  const {package:pkg,digest}=customSelected;
+  const result=await api(customApprovalRoute,{action:'delete-preview',package:pkg,digest});
+  pendingCustomDelete={package:pkg,digest,challenge:result.challenge};
+  $('custom-delete-summary').textContent='Permanently remove '+pkg+' and its local execution approval?';
+  const list=$('custom-delete-workflows');list.replaceChildren();
+  for(const workflow of result.workflows||[]){const li=document.createElement('li');li.textContent=workflow.name+' — '+workflow.nodes.map(n=>n.label+' ('+n.id+')').join(', ');list.append(li)}
+  if(!list.children.length){const li=document.createElement('li');li.textContent='No saved workflow references found.';list.append(li)}
+  $('custom-delete-blockers').textContent=(result.blockers||[]).join(' · ');
+  $('custom-delete-confirm').disabled=!!result.blockers?.length;
+  $('custom-delete-dialog').showModal();
+});
+$('custom-delete-cancel').onclick=()=>{$('custom-delete-dialog').close();pendingCustomDelete=null};
+$('custom-delete-confirm').onclick=()=>customAction(async()=>{
+  if(!pendingCustomDelete)return;
+  const reviewed=pendingCustomDelete;pendingCustomDelete=null;$('custom-delete-dialog').close();
+  await api(customApprovalRoute,{action:'delete',...reviewed,confirmed:true});
+  showCustomNode(null);customStatus('Deleted '+reviewed.package+'; saved workflows, data and models preserved.');
+  window.NodeTorch?.refresh(true).catch(()=>{});
 });
 let attentionState={tabs:{},counts:{}},attentionBusy=false;
 function attentionAction(row){

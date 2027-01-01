@@ -235,3 +235,9 @@ Python export of custom packages are future work. Workflow JSON preserves
 references; moving to a different TensorNets instance requires independently
 installing and trusting the exact corresponding package. No automatic plugin
 download, package manager or dependency resolution is implemented.
+
+## Delete a local package
+
+In Custom nodes select the package and click **Delete package**. Review all affected saved workflows, then confirm. Their pinned nodes remain visible but cannot execute until replaced or an exact revision is reinstalled and approved. Models, training data and the inert contract history are not deleted. Deletion is blocked while a running or queued graph operation still needs the package, or an example is executing. Package or reference changes invalidate the review.
+
+The terminal equivalent is `tns cn delete PACKAGE` (`--yes` explicitly confirms; `tns --json cn delete PACKAGE --yes` returns structured output). Start the local service first: the CLI needs the same live graph/job check as the panel. `tns custom-node request-delete PACKAGE --digest CURRENT_SHA` submits an operator review request only; the Agent cannot confirm it. All existing approvals for the deleted package are removed; reinstalling identical bytes requires a new approval.

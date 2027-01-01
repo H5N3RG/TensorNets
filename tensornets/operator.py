@@ -75,7 +75,7 @@ def emit(value,args,group=None,action=None,*,always_json=False):
         elif isinstance(value,dict) and ("manifest" in value or "files" in value or "error" in value):
             package_summary(value,detail=action=="inspect",source=getattr(args,"source",False))
         elif isinstance(value,dict):
-            print(_row(value,("package","passed","trusted","exported","filename")) or "Done")
+            print(_row(value,("package","passed","trusted","deleted","requested","exported","filename")) or "Done")
             if "outputs" in value:print("  Outputs: "+_value(json.dumps(value["outputs"],ensure_ascii=False),300))
         return
     if not isinstance(value,dict):

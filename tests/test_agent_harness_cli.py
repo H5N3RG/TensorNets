@@ -634,7 +634,7 @@ if __name__ == "__main__":
 
 
 def test_canonical_worker_aliases_and_compact_discovery():
-    assert len(agent_tns.list_commands()) == 81
+    assert len(agent_tns.list_commands()) == 82
     assert not agent_tns.classify_tns_command("tns graph mode on")["valid"]
     assert not agent_tns.classify_tns_command("tns graph mode off")["valid"]
     assert len(agent_tns.build_tns_index()) < 1000

@@ -74,8 +74,14 @@ def _graph_packages(packages):
 
 def _custom(packages,needed):
     out=[]
+    try:requests=sdk._read_state(state.ROOT,"custom-node-delete-requests.json")
+    except (ValueError,OSError):requests={}
     for row in packages:
         name=row["package"]
+        req=requests.get(name,{})
+        if isinstance(req,dict) and req.get("digest")==row.get("digest") and row.get("digest"):
+            out.append(_notice("custom-nodes","delete-request",name,"Agent requested deletion. Review affected saved workflows before confirming.",title=name,dismissible=True,attempt=str(req.get("requested_at"))+row["digest"]))
+            continue
         if row.get("error"):
             # Invalid, intentionally editable drafts are not requests for
             # operator intervention unless referenced by the current graph.

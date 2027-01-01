@@ -13,6 +13,8 @@ import math
 import os
 import re
 import stat
+import shutil
+import uuid
 import subprocess
 import sys
 import tempfile
@@ -111,7 +113,7 @@ def _directory(root, package=None, create=False):
         raise ValueError("Custom node package must not be a symlink")
     return path
 
-def snapshot(root, package):
+def snapshot(root, package, *, require_files=True):
     directory = _directory(root, package)
     if not directory.is_dir():
         raise ValueError("Custom node package is not installed")
@@ -138,7 +140,7 @@ def snapshot(root, package):
                 raise ValueError("Custom node package exceeds 4 MiB")
             files[p.relative_to(directory).as_posix()] = data
     for required in ("manifest.json", "node.py", "example.json"):
-        if required not in files:
+        if require_files and required not in files:
             raise ValueError("Missing required " + required)
     h = hashlib.sha256()
     for name, data in sorted(files.items()):
@@ -327,7 +329,10 @@ def discover(root):
         if len(rows)>=MAX_PACKAGES:break
         try:rows.append(inspect(root,path.name))
         except (ValueError,OSError,TypeError,KeyError,RecursionError,OverflowError) as ex:
-            rows.append({"package":path.name,"ready":False,"error":str(ex)[:250]})
+            row={"package":path.name,"ready":False,"error":str(ex)[:250]}
+            try:row["digest"]=snapshot(root,path.name,require_files=False)[1]
+            except (ValueError,OSError):pass
+            rows.append(row)
     return rows
 
 def scaffold(root,package,role="operation"):
@@ -468,11 +473,11 @@ def _save(root,package,name,content,expected):
     return draft(root,package)
 
 def draft(root,package):
-    files,digest=snapshot(root,package)
+    files,digest=snapshot(root,package,require_files=False)
     try:return inspect(root,package,include_files=True)
     except (ValueError,OSError,TypeError,KeyError,RecursionError,OverflowError) as ex:
         return {"package":package,"digest":digest,"trusted":False,"ready":False,"error":str(ex)[:250],
-                "files":{name:files[name].decode("utf-8") for name in ("manifest.json","node.py","example.json")}}
+                "files":{name:files.get(name,b"").decode("utf-8",errors="replace") for name in ("manifest.json","node.py","example.json")}}
 
 def review_package(root,package):
     files,digest,spec=load_package(root,package)
@@ -527,7 +532,80 @@ def _verified(root,package,digest):
     if missing:raise ValueError("Install missing dependencies manually: "+", ".join(missing))
     return files,spec
 
+@contextmanager
+def package_execution_guard(root, package, *, exclusive=False):
+    path=_state(root,"custom-node-execution-"+slug(package)+".lock")
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try:
+        try:fcntl.flock(fd,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+        except BlockingIOError as ex:raise ValueError("Package is executing or being deleted; retry when it is idle") from ex
+        yield
+    finally:os.close(fd)
+
+
+def delete_request(root,package,digest):
+    with _mutation(root):
+        if snapshot(root,package,require_files=False)[1]!=digest:raise ValueError("Package changed; review its current revision")
+        requests=_read_state(root,"custom-node-delete-requests.json")
+        if requests.get(package,{}).get("digest")!=digest:
+            requests[package]={"digest":digest,"requested_at":time.time()}
+            _atomic(_state(root,"custom-node-delete-requests.json"),_json(requests))
+    return {"package":package,"digest":digest,"requested":True,"message":"Deletion requested; the panel operator must review and confirm the affected workflows."}
+
+
+def deletion_digest(root,package):
+    return snapshot(root,package,require_files=False)[1]
+
+
+def delete_package(root,package,digest):
+    """Remove only a reviewed local package. Live graph checks belong to the operator API."""
+    with _mutation(root),package_execution_guard(root,package,exclusive=True):
+        directory=_directory(root,package)
+        if not directory.is_dir():raise ValueError("Custom node package is not installed")
+        before=directory.lstat()
+        if deletion_digest(root,package)!=digest:raise ValueError("Package changed; reload before deleting")
+        # Even excluded caches and VCS metadata must be ordinary files/directories.
+        for parent,dirs,files in os.walk(directory,followlinks=False):
+            for name in dirs+files:
+                mode=(Path(parent)/name).lstat().st_mode
+                if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                    raise ValueError("Unsafe package contents; remove symlinks or special files manually")
+        after=directory.lstat()
+        if (before.st_dev,before.st_ino)!=(after.st_dev,after.st_ino) or not stat.S_ISDIR(after.st_mode):
+            raise ValueError("Package changed; reload before deleting")
+        # Preserve its inert type contract before removing the source. Never erase
+        # old contracts: saved graphs may still need them to open and be repaired.
+        try:
+            row=inspect(root,package);history=_archived(root)
+            if row["operation"] not in history:
+                if len(history)>=MAX_CONTRACTS:raise ValueError("Custom-node history is full; cannot safely archive this contract")
+                history[row["operation"]]={"digest":row["digest"],"manifest":row["manifest"]}
+                _atomic(_state(root,"custom-node-contracts.json"),_json(history,8*1024**2))
+        except (ValueError,TypeError,KeyError) as ex:
+            # Invalid drafts have no valid contract to archive; valid packages
+            # must not silently lose their history on a storage/limit error.
+            try:load_package(root,package)
+            except (ValueError,TypeError,KeyError):pass
+            else:raise ex
+        for name in ("custom-node-trust.json","custom-node-review-declined.json","custom-node-delete-requests.json"):
+            entries=_read_state(root,name);entries.pop(package,None)
+            _atomic(_state(root,name),_json(entries))
+        # Rename out of the discovery namespace before recursive cleanup. The
+        # descriptor-based rmtree implementation does not follow symlink races.
+        if not shutil.rmtree.avoids_symlink_attacks:raise RuntimeError("Safe recursive deletion is unavailable on this platform")
+        staged=directory.with_name(".deleted-"+uuid.uuid4().hex)
+        os.rename(directory,staged)
+        shutil.rmtree(staged)
+    return {"package":package,"digest":digest,"deleted":True}
+
+
 def execute(root,package,digest,inputs,params,context,check_stop=lambda:None,*,service_callback=None,planned_parameters=None):
+    with package_execution_guard(root,package):
+        return _execute(root,package,digest,inputs,params,context,check_stop,service_callback=service_callback,planned_parameters=planned_parameters)
+
+
+def _execute(root,package,digest,inputs,params,context,check_stop=lambda:None,*,service_callback=None,planned_parameters=None):
     check_stop()
     files,spec=_verified(root,package,digest)
     _validate_inputs(spec,inputs)
@@ -719,6 +797,27 @@ def cli(args):
                 with contextlib.redirect_stdout(sys.stderr):operator.review_summary(reviewed)
                 operator.confirm("Approve this exact package revision?")
             result=authorize(root,args.package,reviewed["digest"])
+    elif action=="request-delete":result=delete_request(root,args.package,args.digest)
+    elif action=="delete":
+        import cli as app_cli
+        import urllib.error
+        cfg=config.load();endpoint=app_cli._live_local_config(cfg)
+        if endpoint is None:raise ValueError("Start TensorNets before deleting a package so saved workflows and running jobs can be checked")
+        url,token=endpoint;route="/api/operator/custom-node-approval"
+        def call(payload):
+            try:return app_cli._cli_coord_request(url,token,"POST",route,payload)
+            except urllib.error.HTTPError as ex:
+                try:message=json.loads(ex.read()).get("error",str(ex))
+                except (ValueError,TypeError):message=str(ex)
+                raise ValueError(message) from ex
+        digest=deletion_digest(root,args.package)
+        preview=call({"action":"delete-preview","package":args.package,"digest":digest})
+        if preview["blockers"]:raise ValueError("; ".join(preview["blockers"]))
+        if not args.yes:
+            print("Delete package "+args.package+"? Its source and approval will be removed; models, data and workflows remain.",file=sys.stderr)
+            for workflow in preview["workflows"]:print("  Affected workflow: "+workflow["name"]+" ("+str(len(workflow["nodes"]))+" pinned nodes)",file=sys.stderr)
+            operator.confirm("Delete the reviewed package revision?")
+        result=call({"action":"delete","package":args.package,"digest":digest,"challenge":preview["challenge"],"confirmed":True})
     elif action=="revoke":
         revoke(root,args.package);result={"package":args.package,"trusted":False}
     elif action=="test":result=test_package(root,args.package)
@@ -730,9 +829,9 @@ def cli(args):
     operator.emit(result,args,"custom-node",action);return 0
 
 def add_cli(sub):
-    parser=sub.add_parser("custom-node",aliases=["cn"],help="Local custom packages: list, inspect, scaffold, fork, approve, revoke and export")
+    parser=sub.add_parser("custom-node",aliases=["cn"],help="Local custom packages: list, inspect, scaffold, fork, approve, revoke, delete and export")
     actions=parser.add_subparsers(dest="custom_action",required=True)
-    for command in ("list","scaffold","fork","inspect","save","trust","revoke","test","export"):
+    for command in ("list","scaffold","fork","inspect","save","trust","revoke","delete","request-delete","test","export"):
         p=actions.add_parser(command,aliases={"trust":["approve"],"list":["ls"]}.get(command,[]));p.set_defaults(func=cli)
         mode=p.add_mutually_exclusive_group()
         mode.add_argument("--json",dest="output_mode",action="store_const",const="json",help="Complete JSON")
@@ -750,6 +849,8 @@ def add_cli(sub):
             p.add_argument("--digest",required=True)
             p.add_argument("--content",required=True)
         if command=="inspect":p.add_argument("--source",action="store_true",help="Show editable source files in light mode")
+        if command=="request-delete":p.add_argument("--digest",required=True)
+        if command=="delete":p.add_argument("-y","--yes",action="store_true",help="Confirm deletion of this package and its current affected workflow references")
         if command=="trust":
             choice=p.add_mutually_exclusive_group()
             choice.add_argument("--sha256",help="Legacy explicit reviewed digest")

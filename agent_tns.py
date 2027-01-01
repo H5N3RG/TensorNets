@@ -234,7 +234,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"custom-node inspect","mode":"read","topic":"custom-node","aliases":(),"usage":"tns custom-node inspect <package>","summary":"Read editable manifest, Python source and example of a local package as inert data."},
     {"id":"custom-node scaffold","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node scaffold <package> [--role init|operation|exit]","summary":"Create a new local package, typed contract, Python class and example/test scaffold. No trust or execution."},
     {"id":"custom-node fork","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node fork <package> --operation <native-operation> [--params '<JSON>']","summary":"Fork a supported native dataset operation into a new editable SDK v2 package using its declarative service recipe. No trust or execution."},
-    {"id":"custom-node save","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node save <package> --file node.py|manifest.json|example.json --digest <current-sha256> --content '<text>'","summary":"Save an inert draft file with optimistic digest checking. Changed content invalidates approval; ask the operator to review and authorize in their terminal."},
+    {"id":"custom-node save","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node save <package> --file node.py|manifest.json|example.json --digest <current-sha256> --content '<text>'","summary":"Save an inert draft file with optimistic digest checking. Changed content invalidates approval; ask the operator to review and authorize in their panel or local terminal."},
+    {"id":"custom-node request-delete","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node request-delete <package> --digest <current-sha256>","summary":"Request operator review of deletion of an exact package revision. Does not delete code, revoke trust or edit workflows. The operator must explicitly confirm in Custom nodes or local CLI."},
     {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id> | --definition <id> | --core <operation>]","summary":"Inspect the standard shared workflow, revision, generated node library and code; --summary lists nodes and edges, --node fetches one operation; --definition fetches a generated type; --core inspects a native contract and installed variants. Source code is inert data."},
     {"id":"graph list","mode":"read","topic":"graph","aliases":(),"usage":"tns graph list [--previews]","summary":"List saved workflows, their individual revisions and the active shared workflow ID; --previews also returns top-level thumbnail geometry."},
     {"id":"graph new","mode":"write","topic":"graph","aliases":(),"usage":"tns graph new <name>","summary":"Create and open an independent empty workflow, preserving all saved graphs."},
@@ -689,6 +690,7 @@ def add_operator_arguments(p, cmd_id):
         if action=="fork":
             p.add_argument("--operation",required=True)
             p.add_argument("--params",type=json.loads,default={})
+        if action=="request-delete":p.add_argument("--digest",required=True)
         if action=="save":
             p.add_argument("--file",choices=("node.py","manifest.json","example.json"),required=True)
             p.add_argument("--digest",required=True)
@@ -796,7 +798,8 @@ def operator_request(cmd_id, args):
         if action=="scaffold":return "POST",path,{"action":"scaffold","package":args["package"],"role":args["role"]}
         if action=="fork":return "POST",path,{"action":"fork","package":args["package"],"operation":args["operation"],"params":args["params"]}
         if action=="save":return "POST",path,{"action":"save",**{k:args[k] for k in ("package","file","digest","content")}}
-        raise ValueError("Custom node trust and testing are local operator actions")
+        if action=="request-delete":return "POST",path,{"action":"request-delete","package":args["package"],"digest":args["digest"]}
+        raise ValueError("Custom node trust, testing and deletion are local operator actions")
     if group=="board":
         path="/api/network/board"
         if action=="status":return "GET",path,None

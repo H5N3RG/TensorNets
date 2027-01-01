@@ -119,9 +119,10 @@ tns custom-node inspect my-node
 tns approve my-node
 tns custom-node test my-node
 tns custom-node revoke my-node
+tns cn delete my-node # review affected workflows and confirm
 ```
 
-The Custom nodes workspace also offers **Review & approve** and **Revoke approval** to the panel operator. The Agent can create or edit packages, but cannot approve their execution. Trusted revisions appear in the existing Graph Node library. The source/digest
+The Custom nodes workspace also offers **Review & approve**, **Revoke approval** and **Delete package** to the panel operator. Deletion preserves saved workflows, historical typed contracts, models and data, warns about pinned references, and is blocked if a running or queued graph node still needs the package. The Agent may request operator review with `custom-node request-delete PACKAGE --digest CURRENT_SHA`, but cannot delete packages itself. The Agent can create or edit packages, but cannot approve their execution. Trusted revisions appear in the existing Graph Node library. The source/digest
 must still match at preflight and execution. Remote workflow imports cannot
 install or grant trust, and changed code requires renewed local authorization.
 **Approved Python runs with your ordinary OS-user permissions**; a separate
