@@ -6,6 +6,8 @@
 
 <br clear="right" />
 
+![TensorNets graph workspace with the Agent and Job manager](docs/screenshots/graph-agent-jobs.png)
+
 The current working scope is causal language models, including supervised fine-tuning, continued pretraining, LoRA and independently trained FlexOlmo experts. The graph and library design is intended to accommodate other model families in future releases; it is not yet a general-purpose diffusion or multimodal training engine.
 
 ## Quick start
