@@ -175,15 +175,23 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
             expect(page.locator("#graph-palette-list button[data-core=tns-inference]")).to_be_visible()
             expect(page.locator("#graph-node-out [data-direction=out][data-port=artifact]")).to_be_visible()
             page.locator("#graph-palette-close").click()
-            page.locator("#graph-run").click()
+            before=client.get("/api/graph",headers=hdr).json["revision"]
+            page.locator("#graph-preflight").click()
+            expect(page.locator("#graph-preflight-report")).to_be_visible()
+            expect(page.locator("#graph-diag-count")).to_have_text("Blocked")
             expect(page.locator("#graph-status")).to_contain_text("Required input is not connected")
+            assert client.get("/api/graph",headers=hdr).json["revision"]==before
+            page.locator("#graph-preflight-close").click()
             expect(page.locator("#graph-node-train")).to_have_class(__import__("re").compile("invalid"))
             assert not state.jobs
-            page.locator("#graph-node-opt .graph-node-toggle").click()
-            expect(page.locator("#graph-inspector")).to_be_hidden()
+            page.locator("#graph-node-opt .graph-node-head strong").click()
+            expect(page.locator("#graph-inspector")).to_be_visible()
             expect(page.get_by_label("Implementation")).to_have_value("SGD")
             page.get_by_label("Implementation").select_option("AdamW")
             expect(page.get_by_label("lr",exact=True)).to_be_visible()
+            page.locator("#graph-node-opt .graph-node-toggle").click()
+            expect(page.locator("#graph-inspector")).to_be_hidden()
+            expect(page.get_by_label("Implementation")).to_have_value("AdamW")
             page.get_by_label("Implementation").select_option("SGD")
             page.get_by_label("lr",exact=True).fill("0.01")
             page.get_by_label("lr",exact=True).press("Tab")
@@ -194,6 +202,11 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
             page.locator('#graph-node-train [data-direction=in][data-port=tokens]').click()
             expect(page.locator(".graph-edge")).to_have_count(10)
             page.keyboard.press("Escape")
+            page.locator("#graph-preflight").click()
+            expect(page.locator("#graph-diag-count")).to_have_text("Ready")
+            assert not state.jobs
+            assert client.get("/api/graph",headers=hdr).json["revision"]==before
+            page.locator("#graph-preflight-close").click()
             page.locator("#graph-run").click()
             expect(page.locator("#graph-status")).to_contain_text("queued on graph-worker",timeout=12000)
             assert state.jobs["graph-worker"]["graph_recipe"]["optimizer"]["implementation"]=="SGD"

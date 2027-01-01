@@ -72,7 +72,7 @@ def response(doc, graph, *, view="full", node=None, definition=None, core_operat
     wid = doc["active"]
     info = {"enabled": doc["enabled"], "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
             "workflow_id": wid, "workflows": _list(doc, previews=view=="workflows"),
-            "execution_supported": True, "name": graph["name"],
+            "execution_supported": True, "export_formats":["json","python"], "name": graph["name"],
             "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
     if view in ("status", "workflows"):
         return info
@@ -134,11 +134,74 @@ def _delete(d, view):
         return server_auth.json_response({**result,"deleted":wid})
 
 
+def _workflow_attachment(graph, format):
+    from workflow_export import bundle
+    f,name,mime=bundle(graph,format)
+    try:
+        result=send_file(f,as_attachment=True,download_name=name,mimetype=mime,max_age=0)
+        result.headers["Cache-Control"]="no-store"
+        return result
+    except BaseException:
+        f.close()
+        raise
+
+
+def _saved_export():
+    wid=request.args.get("workflow")
+    revision=request.args.get("revision")
+    format=request.args.get("format")
+    if not wid or not revision or not format:
+        raise ValueError("Saved export requires the workflow ID, revision and export format")
+    # Read a consistent snapshot of this exact saved workflow. Building the
+    # attachment outside the lock cannot observe subsequent edits/deletion.
+    with state.lock:
+        doc=_read()
+        if wid not in doc["workflows"]:raise ValueError("Unknown workflow ID")
+        graph=nodetorch.validate(doc["workflows"][wid])[0]
+        expected=_revision(wid,graph)
+        if revision!=expected:
+            return server_auth.json_response({"error":"Workflow changed; reload its current revision before exporting","revision":expected},code=409)
+    return _workflow_attachment(graph,format)
+
+
+def _edit_saved(d, view):
+    """CAS-safe per-card rename or independent copy of a saved workflow."""
+    if set(d)!={"action","id","revision","name"} or not isinstance(d["id"],str) or not isinstance(d["revision"],str):
+        raise ValueError("Saved workflow rename/copy requires ID, revision and name")
+    wid=d["id"]
+    with state.lock:
+        doc=_read()
+        if not doc["enabled"]:
+            return server_auth.json_response({"error":"Enable Graph Mode in Settings first"},code=409)
+        if wid not in doc["workflows"]:
+            raise ValueError("Unknown workflow ID")
+        target=nodetorch.validate(doc["workflows"][wid])[0]
+        rev=_revision(wid,target)
+        if d["revision"]!=rev:
+            return server_auth.json_response({"error":"Workflow changed; reload its current revision before modifying it","revision":rev},code=409)
+        changed,_=nodetorch.apply(target,[{"op":"rename","name":d["name"]}])
+        if d["action"]=="rename_workflow":
+            doc["workflows"][wid]=changed
+            extra={"renamed":wid}
+        else:
+            doc["active"]="workflow-"+uuid.uuid4().hex
+            doc["workflows"][doc["active"]]=changed
+            extra={"copied_from":wid}
+        if len(json.dumps(doc,ensure_ascii=False,indent=2).encode())>MAX_WORKSPACE_BYTES:
+            raise ValueError("Graph workspace exceeds storage limit")
+        graph=nodetorch.validate(doc["workflows"][doc["active"]])[0]
+        result=response(doc,graph,view=view)
+        atomic_json(path(),doc)
+        return server_auth.json_response({**result,**extra})
+
+
 def api():
     err = server_auth._require_api_token()
     if err:
         return err
     try:
+        if request.method=="GET" and request.args.get("view")=="export":
+            return _saved_export()
         if request.method=="GET" and request.args.get("view") in ("run","download"):
             with state.lock:
                 doc=_read();wid=request.args.get("workflow",doc["active"])
@@ -165,6 +228,12 @@ def api():
             if request.content_length is not None and request.content_length > 5 * 1024**2:
                 return server_auth.json_response({"error":"Graph request too large"},code=413)
             d=request.get_json(force=True)
+            if isinstance(d,dict) and d.get("action")=="export":
+                if set(d)!={"action","graph","format"}:
+                    raise ValueError("Draft export requires graph and export format")
+                return _workflow_attachment(d["graph"],d["format"])
+            if isinstance(d,dict) and d.get("action") in ("rename_workflow","copy_workflow"):
+                return _edit_saved(d,request.args.get("view","status"))
             if isinstance(d,dict) and d.get("action")=="playground":
                 if set(d)!={"action","workflow","event_id","node","params"} or not isinstance(d["params"],dict):
                     raise ValueError("Playground requires a completed graph node and sampling parameters")

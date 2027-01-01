@@ -1,5 +1,6 @@
 """Workflow gallery: real saved graph previews, tabs, creation and guarded deletion."""
 import os
+import json
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -43,7 +44,7 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
                 payload=route.request.post_data_json if route.request.method=="POST" else None
                 with client.application.test_client() as c:
                     r=c.open(u.path+("?"+u.query if u.query else ""),method=route.request.method,headers=hdr,json=payload)
-                    route.fulfill(status=r.status_code,content_type=r.content_type,body=r.get_data())
+                    route.fulfill(status=r.status_code,content_type=r.content_type,headers={k:v for k,v in r.headers.items() if k.lower()=="content-disposition"},body=r.get_data())
                     r.close()
             page.route("http://tns.test/**",serve);page.goto("http://tns.test/")
             toggle=page.locator("#graph-workflows-toggle");lib=page.locator("#graph-library-toggle")
@@ -52,7 +53,7 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
             page.locator("#graph-nav").click();expect(toggle).to_be_visible()
             assert toggle.evaluate("e=>e.previousElementSibling.id")=="graph-library-toggle"
             lib.click();expect(page.locator("#graph-palette")).to_be_visible()
-            assert page.locator("#graph-palette .graph-actions").count()==0
+            assert page.locator(".graph-actions").count()==0
             toggle.click();expect(drawer).to_be_visible();expect(page.locator("#graph-palette")).to_be_hidden()
             a=page.get_by_role("button",name="Open workflow Network training")
             b=page.get_by_role("button",name="Open workflow Experiment B")
@@ -64,6 +65,21 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
             box=drawer.bounding_box();sidebar=page.locator(".sidebar").bounding_box()
             assert abs(box["x"]-sidebar["x"]-sidebar["width"])<2
             page.screenshot(path=str(tmp_path/"workflow-gallery.png"))
+            # Export the saved inactive workflow without opening or changing it.
+            menu=page.locator("#graph-workflow-menu")
+            page.get_by_role("button",name="Actions for Network training").click()
+            expect(menu).to_be_visible()
+            with page.expect_download() as downloaded:
+                menu.get_by_role("menuitem",name="Export JSON").click()
+            exported=tmp_path/"network.json";downloaded.value.save_as(exported)
+            assert json.loads(exported.read_text())["edges"]==g["edges"]
+            assert client.get("/api/graph",headers=hdr).json["workflow_id"]==second
+            page.get_by_role("button",name="Actions for Experiment B").click()
+            with page.expect_download() as downloaded:
+                menu.get_by_role("menuitem",name="Export Python").click()
+            assert downloaded.value.suggested_filename.endswith(".py")
+            script=tmp_path/"workflow.py";downloaded.value.save_as(script)
+            assert "def build_workflow():" in script.read_text()
             a.click();expect(a).to_have_attribute("aria-current","true")
             expect(page.locator(".graph-node")).to_have_count(2)
             expect(drawer).to_be_visible()
@@ -93,6 +109,11 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
             expect(b).to_have_count(0)
             expect(page.locator(".graph-node")).to_have_count(1)
             expect(fresh.locator(".small")).to_contain_text("Unsaved draft")
+            page.get_by_role("button",name="Actions for Fresh canvas").click()
+            with page.expect_download() as downloaded:
+                menu.get_by_role("menuitem",name="Export JSON").click()
+            draftfile=tmp_path/"draft.json";downloaded.value.save_as(draftfile)
+            assert len(json.loads(draftfile.read_text())["nodes"])==1
             assert client.get("/api/graph",headers=hdr).json["node_count"]==0
             # Explicit confirmation of active draft deletion switches to A.
             page.once("dialog",lambda d:(decisions.append(d.message),d.accept()))
@@ -108,6 +129,28 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
             expect(page.locator(".graph-workflow-tab")).to_have_count(1)
             result=client.get("/api/graph",headers=hdr).json
             assert result["workflow_id"] not in (first,second,fresh_id) and result["node_count"]==0
+            # Header import creates another saved workflow instead of replacing.
+            with page.expect_file_chooser() as picker:page.get_by_role("button",name="Import workflow JSON").click()
+            picker.value.set_files(exported)
+            expect(page.get_by_role("button",name="Open workflow Network training")).to_have_attribute("aria-current","true")
+            expect(page.locator(".graph-node")).to_have_count(2)
+            result=client.get("/api/graph",headers=hdr).json
+            assert len(result["workflows"])==2 and result["workflow_id"]!=first
+            # Rename a different saved card without switching the active graph;
+            # copying a different card creates a new, distinct active graph.
+            imported_id=result["workflow_id"]
+            blank=next(w for w in result["workflows"] if w["id"]!=imported_id)
+            page.once("dialog",lambda d:d.accept("Renamed empty"))
+            page.get_by_role("button",name="Actions for "+blank["name"]).click()
+            menu.get_by_role("menuitem",name="Rename").click()
+            expect(page.get_by_role("button",name="Open workflow Renamed empty")).to_be_visible()
+            assert client.get("/api/graph",headers=hdr).json["workflow_id"]==imported_id
+            page.once("dialog",lambda d:d.accept("Copied empty"))
+            page.get_by_role("button",name="Actions for Renamed empty").click()
+            menu.get_by_role("menuitem",name="Save as copy").click()
+            expect(page.get_by_role("button",name="Open workflow Copied empty")).to_have_attribute("aria-current","true")
+            result=client.get("/api/graph",headers=hdr).json
+            assert len(result["workflows"])==3 and result["node_count"]==0 and result["workflow_id"] not in (blank["id"],imported_id)
             page.locator("nav [data-page=settings]").click();expect(toggle).to_be_hidden()
             assert not failures,failures
         finally:browser.close()

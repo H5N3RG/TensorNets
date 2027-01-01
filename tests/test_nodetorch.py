@@ -182,7 +182,8 @@ def test_settings_graph_browser(workspace, tmp_path):
         try:
             page = browser.new_page(viewport={"width":1700,"height":1000},accept_downloads=True)
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.on("dialog", lambda d: d.accept())
+            prompt_values=[]
+            page.on("dialog", lambda d: d.accept(prompt_values.pop(0)) if d.type=="prompt" and prompt_values else d.accept())
             page.add_init_script("localStorage.setItem('tn','isolated-graph-admin')")
             def serve(route):
                 u=urlparse(route.request.url)
@@ -192,7 +193,7 @@ def test_settings_graph_browser(workspace, tmp_path):
                     return route.fulfill(status=200,content_type=mime,body=(ROOT/u.path.lstrip("/")).read_bytes())
                 payload=route.request.post_data_json if route.request.method=="POST" else None
                 r=client.open(u.path+("?"+u.query if u.query else ""),method=route.request.method,headers=headers,json=payload)
-                return route.fulfill(status=r.status_code,content_type="application/json",body=r.get_data())
+                return route.fulfill(status=r.status_code,content_type=r.content_type,headers={k:v for k,v in r.headers.items() if k.lower()=="content-disposition"},body=r.get_data())
             page.route("http://tns.test/**",serve)
             page.goto("http://tns.test/")
             expect(page.locator("#graph-nav")).to_be_hidden()
@@ -323,9 +324,11 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator('#graph-palette-list button[data-kind=export_model]').click()
             expect(page.locator(".graph-node")).to_have_count(3)
             page.locator("#graph-workflows-toggle").click()
-            page.locator(".graph-actions > summary").click()
-            page.locator("#graph-name").fill("User workflow")
-            page.locator("#graph-save").click()
+            prompt_values.append("User workflow")
+            page.locator(".graph-workflow-more").first.click()
+            page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Rename").click()
+            page.locator(".graph-workflow-more").first.click()
+            page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Apply changes (Ctrl+S)").click()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
             current=client.get("/api/graph",headers=headers).json
             assert current["graph"]["name"]=="User workflow"
@@ -337,18 +340,23 @@ def test_settings_graph_browser(workspace, tmp_path):
             # Agent applies a change to the same graph. Clean canvas refreshes it.
             cmd="tns graph apply --revision "+current["revision"]+" --json "+shlex.quote(json.dumps([{"op":"rename","name":"Agent workflow"}]))
             server_agent._agent_tool_tns({"command":cmd})
-            expect(page.locator("#graph-name")).to_have_value("Agent workflow",timeout=12000)
+            expect(page.get_by_role("button",name="Open workflow Agent workflow")).to_be_visible(timeout=12000)
             # Dirty human draft cannot overwrite a concurrently saved edit.
-            page.locator("#graph-name").fill("Unsaved user draft")
+            prompt_values.append("Unsaved user draft")
+            page.locator(".graph-workflow-more").first.click()
+            page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Rename").click()
             newer=client.get("/api/graph",headers=headers).json
             client.post("/api/graph",headers=headers,json={"action":"apply","revision":newer["revision"],"operations":[{"op":"rename","name":"Agent revision 2"}]})
-            page.locator("#graph-save").click()
-            expect(page.locator("#graph-status")).to_contain_text("Workflow changed",timeout=8000)
+            page.locator(".graph-workflow-more").first.click()
+            page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Apply changes (Ctrl+S)").click()
+            expect(page.locator("#graph-status")).to_contain_text("changed",timeout=8000)
             assert client.get("/api/graph",headers=headers).json["name"]=="Agent revision 2"
-            page.locator("#graph-reload").click()
-            expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
-            with page.expect_download() as downloaded:page.locator("#graph-export").click()
-            assert downloaded.value.suggested_filename=="nodetorch-workflow.json"
+            page.locator(".graph-workflow-more").first.click()
+            page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Reload saved version").click()
+            expect(page.get_by_role("button",name="Open workflow Agent revision 2")).to_be_visible()
+            page.locator(".graph-workflow-more").first.click()
+            with page.expect_download() as downloaded:page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Export JSON").click()
+            assert downloaded.value.suggested_filename.endswith(".json")
             page.locator("#graph-workflows-close").click()
             page.keyboard.press("Escape")
             page.screenshot(path=str(tmp_path/"graph.png"))
@@ -363,8 +371,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator("#graph-nav").click()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
             page.locator("#graph-workflows-toggle").click()
-            page.locator(".graph-actions > summary").click()
-            expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
+            expect(page.get_by_role("button",name="Open workflow Agent revision 2")).to_be_visible()
             page.locator("#graph-workflows-close").click()
             expect(page.locator(".graph-node")).to_have_count(3)
             # Generate additional types through the agent, not a canned catalog.
@@ -446,9 +453,9 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.screenshot(path=str(tmp_path/"graph-subgraph.png"))
             page.locator("#graph-breadcrumb button").first.click()
             page.locator("#graph-workflows-toggle").click()
-            page.locator("#graph-add-workflow").click()
-            page.locator("#graph-new-name").fill("Copy with subgraph")
-            page.locator("#graph-save-as").click()
+            prompt_values.append("Copy with subgraph")
+            page.locator(".graph-workflow-card.active .graph-workflow-more").click()
+            page.locator("#graph-workflow-menu").get_by_role("menuitem",name="Save as copy").click()
             expect(page.locator("#graph-status")).to_contain_text("Copy with subgraph")
             assert len(client.get("/api/graph",headers=headers).json["workflows"])==3
             page.reload()

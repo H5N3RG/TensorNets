@@ -45,9 +45,12 @@ def test_inline_editors_and_persistence(workspace,tmp_path):
             left=page.locator("#graph-node-left");right=page.locator("#graph-node-right")
             inspector=page.locator("#graph-inspector")
             expect(left).to_be_visible()
-            # Selection alone never opens the old node sidebar.
+            # A compact node uses the right-hand editor; an expanded one
+            # never duplicates it.
             left.locator(".graph-node-head strong").click()
-            expect(inspector).to_be_hidden()
+            expect(inspector).to_be_visible()
+            expect(inspector.get_by_label("Label",exact=True)).to_have_value("Relay")
+            expect(inspector.get_by_label("Parameters (JSON)")).to_be_visible()
             expect(left.locator(".graph-inline-editor")).to_have_count(0)
             compact=left.bounding_box()
             before=page.locator(".graph-edge").get_attribute("d")
@@ -73,7 +76,10 @@ def test_inline_editors_and_persistence(workspace,tmp_path):
             params.fill("{bad");expect(params).to_have_attribute("aria-invalid","true")
             right.locator(".graph-node-toggle").click()
             expect(right.locator(".graph-inline-editor")).to_have_count(0)
+            expect(inspector).to_be_visible()
+            expect(inspector.get_by_label("Parameters (JSON)")).to_have_value("{bad")
             right.locator(".graph-node-toggle").click()
+            expect(inspector).to_be_hidden()
             expect(right.get_by_label("Parameters (JSON)")).to_have_value("{bad")
             right.get_by_label("Parameters (JSON)").fill('{"count": 4}')
             expect(right.get_by_label("Parameters (JSON)")).to_have_attribute("aria-invalid","false")
@@ -81,6 +87,8 @@ def test_inline_editors_and_persistence(workspace,tmp_path):
             # UI collapse state survives page reload, independent of graph revision.
             left.locator(".graph-node-toggle").click()
             expect(left.locator(".graph-inline-editor")).to_have_count(0)
+            expect(inspector).to_be_visible()
+            expect(inspector.get_by_label("Label",exact=True)).to_have_value("Relay Edited")
             page.keyboard.press("Control+s")
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
             saved=client.get("/api/graph",headers=hdr).json["graph"]

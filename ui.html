@@ -822,36 +822,36 @@
       </div>
     </aside>
     <aside id="graph-workflow-drawer" class="graph-library-drawer graph-workflow-drawer" aria-label="Workflows" aria-hidden="true" inert>
-      <div class="graph-library-head"><h3>Workflows</h3><div class="graph-workflow-head-actions"><button type="button" id="graph-add-workflow" class="subtle graph-workflow-add" aria-label="Add workflow" title="Add workflow" aria-expanded="false" aria-controls="graph-new-form">+</button><button type="button" id="graph-workflows-close" class="subtle" aria-label="Close workflows">×</button></div></div>
+      <div class="graph-library-head"><h3>Workflows</h3><div class="graph-workflow-head-actions"><button type="button" id="graph-add-workflow" class="subtle graph-workflow-add" aria-label="Add workflow" title="Add workflow" aria-expanded="false" aria-controls="graph-new-form">+</button><button type="button" id="graph-import" class="subtle" aria-label="Import workflow JSON" title="Import workflow JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button><button type="button" id="graph-workflows-close" class="subtle" aria-label="Close workflows">×</button></div></div>
       <div class="graph-library-body">
         <div id="graph-new-form" hidden>
           <label>New workflow name<input id="graph-new-name" maxlength="120" type="text" placeholder="Name"></label>
-          <div class="controls"><button id="graph-new-workflow" type="button" class="primary">Create</button><button id="graph-save-as" type="button" class="subtle">Save as copy</button></div>
+          <div class="controls"><button id="graph-new-workflow" type="button" class="primary">Create</button></div>
         </div>
-      <details class="graph-actions"><summary>Current workflow actions</summary>
-        <label>Workflow <input id="graph-name" maxlength="120" type="text" value="Untitled workflow" aria-label="Workflow name" disabled></label>
-        <div class="controls"><button id="graph-import" type="button" class="subtle">Import JSON</button><input id="graph-import-file" type="file" accept=".json,application/json" hidden><button id="graph-export" type="button" class="subtle">Export JSON</button><button id="graph-reload" type="button" class="subtle">Reload</button><button id="graph-save" type="button" class="primary" disabled>Apply graph</button></div>
-        <details class="graph-diagnostics"><summary>Validation <span id="graph-diag-count" class="pill">–</span></summary><div id="graph-diagnostic-list" class="small muted">Apply the graph to validate its structure.</div></details>
-        <button id="graph-preflight" type="button" class="subtle">Validate execution</button>
-        <p class="small muted">Drag a port onto another port or onto empty canvas for compatible node suggestions. Expand a node to edit parameters in place. Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Native operations run through the worker scheduler. Custom Python source remains design-only.</p>
-      </details>
+        <input id="graph-import-file" type="file" accept=".json,application/json" hidden>
         <p id="graph-workflow-status" class="small muted" role="status">Loading workflows…</p>
         <div id="graph-workflow-list" aria-label="Saved workflows"></div>
       </div>
+      <div id="graph-workflow-menu" class="graph-context-menu" role="menu" aria-label="Workflow actions" hidden></div>
     </aside>
     <div class="graph-canvas">
     <div id="graph-scroll" class="graph-scroll" aria-label="Node canvas" tabindex="0">
       <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
     </div>
-    <button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button>
+    <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button></div>
+    <div id="graph-preflight-report" class="graph-popover graph-preflight-report" hidden aria-label="Preflight report" role="region">
+      <div class="graph-popover-head"><h3>Preflight</h3><button type="button" id="graph-preflight-close" class="subtle" aria-label="Close preflight">×</button></div>
+      <span id="graph-diag-count" class="pill">Not checked</span>
+      <div id="graph-diagnostic-list" class="small muted" role="status">Check the current saved workflow or draft without starting a job.</div>
+    </div>
     <div id="graph-context-menu" class="graph-context-menu" role="menu" aria-label="Node actions" hidden></div>
     <div id="graph-wire-menu" class="graph-wire-menu graph-popover" role="dialog" hidden aria-labelledby="graph-wire-heading">
       <div class="graph-popover-head"><h3 id="graph-wire-heading">Compatible nodes</h3><button type="button" class="subtle" id="graph-wire-close" aria-label="Cancel connection">×</button></div>
       <input id="graph-wire-search" type="search" placeholder="Search compatible nodes" aria-label="Search compatible nodes" autocomplete="off">
       <div id="graph-wire-options"></div>
     </div>
-    <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Selection actions">
-      <div class="graph-popover-head"><h3>Selection actions</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close selection actions">×</button></div><div id="graph-inspector-content"></div>
+    <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Node editor">
+      <div class="graph-popover-head"><h3 id="graph-inspector-title">Node editor</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close node editor">×</button></div><div id="graph-inspector-content"></div>
     </div>
     <div class="graph-zoom"><button id="graph-zoom-out" type="button" class="subtle" aria-label="Zoom out">−</button><span id="graph-zoom-label">100%</span><button id="graph-zoom-in" type="button" class="subtle" aria-label="Zoom in">+</button><button id="graph-zoom-fit" type="button" class="subtle">Fit</button></div>
     <div id="graph-breadcrumb" class="graph-breadcrumb" hidden aria-label="Subgraph navigation"></div>

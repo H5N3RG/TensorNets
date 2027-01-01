@@ -25,7 +25,6 @@
 .graph-editor.library-open #graph-palette,.graph-editor.workflows-open #graph-workflow-drawer{transform:translateX(0);opacity:1;visibility:visible;pointer-events:auto}
 .graph-library-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;padding:16px 14px 12px;border-bottom:1px solid var(--line)}
 .graph-library-body{flex:1;min-height:0;overflow:auto;padding:10px 14px 16px;overscroll-behavior:contain;scrollbar-width:thin}
-.graph-library-drawer .graph-actions{margin-top:0;border-top:0;padding-top:0}
 .graph-library-head h3{margin:0;font-size:17px}
 .graph-library-head button{min-width:30px;padding:4px 9px}
 .graph-library-drawer #graph-palette-list button[data-core],.graph-library-drawer #graph-palette-list button[data-kind]{border:0;background:transparent;padding:10px 11px;font-size:13px;border-radius:9px}
@@ -44,12 +43,7 @@
 #graph-create-def{width:100%;margin-top:8px}
 #graph-definition-form{margin-top:10px}
 #graph-definition-code{font:12px monospace;resize:vertical}
-.graph-actions{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
-.graph-actions summary{cursor:pointer;font-size:13px;font-weight:600;margin-bottom:8px}
-.graph-actions label,.graph-definition-form label{display:block;font-size:12px}
 #graph-definition-form label{display:block;font-size:12px}
-.graph-actions .controls{flex-wrap:wrap}
-.graph-actions .controls button{font-size:12px;padding:6px 9px}
 .graph-zoom{position:absolute;bottom:15px;left:17px;display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;z-index:4;color:var(--muted)}
 .graph-zoom button{padding:4px 8px;background:transparent;border:0;border-radius:5px}
 .graph-zoom button:hover{background:var(--accent-soft)}
@@ -80,10 +74,6 @@
 .graph-inspector textarea.graph-code{min-height:180px}
 .graph-inspector .graph-port-edit{min-height:72px}
 .graph-inspector .controls{margin-top:12px;flex-wrap:wrap}
-.graph-diagnostics{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.graph-diagnostics summary{cursor:pointer;font-size:13px}
-.graph-diagnostics ul{padding-left:20px;margin-bottom:4px}
-.graph-diagnostics code{overflow-wrap:anywhere}
 
 .graph-inspector [aria-invalid=true]{border-color:var(--error);outline:1px solid var(--error)}
 .graph-inspector-connections{margin-top:16px!important}.graph-connection-row{padding:7px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}.graph-connection-row button{align-self:flex-end;padding:4px 8px;font-size:11px}
@@ -109,8 +99,17 @@
 
 @media(min-width:850px){.graph-editor:has(.graph-inspector:not([hidden])) .graph-map{right:320px}}
 
-#graph-run{position:absolute;top:17px;left:17px;height:42px;padding:0 12px;z-index:5;font-size:13px;border-radius:12px}
-.graph-breadcrumb{left:105px}
+.graph-run-controls{position:absolute;top:17px;left:17px;display:flex;gap:6px;z-index:5}
+.graph-run-controls button{height:42px;padding:0 12px;font-size:13px;border-radius:12px}
+#graph-preflight{background:var(--surface);border:1px solid var(--line)}
+#graph-preflight[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+.graph-preflight-report{top:68px;left:17px;width:min(385px,calc(100% - 34px));z-index:7}
+.graph-preflight-report #graph-diagnostic-list{margin-top:10px;overflow-wrap:anywhere}
+.graph-preflight-report ul{padding-left:18px;margin:9px 0}
+.graph-preflight-report li{margin:5px 0}
+.graph-preflight-report .preflight-ready{color:var(--accent)}
+.graph-preflight-report .preflight-blocked{color:var(--error,#b33)}
+.graph-breadcrumb{left:204px}
 #graph-palette-list button[data-core]{display:block;text-align:left;width:100%;margin-bottom:5px}
 .graph-node.invalid{border:2px solid #d34b4b!important}
 .graph-node.executing{outline:2px solid var(--accent);outline-offset:3px}
@@ -190,7 +189,17 @@
 .graph-workflow-caption{display:flex;flex-direction:column;gap:4px;padding:10px 12px;min-width:0}
 .graph-workflow-caption strong{overflow-wrap:anywhere;white-space:normal;font-size:14px}
 .graph-workflow-caption .small{font-size:11px;color:var(--muted)}
-.graph-workflow-card .graph-workflow-delete{position:absolute;top:7px;right:7px;min-width:31px;width:31px;height:31px;padding:4px;display:grid;place-items:center;box-shadow:0 1px 5px #0001;background:var(--surface);border:1px solid var(--line);border-radius:8px;color:var(--danger,#b33)}
+.graph-workflow-card .graph-workflow-delete,.graph-workflow-card .graph-workflow-more{position:absolute;top:7px;right:7px;min-width:31px;width:31px;height:31px;padding:4px;display:grid;place-items:center;box-shadow:0 1px 5px #0001;background:var(--surface);border:1px solid var(--line);border-radius:8px;color:var(--danger,#b33)}
 .graph-workflow-delete svg{width:15px;height:15px;display:block}
 .graph-workflow-card .graph-workflow-delete:hover{background:var(--surface2);border-color:var(--danger,#b33)}
 .graph-workflow-card .graph-workflow-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+
+.graph-workflow-head-actions #graph-import svg{width:16px;height:16px;display:block}
+.graph-workflow-card .graph-workflow-more{right:44px;color:var(--ink);font-size:21px;line-height:1}
+.graph-workflow-card .graph-workflow-more:hover,.graph-workflow-card .graph-workflow-more[aria-expanded=true]{border-color:var(--accent);background:var(--accent-soft)}
+#graph-workflow-menu{width:min(224px,calc(100% - 14px));z-index:10}
+#graph-workflow-menu .context-heading{font-size:12px;font-weight:600}
+.graph-inspector select{max-width:100%}
+.graph-inspector .graph-worker-row select{width:auto}
+.graph-inspector [aria-invalid=true]{border-color:var(--error);outline:1px solid var(--error)}
+@container(max-width:550px){.graph-breadcrumb{top:66px;left:17px;right:12px}.graph-preflight-report{top:99px}}
