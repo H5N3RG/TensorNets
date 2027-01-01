@@ -604,7 +604,7 @@ def curve(name, step, loss, run_id=None, *, job_id=None, progress=None):
                 "step": int(step),
                 "loss": round(float(loss), 6),
                 **({"job_id": job_id} if job_id else {}),
-                **eventlog.safe_details({k:v for k,v in (progress or {}).items() if k in ("total","tokens_s","elapsed_s","eta_s")}),
+                **eventlog.safe_details({k:v for k,v in (progress or {}).items() if k in ("total","tokens_s","elapsed_s","eta_s","vram_allocated_bytes")}),
             })
     except Exception:
         pass

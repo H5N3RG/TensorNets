@@ -99,6 +99,9 @@ def test_real_posttraining_graph(tmp_path,monkeypatch,objective,update):
         row=runtime.latest(saved.json['workflow_id'],eid)
         assert row['node_results']['infer']['status']=='completed' and row['node_results']['download']['status']=='completed'
         metrics=runtime.node_metrics(saved.json['workflow_id'],eid,'train');assert metrics['available'] and metrics['loss']
+        assert metrics['validation'][0]==pytest.approx([0,result['before_loss']])
+        assert metrics['validation'][-1]==pytest.approx([job['steps'],result['after_loss']])
+        assert metrics['memory']==[]
         if update=='lora':
             assert result['trainable_parameters']<core.count_parameters(t)['total']
             composed=row['node_results']['compose']['outputs']['artifact']['run_id']

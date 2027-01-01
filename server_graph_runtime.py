@@ -487,6 +487,16 @@ def latest(workflow_id,event_id=None):
         with state.lock:
             job=state.active.get(row.get("worker")) or state.jobs.get(row.get("worker")) or {}
             progress=copy.deepcopy(job.get("progress")) if job.get("run_id")==row.get("run_id") and row.get("run_id") else None
+        # Posttraining's explicit preparation uses the same durable receipt,
+        # but older graph snapshots do not contain a preparation projection.
+        if status=="pending":
+            for item in row.get("node_results",{}).values():
+                if item.get("status")=="running" and item.get("operation")=="tns-posttrain-data" and item.get("preparation_event_id"):
+                    import server_jobs
+                    detail=server_jobs.detail(item["preparation_event_id"],include_hidden=True)
+                    if detail:
+                        job=detail["job"]
+                        item["preparation"]={k:job[k] for k in ("status","phase","shards_done","shards_total","worker") if k in job}
         timing={"created_at":(receipt or {}).get("created_at"),"finished_at":(receipt or {}).get("finished_at")}
         if status=="interrupted":
             for item in row.get("node_results",{}).values():
@@ -544,6 +554,17 @@ def node_metrics(workflow_id,event_id,node_key):
         return {"available":False,"node":node_key,"reason":"No exact worker receipt recorded"}
     import server_jobs
     report=server_jobs.detail(eid,include_hidden=True)
+    if report and result.get("operation")=="tns-train":
+        # Attach only a measured dense export evaluation belonging to this
+        # exact graph execution and training run, not a mutable run-wide result.
+        for saved in row.get("node_results",{}).values():
+            if saved.get("operation")!="tns-save-model" or saved.get("run_id")!=result["run_id"]:continue
+            val=job_events.get(saved.get("validation_event_id")) or {}
+            loss=val.get("merged_loss")
+            step=report["job"].get("progress",{}).get("step")
+            if val.get("status")=="completed" and val.get("dense") and val.get("run_id")==result["run_id"] and type(loss) in (float,int) and math.isfinite(loss) and type(step) is int:
+                report["validation"]=[[step,loss]]
+                break
     return {"available":bool(report),"node":node_key,**(report or {})}
 
 
@@ -683,6 +704,8 @@ def _run_save(ex,key,inputs):
                 with state.lock:
                     eid=job_events.begin("merge",run_id=rid,type="merge",dense=source.get("kind")!="flexolmo-checkpoint-set")
                     state.merge_running=True;state.merge_event_id=eid
+                ex.row["node_results"][key].update(run_id=rid,validation_event_id=eid)
+                ex.persist()
                 training.merge_job(rid,eid)
                 r=job_events.get(eid)
                 if not r or r["status"]!="completed":raise RuntimeError((r or {}).get("message","Save Model export failed"))

@@ -16,7 +16,7 @@ def _pick(data, names):
     return {k: data[k] for k in names if k in data}
 
 
-_PROGRESS = ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s")
+_PROGRESS = ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes")
 _CORPUS = ("stored_bytes", "text_mode", "clean_bytes", "target_bytes", "raw_bytes", "documents", "tiles", "files_done", "files_total")
 _RESULTS = ("before_loss","after_loss","trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "evaluated_experts")
 _FIELDS = ("event_id", "job_id", "type", "kind", "status", "created_at", "finished_at", "run_id",
@@ -141,7 +141,7 @@ def _history(path, fingerprint, job_id):
 
 
 def _summarize(events):
-    loss, speed, gate, codes = [], [], [], []
+    loss, speed, memory, validation, gate, codes = [], [], [], [], [], []
     progress = {}
     latest = None
     transfer = None
@@ -154,14 +154,20 @@ def _summarize(events):
             loss.append([d["step"], d["loss"]])
             if _finite(d.get("tokens_s")):
                 speed.append([d["step"], d["tokens_s"]])
+            if _finite(d.get("vram_allocated_bytes")) and d["vram_allocated_bytes"] >= 0:
+                memory.append([d["step"], d["vram_allocated_bytes"]])
             progress = _pick(d, _PROGRESS)
+        if code == "train_start" and _finite(d.get("base_validation_loss")):
+            validation.append([0, d["base_validation_loss"]])
+        if code == "post_export" and loss and _finite(d.get("after_loss")):
+            validation.append([loss[-1][0], d["after_loss"]])
         if code == "expert_gate" and _finite(d.get("without")) and _finite(d.get("with")):
             gate.append(_pick(d, ("slot","without","with","accepted")))
         if code and code not in ("job_queued", "heartbeat_expired"):
             latest = code
         if _finite(d.get("bytes_total")) and d["bytes_total"] > 0 and _finite(d.get("bytes_done")):
             transfer = {"phase":code, **_pick(d, ("bytes_done", "bytes_total", "bytes_s", "eta_s", "artifact"))}
-    return {"loss": _sample(loss), "speed": _sample(speed), "progress": progress,
+    return {"loss": _sample(loss), "speed": _sample(speed), "memory": _sample(memory), "validation": _sample(validation), "progress": progress,
             "observed": codes, "latest_phase": latest, "transfer": transfer, "gate": gate,
             "loss_points": len(loss), "recent": [_pick(e, ("time","code","message","level")) for e in events[-8:]]}
 
@@ -203,9 +209,18 @@ def detail(event_id, *, include_hidden=False):
             st = metrics.stat()
             records = _metrics(metrics, (st.st_mtime_ns, st.st_size), identity)
             if records["loss_points"] >= history["loss_points"] and records["loss_points"]:
-                history = {**history, **_pick(records, ("loss","speed","loss_points","progress"))}
+                history = {**history, **_pick(records, ("loss","speed","memory","loss_points","progress"))}
         except OSError:
             pass
     progress = {**history["progress"], **_pick(receipt, _PROGRESS), **out.get("progress", {})}
     out["progress"] = progress
+    # A posttraining receipt contains measured held-out baseline and final losses,
+    # never interpolate a synthetic validation trace between training steps.
+    if receipt.get("type") == "posttrain":
+        validation = dict(history["validation"])
+        if _finite(receipt.get("before_loss")):
+            validation[0] = receipt["before_loss"]
+        if _finite(receipt.get("after_loss")) and _finite(progress.get("step")):
+            validation[progress["step"]] = receipt["after_loss"]
+        history["validation"] = sorted([step, value] for step, value in validation.items())
     return {"job": out, **{k:v for k,v in history.items() if k != "progress"}}

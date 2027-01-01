@@ -820,6 +820,20 @@ ID; queued successors are cancelled, while an in-flight operation may finish.
 The runtime currently accepts one active workflow at a time; the displayed
 queue is the actual worker queue and the current workflow's remaining stages,
 not a separate queue for simultaneous workflow submissions.
+The **Loss** preview immediately to the left of Jobs opens an expandable
+training monitor. The active workflow is followed by exact execution ID even
+while editing another graph. Select a trainer when a graph contains several
+training stages. Worker/specialist curves share the Loss diagram with a clickable
+colour legend; actual held-out validation samples are dashed and marked.
+Throughput (tokens/s) and Torch accelerator allocation (GiB) have separate axes.
+The latter is reported by CUDA/ROCm or XPU when available, not estimated from
+device capacity and not measured on CPU. Validation is shown only when an
+evaluation was actually recorded (posttraining baseline/final or exact dense
+export). Training, acquisition and preparation nodes display measured progress
+bars; unknown totals are indeterminate. Reaching the final training step is not
+the same as completing checkpoint transfer and verification. The UI and
+`tns graph status --workflow <id> --event <id> --node <trainer-id>` use the same
+durable job metrics, with optional `validation` and `memory` sample arrays.
 Use Graph → Workflows to open a vertical gallery of saved graphs, including
 miniature vector previews derived from the actual node coordinates and links.
 The plus creates a named empty workflow; the import icon creates an independent

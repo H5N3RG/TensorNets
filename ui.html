@@ -899,7 +899,16 @@
       <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
     </div>
     <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button></div>
+    <div class="graph-top-tools">
+      <button id="graph-monitor-toggle" type="button" class="subtle graph-monitor-toggle" aria-label="Expand live training monitor" aria-controls="graph-monitor" aria-expanded="false"><span id="graph-monitor-preview">Loss · waiting</span></button>
     <button id="graph-jobs-toggle" type="button" class="subtle graph-jobs-toggle" aria-controls="graph-jobs" aria-expanded="false">Jobs <span id="graph-jobs-badge" class="pill" hidden></span></button>
+    </div>
+    <aside id="graph-monitor" class="graph-popover graph-monitor" aria-label="Live training monitor" hidden>
+      <div class="graph-popover-head"><h3>Training monitor</h3><button type="button" id="graph-monitor-close" class="subtle" aria-label="Close training monitor">×</button></div>
+      <p id="graph-monitor-title" class="small muted" role="status">No recorded training yet.</p>
+      <label id="graph-monitor-node-field" class="small" hidden>Training node <select id="graph-monitor-node"></select></label>
+      <div id="graph-monitor-charts"></div>
+    </aside>
     <aside id="graph-jobs" class="graph-popover graph-jobs" aria-label="Job manager" hidden>
       <div class="graph-popover-head"><h3>Job manager</h3><button type="button" id="graph-jobs-close" class="subtle" aria-label="Close job manager">×</button></div>
       <button id="graph-stop" type="button" class="subtle danger-action" aria-label="Abort active workflow" title="Stop further operations; a running worker job may finish" hidden>Abort active workflow</button>

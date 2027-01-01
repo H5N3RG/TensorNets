@@ -230,7 +230,8 @@
 
 
 /* Canvas-local job manager shares the real scheduler ledger. */
-.graph-jobs-toggle{position:absolute;top:17px;right:17px;height:42px;padding:0 12px;border-radius:12px;z-index:5;display:flex;align-items:center;gap:6px}
+.graph-top-tools{position:absolute;top:17px;right:17px;display:flex;align-items:center;gap:6px;z-index:5}
+.graph-jobs-toggle{height:42px;padding:0 12px;border-radius:12px;z-index:5;display:flex;align-items:center;gap:6px}
 .graph-jobs-toggle[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
 .graph-jobs{top:68px;right:17px;width:min(360px,calc(100% - 34px));z-index:7}
 .graph-inspector{top:68px;max-height:calc(100% - 102px)}
@@ -243,4 +244,27 @@
 .graph-job-queue-node{padding:5px 8px;border-left:2px solid var(--line);margin:3px 0;font-size:12px}
 .graph-jobs .graph-history-toolbar{margin-top:8px}
 .graph-editor:has(.graph-jobs:not([hidden])) .graph-map{right:390px}
-@container(max-width:550px){.graph-editor:has(.graph-jobs:not([hidden])) .graph-map{display:none}.graph-jobs-toggle{top:17px;right:17px}}
+@container(max-width:550px){.graph-editor:has(.graph-jobs:not([hidden])) .graph-map{display:none}.graph-top-tools{top:17px;right:17px}}
+
+.graph-monitor-toggle{height:42px;padding:3px 9px;min-width:110px;border-radius:12px}
+.graph-monitor-toggle[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+#graph-monitor-preview{display:flex;align-items:center;gap:6px;font-size:11px;white-space:nowrap}
+#graph-monitor-preview svg{width:78px;height:29px;display:block}
+.graph-monitor{top:68px;right:17px;width:min(760px,calc(100% - 34px));z-index:7}
+.graph-monitor #graph-monitor-node-field{display:flex;align-items:center;gap:8px;margin:6px 0}
+#graph-monitor-node-field[hidden]{display:none}
+#graph-monitor-node{min-width:0;max-width:70%}
+.graph-monitor-chart{border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
+.graph-monitor-chart h4{font-size:13px;margin:0 0 6px}
+.graph-monitor-chart svg{display:block;width:100%;height:auto;color:var(--muted)}
+.graph-monitor-legend{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}
+.graph-monitor-legend button{display:inline-flex;align-items:center;gap:6px;padding:4px 7px;font-size:11px;text-align:left}
+.graph-monitor-legend button[aria-pressed=false]{opacity:.5;text-decoration:line-through}
+.graph-monitor-swatch{display:inline-block;width:16px;border-top:3px solid currentColor}
+.graph-monitor-swatch.validation{border-top-style:dashed}
+.graph-monitor .small{overflow-wrap:anywhere}
+.graph-node-progress progress{width:100%;height:6px;display:block;margin:4px 0;accent-color:var(--accent)}
+.graph-node-progress progress:not([value]){accent-color:var(--muted)}
+.graph-node-progress-row{margin-top:4px}
+.graph-editor:has(.graph-monitor:not([hidden])) .graph-map{display:none}
+@container(max-width:550px){.graph-top-tools{top:66px}.graph-jobs,.graph-monitor,.graph-inspector{top:117px}.graph-monitor{max-height:calc(100% - 140px)}}

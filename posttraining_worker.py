@@ -97,7 +97,7 @@ def run(job,peer,call,download,dev,name,precision,upload):
             call("/api/progress",{"name":name,"job":"posttrain","job_id":job["job_id"],"event_id":job["event_id"],
                 "step":step,"total":total,"loss":loss,"elapsed_s":round(elapsed,2),
                 "tokens_s":round(step*d["batch_size"]*ctx*d["grad_accum_steps"]/elapsed,1),
-                "eta_s":round((total-step)*elapsed/step,1)})
+                "eta_s":round((total-step)*elapsed/step,1), **core.training_memory_allocated(dev)})
         eventlog.emit("training","train_start","Posttraining started",trainable_parameters=ntrain,base_validation_loss=before)
         core.train(params,fwd,train,d["steps"],dev,report,lr=d["lr"],size=d["batch_size"],
                    ctx_len=ctx,grad_clip=d["grad_clip"],weight_decay=d["weight_decay"],seed=d["seed"],

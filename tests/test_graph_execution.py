@@ -109,6 +109,11 @@ def test_real_graph_worker_roundtrip(workspace,tmp_path,monkeypatch,fmt):
     assert (folder/"graph-workflow.json").is_file()
     assert (folder/"merged.safetensors").exists()==(fmt=="safetensors")
     if fmt=="safetensors":
+        from server_graph_runtime import node_metrics
+        metrics=node_metrics(receipt["workflow_id"],receipt["event_id"],"train")
+        assert metrics["validation"] and metrics["validation"][-1][0]==2
+        assert metrics["validation"][-1][1]==pytest.approx(server_training.load_run_eval(job["run_id"])["val_losses"]["merged"])
+        assert metrics["memory"]==[]  # CPU has no accelerator allocation.
         import inference
         model=inference.load_merged(folder/"merged.safetensors",expected_training=job["training"])[0]
         assert torch.isfinite(core.logits(model,torch.tensor([[1,2,3]]))).all()

@@ -893,6 +893,20 @@ def device_type(dev):
     return str(dev).split(":", 1)[0]
 
 
+def training_memory_allocated(dev):
+    """Accelerator bytes held by Torch tensors; unsupported devices report nothing."""
+    backend = device_type(dev)
+    if backend not in ("cuda", "xpu"):
+        return {}
+    try:
+        allocated = getattr(torch, backend).memory_allocated(dev)
+        if type(allocated) is int and allocated >= 0:
+            return {"vram_allocated_bytes": allocated}
+    except (AttributeError, RuntimeError, TypeError, ValueError, AssertionError):
+        pass
+    return {}
+
+
 def _device_index(dev):
     parts = str(dev).split(":", 1)
     return int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 0
