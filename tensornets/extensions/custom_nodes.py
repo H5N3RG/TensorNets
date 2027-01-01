@@ -6,6 +6,8 @@ import fcntl
 import copy
 import hashlib
 import importlib.metadata
+import io
+import zipfile
 import json
 import math
 import os
@@ -19,6 +21,7 @@ import time
 from pathlib import Path
 
 from .sdk import API_VERSION
+from . import references
 
 PACKAGE = re.compile(r"[a-z][a-z0-9_-]{0,47}\Z")
 IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
@@ -148,14 +151,14 @@ def _name(value, label, limit):
         raise ValueError("Invalid " + label)
     return value
 
-def _ports(raw, inputs=False):
+def _ports(raw, inputs=False, version=1):
     if not isinstance(raw, dict) or len(raw)>24:
         raise ValueError("Ports must be maps with at most 24 entries")
     for key, typ in raw.items():
         if not isinstance(key,str) or not IDENT.fullmatch(key) or not isinstance(typ, str):
             raise ValueError("Invalid port")
-        if typ not in PORT_TYPES and not (inputs and typ == "ExecutionContext") and not re.fullmatch(r"Custom\.[A-Za-z][A-Za-z0-9_.]{0,62}", typ):
-            raise ValueError("SDK v1 ports support Text, Number, Integer, Boolean, Json, Custom.* and ExecutionContext (input only)")
+        if typ not in PORT_TYPES and not (version>=2 and typ in references.REF_TYPES) and not (inputs and typ == "ExecutionContext") and not re.fullmatch(r"Custom\.[A-Za-z][A-Za-z0-9_.]{0,62}", typ):
+            raise ValueError("Unsupported SDK port type; use scalar/Custom.* or SDK v2 verified reference ports")
     return raw.copy()
 
 def _typed(value, kind):
@@ -209,14 +212,15 @@ def _param_schema(raw):
     return copy.deepcopy(raw)
 
 def manifest(raw, package):
-    if not isinstance(raw,dict) or set(raw)!={"api_version","package","version","label","category","role","inputs","outputs","optional_inputs","parameters","dependencies"}:
+    if not isinstance(raw,dict) or set(raw)!={"api_version","package","version","label","category","role","inputs","outputs","optional_inputs","parameters","dependencies"}|({"planner"} if raw.get("api_version")==2 else set()):
         raise ValueError("Invalid custom node manifest fields")
-    if type(raw["api_version"]) is not int or raw["api_version"]!=API_VERSION or raw["package"]!=package:
+    if type(raw["api_version"]) is not int or raw["api_version"] not in (1,API_VERSION) or raw["package"]!=package:
         raise ValueError("Manifest package or SDK API version is incompatible")
     if not isinstance(raw["version"],str) or not VERSION.fullmatch(raw["version"]):
         raise ValueError("Version must be major.minor.patch")
     _name(raw["label"],"label",120);_name(raw["category"],"category",80)
-    inputs,outputs=_ports(raw["inputs"],True),_ports(raw["outputs"])
+    version=raw["api_version"]
+    inputs,outputs=_ports(raw["inputs"],True,version),_ports(raw["outputs"],False,version)
     role=raw["role"]
     if role not in ("init","operation","exit") or (role=="init" and inputs) or (role!="exit" and not outputs):
         raise ValueError("Choose a valid role: init (no inputs), operation, exit")
@@ -227,7 +231,9 @@ def manifest(raw, package):
     if not isinstance(deps,list) or len(deps)>32 or any(not isinstance(d,str) or not DIST.fullmatch(d) for d in deps):
         raise ValueError("Dependencies must be installed distribution names")
     params=_param_schema(raw["parameters"])
-    return {**raw,"inputs":inputs,"outputs":outputs,"parameters":params}
+    spec={**raw,"inputs":inputs,"outputs":outputs,"parameters":params}
+    if version==2:spec["planner"]=references.validate_planner(spec,raw["planner"])
+    return spec
 
 def validate_source(source):
     try:
@@ -257,11 +263,17 @@ def load_package(root,package):
     spec=manifest(_load_bytes(files["manifest.json"]),package)
     validate_source(files["node.py"])
     example=_load_bytes(files["example.json"])
-    if not isinstance(example,dict) or set(example)!={"inputs","params","outputs"}:
-        raise ValueError("example.json requires inputs, params and outputs")
-    _validate_inputs(spec,example["inputs"])
-    validate_params(spec,example["params"])
-    validate_outputs(spec,example["outputs"])
+    graph_example=bool(spec.get("planner",{}).get("kind")=="service" or any(t in references.REF_TYPES for t in (*spec["inputs"].values(),*spec["outputs"].values())))
+    if graph_example:
+        if not isinstance(example,dict) or set(example)!={"mode","instructions","params"} or example["mode"]!="graph" or not isinstance(example["instructions"],str) or not example["instructions"].strip():
+            raise ValueError("Reference nodes require a real graph example: mode=graph, instructions, params")
+        validate_params(spec,example["params"])
+    else:
+        if not isinstance(example,dict) or set(example)!={"inputs","params","outputs"}:
+            raise ValueError("example.json requires inputs, params and outputs")
+        _validate_inputs(spec,example["inputs"])
+        validate_params(spec,example["params"])
+        validate_outputs(spec,example["outputs"])
     return files,digest,spec
 
 def validate_params(spec,params):
@@ -281,6 +293,7 @@ def _validate_inputs(spec,inputs):
     for k,value in inputs.items():
         if not _typed(value,spec["inputs"][k]):
             raise ValueError("Input "+k+" has the wrong type")
+        if spec["inputs"][k] in references.REF_TYPES:references.validate_reference(spec["inputs"][k],value)
         if spec["inputs"][k]=="ExecutionContext" and (not isinstance(value,dict) or value.get("strategy")!="coordinator"):
             raise ValueError("Custom nodes currently run on the Coordinator only; remote worker execution is unsupported")
     _json(inputs)
@@ -299,6 +312,7 @@ def inspect(root,package,*,include_files=False):
     missing=_dependencies(spec)
     trusted=_approved(root,package,digest)
     row={"package":package,"digest":digest,"operation":operation(package,digest),"manifest":spec,"trusted":trusted,"missing_dependencies":missing,"ready":trusted and not missing}
+    row["graph_example"]=_load_bytes(files["example.json"]).get("mode")=="graph"
     if include_files:
         row["files"]={name:files[name].decode("utf-8") for name in ("manifest.json","node.py","example.json")}
     return row
@@ -333,7 +347,7 @@ def _scaffold(root,package,role):
     else:
         logic='        return {"result": (torch.tensor(inputs["value"], dtype=torch.float32) * params["factor"]).item()}'
         example={"inputs":{"value":3.0},"params":{},"outputs":{"result":6.0}}
-    spec={"api_version":API_VERSION,"package":package,"version":"0.1.0","label":package.replace("-"," ").replace("_"," ").title(),"category":"Custom","role":role,"inputs":inputs,"outputs":{"result":"Number"},"optional_inputs":[],"parameters":parameters,"dependencies":["torch"]}
+    spec={"api_version":API_VERSION,"package":package,"version":"0.1.0","label":package.replace("-"," ").replace("_"," ").title(),"category":"Custom","role":role,"inputs":inputs,"outputs":{"result":"Number"},"optional_inputs":[],"parameters":parameters,"dependencies":["torch"],"planner":{"kind":"passthrough","outputs":{}}}
     code='from tensornets.extensions.sdk import TNSNode, NodeContext\nimport torch\n\nclass Node(TNSNode):\n    def execute(self, context: NodeContext, inputs: dict, params: dict) -> dict:\n'+logic+'\n'
     _atomic(path/"manifest.json",_json(spec))
     _atomic(path/"node.py",code.encode())
@@ -358,6 +372,86 @@ def test_example():
     assert node.execute(context, example["inputs"], params) == example["outputs"]
 """)
     return inspect(root,package,include_files=True)
+
+def fork(root,package,operation_id,params=None):
+    """Create an actual editable SDK service adapter from a supported native contract."""
+    package=slug(package)
+    service=references.FORKABLE.get(operation_id)
+    if service is None:raise ValueError("This native operation is not forkable yet")
+    c=references.contract(service)
+    if params is not None and not isinstance(params,dict):raise ValueError("Fork parameters must be an object")
+    if set(params or {})-set(c["params"]):raise ValueError("Unknown or inactive native fork parameters: "+", ".join(sorted(set(params or {})-set(c["params"]))))
+    selected={**c["params"],**(params or {})}
+    schema={}
+    for k,value in c["params"].items():
+        typ={str:"string",bool:"boolean",int:"integer",float:"number",list:"array",dict:"object"}[type(value)]
+        spec={"type":typ,"default":selected[k]}
+        if k in c.get("choices",{}):spec["choices"]=[i["value"] for i in c["choices"][k]]
+        schema[k]=spec
+    planner={"kind":"service","service":service,"inputs":{p:p for p in c["inputs"]},
+             "parameters":{k:{"parameter":k} for k in schema},"outputs":{p:p for p in c["outputs"]}}
+    outputs=dict(c["outputs"])
+    if service in ("prepare_dataset","prepared_dataset_library"):outputs["metadata"]="Json"
+    spec={"api_version":API_VERSION,"package":package,"version":"0.1.0","label":c["label"]+" · "+package,
+          "category":"Custom","role":c["role"],"inputs":c["inputs"],"outputs":outputs,
+          "optional_inputs":c.get("optional_inputs",[]),"parameters":schema,"dependencies":[],"planner":planner}
+    spec=manifest(spec,package)
+    # The recipe mapping is owned by this package and editable in manifest.json.
+    # Python can enforce additional conditions, consume outputs and add typed
+    # scalar metadata; native services alone mint canonical artifact handles.
+    code="""from tensornets.extensions.sdk import TNSNode, NodeContext, prepared_dataset_metadata
+
+class Node(TNSNode):
+    def execute(self, context: NodeContext, inputs: dict, params: dict) -> dict:
+        # manifest.json maps the graph parameters to the native service recipe.
+        # Edit the mapping to change the real preflight and worker job together.
+        # Add your own checks here before dispatch, or inspect the verified result.
+        recipe = dict(context.planned_parameters)
+        service_inputs = {k: inputs[k] for k in %r if k in inputs}
+        result = context.call_service(%r, service_inputs, recipe)
+""" % (tuple(c["inputs"]),service)
+    if service=="prepare_dataset":
+        code+="""        # Both handles refer to the same actual token preparation.
+        tokens, tokenizer = result["tokens"], result["tokenizer"]
+        if tokens["pending"] or tokens["tokenizer_hash"] != tokenizer["tokenizer_hash"]:
+            raise ValueError("Preparation did not produce matching verified handles")
+        # counts/tokens/shard_count are measured, not inferred document boundaries.
+        return {"tokens":tokens,"tokenizer":tokenizer,"metadata":prepared_dataset_metadata(tokens)}
+"""
+    elif service=="prepared_dataset_library":code+='        return {**result,"metadata":prepared_dataset_metadata(result["tokens"])}\n'
+    else:code+='        return result\n'
+    instructions="Create a graph with this package; connect "+(", ".join(c["inputs"]) or "its output to a compatible operation")+". Select real data/worker inputs, run and inspect the canonical output handles."
+    example={"mode":"graph","instructions":instructions,"params":{}}
+    with _mutation(root):
+        base=_directory(root,create=True);path=base/package
+        if len(discover(root))>=MAX_PACKAGES:raise ValueError("Package limit reached")
+        path.mkdir(exist_ok=False)
+        _atomic(path/"manifest.json",_json(spec));_atomic(path/"node.py",code.encode());_atomic(path/"example.json",_json(example))
+        _atomic(path/"requirements.txt",b"# Shared native services; no extra dependencies.\n")
+        (path/"tests").mkdir()
+        _atomic(path/"tests"/"test_receipt.py",b"""# Set TNS_FORK_RECEIPT to a completed graph receipt JSON and
+# TNS_FORK_NODE to the forked node ID; no synthetic artifacts are minted.
+import json
+import os
+from pathlib import Path
+import pytest
+
+def test_real_fork_receipt():
+    receipt_path = os.environ.get("TNS_FORK_RECEIPT")
+    key = os.environ.get("TNS_FORK_NODE")
+    if not receipt_path or not key:
+        pytest.skip("Run the actual graph example and supply its receipt")
+    receipt = json.loads(Path(receipt_path).read_text())
+    row = receipt["node_results"][key]
+    assert receipt["status"] == "completed" and row["status"] == "completed"
+    manifest = json.loads((Path(__file__).resolve().parents[1]/"manifest.json").read_text())
+    for name in manifest["planner"]["outputs"]:
+        value = row["outputs"][name]
+        assert value["type"] == manifest["outputs"][name] and not value["pending"]
+        if value["type"] in ("PreparedDataset", "Tokenizer"):
+            assert value["preparation_id"] and value["preparation_sha256"] and value["tokenizer_hash"]
+""")
+        return inspect(root,package,include_files=True)
 
 def save(root,package,name,content,expected):
     with _mutation(root):return _save(root,package,name,content,expected)
@@ -407,7 +501,7 @@ def _verified(root,package,digest):
     if missing:raise ValueError("Install missing dependencies manually: "+", ".join(missing))
     return files,spec
 
-def execute(root,package,digest,inputs,params,context,check_stop=lambda:None):
+def execute(root,package,digest,inputs,params,context,check_stop=lambda:None,*,service_callback=None,planned_parameters=None):
     check_stop()
     files,spec=_verified(root,package,digest)
     _validate_inputs(spec,inputs)
@@ -416,7 +510,7 @@ def execute(root,package,digest,inputs,params,context,check_stop=lambda:None):
         folder=Path(tmp);src=folder/"package";src.mkdir()
         for name,data in files.items():
             dest=src/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
-        (folder/"request.json").write_bytes(_json({"inputs":inputs,"params":params,"context":context}))
+        (folder/"request.json").write_bytes(_json({"inputs":inputs,"params":params,"context":context,"service_allowed":service_callback is not None,"planned_parameters":planned_parameters or {}}))
         # Do not expose inherited API credential environment variables. This is
         # only hygiene; local user rights still include filesystem access.
         env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","LD_LIBRARY_PATH","OMP_NUM_THREADS","MKL_NUM_THREADS","CUDA_VISIBLE_DEVICES")}
@@ -424,9 +518,21 @@ def execute(root,package,digest,inputs,params,context,check_stop=lambda:None):
             process=subprocess.Popen([sys.executable,"-I","-B",str(Path(__file__).with_name("runner.py")),str(folder)],
                                      cwd=src,stdin=subprocess.DEVNULL,stdout=stderr,stderr=stderr,env=env)
             deadline=time.monotonic()+TIMEOUT
+            requested=False
             try:
                 while process.poll() is None:
                     check_stop()
+                    request=folder/"service-request.json"
+                    if request.exists() and not requested:
+                        if service_callback is None:raise ValueError("No native service was planned")
+                        if request.is_symlink() or not request.is_file() or request.stat().st_size>MAX_RESULT:
+                            raise ValueError("Invalid native service request")
+                        requested=True
+                        response=service_callback(_load_bytes(request.read_bytes()))
+                        _atomic(folder/"service-response.json",_json(response))
+                        # Time spent in the real worker job is governed by its
+                        # native service lifecycle, not the Python-node timeout.
+                        deadline=time.monotonic()+TIMEOUT
                     if time.monotonic()>=deadline:raise RuntimeError("Custom node timed out")
                     time.sleep(.05)
                     if stderr.tell()>1024**2:raise RuntimeError("Custom node log exceeds 1 MiB")
@@ -441,11 +547,24 @@ def execute(root,package,digest,inputs,params,context,check_stop=lambda:None):
         check_stop()
         return validate_outputs(spec,_load_bytes(result.read_bytes()))
 
+def export_package(root,package,expected_digest):
+    """Portable inert source snapshot, never a trust grant or application backup."""
+    package=slug(package)
+    files,digest,spec=load_package(root,package)
+    if expected_digest!=digest:raise ValueError("Package changed; reload before exporting")
+    target=io.BytesIO()
+    with zipfile.ZipFile(target,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+        for name,data in sorted(files.items()):
+            if "\\" in name:raise ValueError("Nonportable package path; rename before exporting")
+            archive.writestr(package+"/"+name,data)
+    return target.getvalue(),package+"-"+digest[:12]+".zip"
+
 def test_package(root,package,expected_digest=None):
     row=inspect(root,package)
     if expected_digest is not None and row["digest"]!=expected_digest:raise ValueError("Package changed; reload before testing")
     files,spec=_verified(root,package,row["digest"])
     example=_load_bytes(files["example.json"])
+    if example.get("mode")=="graph":raise ValueError("Reference example requires a real Graph with the declared inputs; follow example.json")
     result=execute(root,package,row["digest"],example["inputs"],example["params"],
                    {"workflow_id":"local-test","event_id":"local-test","node_id":package})
     if result!=example["outputs"]:raise ValueError("Example result differs from expected outputs")
@@ -497,7 +616,7 @@ def refresh(root):
             nodetorch_ops.CORE[op]=dict(label=m["label"],category=m["category"],role=m["role"],inputs=m["inputs"],
                 outputs=m["outputs"],optional_inputs=m["optional_inputs"],params={k:v["default"] for k,v in m["parameters"].items()},
                 parameter_schema=m["parameters"],
-                custom_package=m["package"],custom_version=m["version"],custom_digest=row["digest"],
+                custom_package=m["package"],custom_version=m["version"],custom_digest=row["digest"],custom_planner=m.get("planner"),
                 custom_ready=bool(installed and installed["ready"]),hidden=not bool(installed and installed["ready"]))
             runtime.PLANNERS[op]=plan_node;runtime.RUNNERS[op]=run_node;_registered.add(op)
         return rows
@@ -509,18 +628,48 @@ def plan_node(ctx,key,inputs):
     package,digest=contract["custom_package"],contract["custom_digest"]
     _,spec=_verified(state.ROOT,package,digest)
     params=validate_params(spec,n["params"])
-    # Native ExecutionContext is known at planning time. Other downstream
-    # custom values are symbolic until execution.
     for p,value in inputs.items():
-        if spec["inputs"][p]=="ExecutionContext":
-            _validate_inputs({"inputs":{p:"ExecutionContext"},"optional_inputs":[]},{p:value})
-    return {"outputs":{p:{"type":t,"pending":True} for p,t in spec["outputs"].items()},
-            "custom":{"package":package,"digest":digest,"params":params},"placement":{"worker":"Coordinator","execution_context":{"strategy":"coordinator","workers":[]}}}
+        typ=spec["inputs"][p]
+        if typ=="ExecutionContext":_validate_inputs({"inputs":{p:typ},"optional_inputs":[]},{p:value})
+        if typ in references.REF_TYPES:references.validate_reference(typ,value,planned=True)
+    outputs={p:{"type":t,"pending":True} for p,t in spec["outputs"].items()}
+    meta={"package":package,"digest":digest,"params":params}
+    plan={"outputs":outputs,"custom":meta,"placement":{"worker":"Coordinator","execution_context":{"strategy":"coordinator","workers":[]}}}
+    planner=spec.get("planner")
+    if planner:
+        if planner["kind"]=="passthrough":
+            for port,source in planner["outputs"].items():outputs[port]=copy.deepcopy(inputs[source])
+        else:
+            service=planner["service"];native_params=references.service_parameters(planner,params)
+            native_plan=references.plan_service(service,key,references.service_inputs(planner,inputs),native_params)
+            meta.update(service_plan=native_plan,service_parameters=native_params)
+            for port,source in planner["outputs"].items():outputs[port]=copy.deepcopy(native_plan["outputs"][source])
+            if "placement" in native_plan:plan["placement"]=native_plan["placement"]
+        meta["planner"]=planner
+        meta["output_types"]=spec["outputs"]
+    return plan
 
 def run_node(ex,key,inputs):
-    meta=ex.plan["plans"][key]["custom"]
-    return execute(ex.root,meta["package"],meta["digest"],inputs,meta["params"],
-        {"workflow_id":ex.wid,"event_id":ex.row["event_id"],"node_id":key},ex.check_stop)
+    meta=ex.plan["plans"][key]["custom"];planner=meta.get("planner")
+    callback=None;service_result=None
+    if planner and planner["kind"]=="service":
+        def callback(request):
+            nonlocal service_result
+            if service_result is not None:raise ValueError("Only one pinned native service call is allowed")
+            expected={"service":planner["service"],"inputs":references.service_inputs(planner,inputs),"parameters":meta["service_parameters"]}
+            if _json(request)!=_json(expected):raise ValueError("Custom native service request differs from the preflight plan")
+            service_result=references.run_service(planner["service"],ex,key,expected["inputs"],meta["service_plan"])
+            return service_result
+    output=execute(ex.root,meta["package"],meta["digest"],inputs,meta["params"],
+        {"workflow_id":ex.wid,"event_id":ex.row["event_id"],"node_id":key},ex.check_stop,
+        service_callback=callback,planned_parameters=meta.get("service_parameters"))
+    if planner:
+        if planner["kind"]=="service" and service_result is None:raise ValueError("Custom node did not invoke its pinned native service")
+        for port,source in planner["outputs"].items():
+            expected=(service_result if planner["kind"]=="service" else inputs)[source]
+            if _json(output[port])!=_json(expected):raise ValueError("Native reference output differs from verified service or input reference")
+            references.validate_reference(meta["output_types"][port],output[port])
+    return output
 
 def cli(args):
     import config
@@ -529,21 +678,32 @@ def cli(args):
     if action=="list":result=discover(root)
     elif action=="scaffold":result=scaffold(root,args.package,args.role)
     elif action=="inspect":result=draft(root,args.package)
+    elif action=="fork":result=fork(root,args.package,args.operation,args.params)
     elif action=="save":result=save(root,args.package,args.file,args.content,args.digest)
     elif action=="trust":result=authorize(root,args.package,args.sha256)
     elif action=="revoke":
         revoke(root,args.package);result={"package":args.package,"trusted":False}
     elif action=="test":result=test_package(root,args.package)
+    elif action=="export":
+        data,name=export_package(root,args.package,args.digest)
+        with open(args.output,"xb") as stream:stream.write(data)
+        result={"exported":str(args.output),"filename":name,"digest":args.digest}
     else:raise ValueError("Unknown custom node command")
     print(json.dumps(result,ensure_ascii=False,indent=2));return 0
 
 def add_cli(sub):
     parser=sub.add_parser("custom-node",help="Develop and explicitly trust local custom node packages")
     actions=parser.add_subparsers(dest="custom_action",required=True)
-    for command in ("list","scaffold","inspect","save","trust","revoke","test"):
+    for command in ("list","scaffold","fork","inspect","save","trust","revoke","test","export"):
         p=actions.add_parser(command);p.set_defaults(func=cli)
         if command!="list":p.add_argument("package")
         if command=="scaffold":p.add_argument("--role",choices=("init","operation","exit"),default="operation")
+        if command=="fork":
+            p.add_argument("--operation",required=True)
+            p.add_argument("--params",type=json.loads,default={})
+        if command=="export":
+            p.add_argument("--digest",required=True)
+            p.add_argument("--output",required=True,help="New ZIP file (will not overwrite)")
         if command=="save":
             p.add_argument("--file",choices=("node.py","manifest.json","example.json"),required=True)
             p.add_argument("--digest",required=True)

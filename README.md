@@ -96,7 +96,7 @@ The agent can build/edit graphs, create typed custom node definitions and manage
 The **Custom nodes** workspace scaffolds a versioned package under the installation's
 `custom_nodes/<package>/` directory and provides a file editor, typed contract
 preview, validation and actual example results. The same package can be edited in
-an external IDE or with the Agent's inert `custom-node list/inspect/scaffold/save`
+an external IDE or with the Agent's inert `custom-node list/inspect/scaffold/fork/save`
 commands. Normal updates do not overwrite user packages.
 
 ```bash
@@ -113,9 +113,28 @@ must still match at preflight and execution. Remote workflow imports cannot
 install or grant trust, and changed code requires renewed local authorization.
 **Approved Python runs with your ordinary OS-user permissions**; a separate
 process protects the panel from typical failures but is not a security sandbox.
-Only the local Coordinator and bounded typed JSON I/O are supported in SDK v1;
-custom Torch objects, distributed custom execution and portable executable Python
-export are not yet supported. Dependencies are installed manually.
+SDK v2 adds verified `RawDataset`, `PreparedDataset`, `Tokenizer` and
+`WorkerPool` reference ports (existing SDK v1 packages still work). Right-click
+**Prepare Dataset**, **Dataset Library · Original** or **Dataset Library · Prepared**
+and choose **Fork as Custom Node**, or run:
+
+```bash
+tns custom-node fork custom-prepare --operation tns-prepare-data --params '{"token_budget":4096}'
+```
+
+Export source ZIP in the studio to share the exact package revision, without
+application state or trust authorization.
+
+The declarative planner maps editable parameters to the actual shared native
+service recipe, so preflight stays inert and the trusted Python can check
+inputs and actual results. Preparation runs through normal workers; the custom
+Python itself remains Coordinator-local. Native artifact references cannot be
+fabricated or altered, and matching token/tokenizer lineage is required by the
+native trainer. Prepared metadata includes actual token counts and an explicit
+unavailable document/chunk boundaries marker. Other native operations, live tensor
+interchange, arbitrary distributed Python and standalone executable Python
+export of custom packages are not yet supported. Dependencies are installed
+manually.
 
 For the SDK contract, a working external example consuming native inference
 output, and the complete threat model, see [Custom-node development](docs/custom-nodes.md).

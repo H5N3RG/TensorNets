@@ -1076,6 +1076,16 @@ window.NodeTorch=(()=>{
     const menu=el('graph-context-menu');if(menu)menu.hidden=true;
     if(target){const box=el('graph-node-'+target);box?.classList.remove('context-target');if(restoreFocus)box?.querySelector('.graph-node-head')?.focus()}
   }
+  async function forkNativeNode(n){
+    const name=prompt('New custom package ID (the native graph node remains unchanged)',n.operation.replace(/^tns-/,'')+'-custom');
+    if(!name)return;
+    try{
+      const selected=Object.fromEntries((coreCatalog[n.operation].fork_parameters||[]).filter(k=>k in n.params).map(k=>[k,copy(n.params[k])]));
+      const row=await api('/api/custom-nodes',{action:'fork',package:name.trim(),operation:n.operation,params:selected});
+      msg('Fork created: '+row.package+' · review and trust locally before use');
+      if(window.openCustomNodeDevelopment)window.openCustomNodeDevelopment(row);
+    }catch(e){msg(e.message)}
+  }
   function contextMenu(e,n){
     e.preventDefault();e.stopPropagation();
     if(!graph||busy||gesture||!nodeBy(n.id))return;
@@ -1102,6 +1112,7 @@ window.NodeTorch=(()=>{
     if(!boundary)action('Rename',()=>editNodeFromMenu(n,'label'));
     action('Center in canvas',()=>centerNode(n));
     if(!boundary){sep();action('Duplicate node',()=>duplicateNode(n));
+      if(n.kind==='core'&&coreCatalog[n.operation]?.forkable)action('Fork as Custom Node',()=>forkNativeNode(n));
       const keep=multi.size>1&&multi.has(n.id);
       action(keep?'Group selected nodes':'Group into subgraph',()=>editNodeFromMenu(n,'group',keep))
     }

@@ -5114,12 +5114,13 @@ function showCustomNode(row){
   $('custom-title').textContent=row.package;
   $('custom-trust-status').textContent=row.ready?'Trusted · ready':row.trusted?'Trusted · dependencies missing':'Not trusted';
   $('custom-validation').textContent=row.error||('SDK manifest valid · version '+row.manifest.version+(row.missing_dependencies?.length?' · missing: '+row.missing_dependencies.join(', '):''));
-  $('custom-contract-preview').textContent=row.manifest?JSON.stringify({role:row.manifest.role,inputs:row.manifest.inputs,outputs:row.manifest.outputs,parameters:row.manifest.parameters,dependencies:row.manifest.dependencies},null,2):'Invalid contract';
-  $('custom-test').disabled=!row.ready;
+  $('custom-contract-preview').textContent=row.manifest?JSON.stringify({role:row.manifest.role,inputs:row.manifest.inputs,outputs:row.manifest.outputs,parameters:row.manifest.parameters,dependencies:row.manifest.dependencies,planner:row.manifest.planner},null,2):'Invalid contract';
+  $('custom-test').disabled=!row.ready||row.graph_example;
+  $('custom-export').disabled=!!row.error;
   $('custom-source').value=row.files[$('custom-file').value]||'';
   $('custom-trust-command').value=row.error?'Fix validation errors first':'tns custom-node trust '+row.package+' --sha256 '+row.digest;
   $('custom-revoke-command').value='tns custom-node revoke '+row.package;
-  $('custom-test-result').textContent='';
+  $('custom-test-result').textContent=row.graph_example?'Run this example in Graph with real reference inputs.':'';
 }
 async function loadCustomNodes(){
   if(customBusy)return;
@@ -5141,15 +5142,18 @@ $('custom-file').addEventListener('change',()=>{
   if(!customAllowDiscard()){$('custom-file').value=$('custom-file').dataset.last||'node.py';return}
   $('custom-file').dataset.last=$('custom-file').value;
   $('custom-source').value=customSelected.files[$('custom-file').value]||'';customDirty=false;
+  $('custom-test').disabled=!customSelected.ready||customSelected.graph_example;
+  $('custom-export').disabled=!!customSelected.error;
 });
-$('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;customStatus('Unsaved draft')});
+$('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;$('custom-export').disabled=true;customStatus('Unsaved draft')});
 async function customAction(fn){
   if(customBusy)return;customBusy=true;
-  const controls=['custom-create','custom-save','custom-refresh','custom-test'];
+  const controls=['custom-create','custom-save','custom-refresh','custom-test','custom-export'];
   controls.forEach(id=>$(id).disabled=true);
   try{await fn()}catch(e){customStatus(e.message)}finally{
     customBusy=false;controls.forEach(id=>$(id).disabled=false);
-    $('custom-test').disabled=customDirty||!customSelected?.ready;
+    $('custom-test').disabled=customDirty||!customSelected?.ready||customSelected?.graph_example;
+    $('custom-export').disabled=customDirty||!customSelected||!!customSelected.error;
     await loadCustomNodes().catch(e=>customStatus(e.message));
   }
 }
@@ -5168,4 +5172,16 @@ $('custom-test').addEventListener('click',()=>customAction(async()=>{
   $('custom-test-result').textContent='Running approved example…';
   try{const result=await api('/api/custom-nodes',{action:'test',package:customSelected.package,digest:customSelected.digest});
     $('custom-test-result').textContent=JSON.stringify(result.outputs,null,2);customStatus('Example passed')}catch(e){$('custom-test-result').textContent='Example failed';throw e}
+}));
+
+window.openCustomNodeDevelopment=row=>{if(customAllowDiscard()){page('custom-nodes');showCustomNode(row);loadCustomNodes().catch(e=>customStatus(e.message));customStatus('Native operation forked. Review package and authorize exact revision locally.')}};
+
+$('custom-export').addEventListener('click',()=>customAction(async()=>{
+  if(customDirty||!customSelected||customSelected.error)return;
+  const {package:pkg,digest}=customSelected,query=new URLSearchParams({export:'zip',package:pkg,digest});
+  const response=await fetch('/api/custom-nodes?'+query,{headers:{'X-Token':token}});
+  if(!response.ok){const error=await response.json();throw Error(error.error||'Export failed')}
+  const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');
+  a.href=url;a.download=pkg+'-'+digest.slice(0,12)+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  customStatus('Exported exact package revision; no trust or application state is included')
 }));

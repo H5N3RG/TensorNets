@@ -109,7 +109,7 @@ operations remain local unless a distinct supported contract delegates them.
 
 ### Local custom-node extension SDK
 
-SDK v1 discovers bounded package metadata and Python syntax from
+SDK v2 (backward compatible with v1) discovers bounded package metadata and Python syntax from
 `custom_nodes/<package>/` without importing modules. Each operation identity pins
 package version and content SHA-256 by embedding the digest in its ID. Its
 schema is registered into the existing CORE, PLANNERS and RUNNERS registries;
@@ -118,13 +118,26 @@ structurally available to saved graphs after edits, revocation or removal, but
 cannot run until the exact package revision is present and approved.
 
 A local terminal explicitly authorizes reviewed bytes; UI and Agent may
-scaffold/edit/inspect but cannot grant trust. The planner checks requirements,
-typed parameters, current digest and permission; the runner snapshots matching
-bytes and executes one node as a separate local process with bounded JSON
-inputs/outputs. Dependency installation is manual. This is process isolation,
-not a security sandbox: approved Python has OS-user privileges. It cannot be
-delegated to remote workers in SDK v1; incompatible execution contexts are
-blocked at preflight. Embedded Python source nodes remain design-only. See
+scaffold/fork/edit/inspect but cannot grant trust. The planner checks requirements,
+typed parameters, current digest and permission
+without running package Python. SDK v2 declarative reference mappings preserve
+canonical RawDataset, PreparedDataset, Tokenizer and WorkerPool handles.
+A service planner can map a reviewed manifest recipe to the existing native
+data-preparation planner, or resolve an original/prepared dataset library
+reference. Only these three native operations are currently forkable. A trusted
+snapshot child may call exactly the corresponding pinned native service, with
+the actual connected inputs and planned parameters; the Coordinator compares
+the request and dispatches the same existing worker preparation lifecycle.
+It rejects altered output references and traces exact passthrough origins
+for native trainer/tokenizer pairing. Native artifact metadata describes
+measured shard token counts, not nonexistent document offsets.
+
+The runner executes local Python with bounded JSON inputs/outputs and a
+single bounded service exchange. Dependency installation is manual. This is
+process isolation, not a security sandbox: approved Python has OS-user
+privileges. Only shared verified services may dispatch workers; custom Python
+cannot be delegated to remote workers. Embedded workflow Python remains
+design-only. See
 [Custom-node development](custom-nodes.md).
 
 ### Export

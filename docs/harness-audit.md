@@ -6,7 +6,7 @@ surfaces rather than identical command grammars.
 
 The embedded Agent receives the typed `tns(command: string)` tool and scoped
 help from the executable registry. At the current implementation baseline it
-exposes **80 canonical commands (35 READ, 45 WRITE) and 13 compatibility
+exposes **81 canonical commands (35 READ, 46 WRITE) and 13 compatibility
 aliases**. Counts refer to the embedded registry, not argparse's service
 administration subcommands. Some actions have argument-dependent approvals
 (e.g. inference selector resolution).
@@ -25,7 +25,7 @@ administration subcommands. Some actions have argument-dependent approvals
 | Model management | model list/imports/import/adapters/compose/adapter-delete | 6 |
 | Posttraining | posttrain get/config/prepare/cancel/preflight/start | 6 |
 | Graph | graph get/list/new/open/delete/save-as/preflight/run/status/stop/apply | 11 |
-| Custom nodes | custom-node list/inspect/scaffold/save | 4 |
+| Custom nodes | custom-node list/inspect/scaffold/fork/save | 5 |
 | Sources | sources list/set/delete/check | 4 |
 | Web research | web search/read | 2 |
 | Architecture | arch list/inspect/create/edit/use | 5 |
@@ -70,7 +70,7 @@ quality benchmark.
 
 Graph definitions are generated/edited through the validated operations
 contract, including typed custom Python definitions. Custom source remains
-inert: the Agent has no general-purpose Python executor or shell escape through the graph system. Separate local custom packages share the graph registry; the Agent can create and edit inert draft files but cannot authorize or revoke executable code. The local operator must explicitly trust an exact reviewed digest through the terminal.
+inert: the Agent has no general-purpose Python executor or shell escape through the graph system. Separate local custom packages share the graph registry; the Agent can create and edit inert draft files but cannot authorize or revoke executable code. The local operator must explicitly trust an exact reviewed digest through the terminal. `custom-node fork` generates an inert SDK v2 package from one of the three supported native data operations; its declarative reference/service planner does not execute Python during preflight.
 
 ## Data, models and network
 

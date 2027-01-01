@@ -30,8 +30,10 @@ silos or forcing the user into a single hardcoded model topology.
   coherent parameter categories instead of introducing redundant nodes.
 - Improve preflight, node placement, runtime diagnostics and executable
   standalone exports for more operation combinations.
-- Expand the initial local, digest-authorized custom-node SDK to richer typed
-  artifacts, reviewed dependency environments and worker compatibility.
+- Expand the local, digest-authorized SDK v2 reference/service contracts beyond
+  raw/prepared dataset and tokenizer handles. Extend reviewed dependency
+  environments and worker compatibility; make other native operations
+  forkable only once their real canonical services exist.
   Embedded Python remains design-only; the current local process boundary
   is not a security sandbox.
 - Preserve the same workflow representation across editor, agent and runtime,

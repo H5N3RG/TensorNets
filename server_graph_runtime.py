@@ -140,19 +140,28 @@ def _compile_train(nodes, links, key, inputs):
             raise ValueError(f"{port} needs "+" or ".join(ops.CORE[x]["label"] for x in allowed))
         return binding[0]
     try:
-        providers=("tns-prepare-data","tns-prepared-dataset","tns-tokenizer")
-        provider=dependency(key,"tokens",providers,"tokens")
+        from tensornets.extensions.references import origin
+        token_binding=links[key].get("tokens")
+        if not token_binding:raise ValueError("Connect a typed prepared dataset output")
+        provider,provider_port=origin(nodes,links,token_binding)
         provider_op=nodes[provider]["operation"]
+        if ops.CORE[provider_op]["outputs"].get(provider_port)!="PreparedDataset":
+            raise ValueError("Training requires a typed prepared dataset output")
         roles[provider_op]=provider
         for port,op,source_port in (("model","tns-model","model"),
                 ("optimizer","torch-optimizer","optimizer"),("scheduler","torch-scheduler","scheduler")):
             roles[op]=dependency(key,port,op,source_port)
-        if dependency(roles["tns-model"],"tokenizer",providers,"tokenizer")!=provider:
+        tokenizer_binding=links[roles["tns-model"]].get("tokenizer")
+        if not tokenizer_binding:raise ValueError("Model requires the matching tokenizer")
+        tokenizer_provider,tokenizer_port=origin(nodes,links,tokenizer_binding)
+        if tokenizer_provider!=provider or ops.CORE[nodes[tokenizer_provider]["operation"]]["outputs"].get(tokenizer_port)!="Tokenizer":
             err(roles["tns-model"],"Tokenizer and data must come from the same prepared artifact")
         for op,port,parent,source_port in (("torch-optimizer","model","tns-model","model"),("torch-scheduler","optimizer","torch-optimizer","optimizer")):
             if dependency(roles[op],port,parent,source_port)!=roles[parent]:
                 err(roles[op],"Incompatible lineage for "+port)
         if provider_op=="tns-tokenizer":
+            if token_binding!=(provider,"tokens") or tokenizer_binding!=(provider,"tokenizer"):
+                raise ValueError("Legacy tokenizer recipe cannot pass through a custom reference node")
             roles["tns-dataset"]=dependency(provider,"dataset","tns-dataset","dataset")
             # Old saved graphs can still consume an existing exact preparation,
             # but a separate Prepare job plus legacy tokenizer is ambiguous.

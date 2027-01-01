@@ -121,13 +121,19 @@ def inspect_raw(value):
 
 
 def plan_library(ctx,key,inputs):
-    p=ctx["nodes"][key]["params"]
+    return plan_library_request(key,ctx["nodes"][key]["params"])
+
+
+def plan_library_request(key,p):
     return {"outputs":{"dataset":raw_dataset(p["ref"],p["allow_partial"],producer=key)}}
 
 
 def run_library(ex,key,inputs):
-    raw=ex.plan["plans"][key]["outputs"]["dataset"]
-    return {"dataset":inspect_raw(raw)}
+    return run_library_request(ex.plan["plans"][key])
+
+
+def run_library_request(plan):
+    return {"dataset":inspect_raw(plan["outputs"]["dataset"])}
 
 
 def recipe_for_raw(raw,p):
@@ -135,7 +141,7 @@ def recipe_for_raw(raw,p):
             **{k:p[k] for k in PRETRAINING_DEFAULTS}}
 
 
-def _token_outputs(artifact):
+def token_outputs(artifact):
     # The same immutable artifact reference flows through both typed ports.
     # No independently configurable tokenizer survives.
     return {"tokens":artifact,"tokenizer":{**artifact,"type":"Tokenizer"}}
@@ -197,16 +203,26 @@ def product_for_artifact(value):
 
 
 def plan_prepared_library(ctx,key,inputs):
-    p=ctx["nodes"][key]["params"]
-    return {"outputs":_token_outputs(prepared_artifact(p["preparation_id"],p["preparation_sha256"],producer=key))}
+    return plan_prepared_library_request(key,ctx["nodes"][key]["params"])
+
+
+def plan_prepared_library_request(key,p):
+    return {"outputs":token_outputs(prepared_artifact(p["preparation_id"],p["preparation_sha256"],producer=key))}
 
 
 def run_prepared_library(ex,key,inputs):
-    return _token_outputs(inspect_prepared(ex.plan["plans"][key]["outputs"]["tokens"]))
+    return run_prepared_library_request(ex.plan["plans"][key])
+
+
+def run_prepared_library_request(plan):
+    return token_outputs(inspect_prepared(plan["outputs"]["tokens"]))
 
 
 def plan_prepare(ctx,key,inputs):
-    p=ctx["nodes"][key]["params"]
+    return plan_prepare_request(key,inputs,ctx["nodes"][key]["params"])
+
+def plan_prepare_request(key,inputs,p):
+    """Shared preflight for native and SDK preparation recipes."""
     if type(p["deduplicate"]) is not bool:raise ValueError("Deduplicate must be boolean")
     raw=inputs["dataset"]
     if raw.get("type")!="RawDataset":raise ValueError("Connect an original Dataset Library or Acquire Dataset output")
@@ -221,7 +237,7 @@ def plan_prepare(ctx,key,inputs):
     artifact={"type":"PreparedDataset","pending":True,"producer":key,"recipe":d,
               "preparation_id":"","preparation_sha256":"","tokenizer_hash":None,
               "actual_vocab_size":None,"shard_count":d["specialist_count"]+1}
-    return {"outputs":_token_outputs(artifact),"library_recipe":d,"preparation_workers":requested,
+    return {"outputs":token_outputs(artifact),"library_recipe":d,"preparation_workers":requested,
             "deduplicate":p["deduplicate"],"placement":_placement(requested,eligible,"preparation-pool")}
 
 def _update(ex,key,field,value):
@@ -270,9 +286,13 @@ def run_acquire(ex,key,inputs):
 
 
 def run_prepare(ex,key,inputs):
-    p=ex.plan["plans"][key];ex.check_stop()
+    return run_prepare_request(ex,key,inputs,ex.plan["plans"][key])
+
+def run_prepare_request(ex,key,inputs,p):
+    """Run the already validated preparation through the actual worker service."""
+    ex.check_stop()
     raw=inspect_raw(inputs["dataset"])
-    planned=ex.plan["plans"][key]["library_recipe"]
+    planned=p["library_recipe"]
     d,t,objective,seq=server_data.preparation_recipe({**planned,"ref":raw["ref"],"allow_partial":raw["allow_partial"]})
     r=server_preprocessing.start(deduplicate=p["deduplicate"],workers=p["preparation_workers"],training=t,library_recipe=d,exclusive=True,force=True)
     row=ex.row["node_results"][key]
@@ -294,7 +314,7 @@ def run_prepare(ex,key,inputs):
         inspect_raw(raw)
         artifact=prepared_artifact(r["id"],producer=key)
         if artifact["recipe"]!=d:raise ValueError("Prepared dataset recipe differs from graph")
-        return _token_outputs(artifact)
+        return token_outputs(artifact)
     except Exception:
         if ex.root==str(state.ROOT.resolve()) and r.get("event_id"):
             server_preprocessing.cancel_receipt(r["id"],r["event_id"])

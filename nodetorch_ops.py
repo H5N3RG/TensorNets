@@ -92,6 +92,10 @@ def family(kind):
 
 def catalog():
     out=copy.deepcopy(CORE)
+    from tensornets.extensions.references import FORKABLE,contract
+    for op,service in FORKABLE.items():
+        out[op]["forkable"]=True
+        out[op]["fork_parameters"]=list(contract(service)["params"])
     for op, kind in (("torch-optimizer","optimizer"),("torch-scheduler","scheduler")):
         out[op]["variants"]=family(kind)
     return out
