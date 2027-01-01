@@ -71,8 +71,20 @@ def test_drawers_drag_to_workspace_edge_without_overlap():
             assert page.locator(".workspace-dock").count()==0
             assert_near(main["y"],0)
             expanded=box(".sidebar")
-            page.locator("#sidebar-toggle").click()
+            toggle=page.locator(".brand > #sidebar-toggle")
+            assert toggle.count()==1
+            assert toggle.inner_text()=="«"
+            brand_label, chevrons=box(".brand-label"), box("#sidebar-toggle")
+            assert chevrons["x"] >= brand_label["x"]+brand_label["width"]-1
+            assert_near(chevrons["y"]+chevrons["height"]/2, brand_label["y"]+brand_label["height"]/2)
+            toggle.click()
             assert_near(box(".sidebar")["width"],64)
+            assert toggle.inner_text()=="»"
+            assert toggle.get_attribute("aria-label")=="Expand navigation"
+            logo, chevrons=box(".brand .logo"), box("#sidebar-toggle")
+            assert chevrons["x"] >= logo["x"]+logo["width"]-1
+            assert chevrons["x"]+chevrons["width"]<=64
+            assert_near(logo["y"]+logo["height"]/2, chevrons["y"]+chevrons["height"]/2)
             assert box("main")["width"]>main["width"]+150
             assert page.locator("#agent-toggle").is_visible() and page.locator("#log-toggle").is_visible()
             assert page.locator('nav [data-page=network] .nav-icon').is_visible()

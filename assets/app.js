@@ -4107,7 +4107,7 @@ function applySidebarPreference(){
   document.querySelector('.layout').classList.toggle('sidebar-compact',compact);
   const control=$('sidebar-toggle'),label=compact?'Expand navigation':'Collapse navigation';
   control.setAttribute('aria-expanded',String(!compact));control.setAttribute('aria-label',label);control.title=label;
-  control.querySelector('.nav-label').textContent=label;control.querySelector('.nav-icon').textContent=compact?'»':'«';
+  control.firstElementChild.textContent=compact?'»':'«';
   syncWorkspaceDrawers();window.NodeTorch?.resize?.()
 }
 $('sidebar-toggle').onclick=()=>{
