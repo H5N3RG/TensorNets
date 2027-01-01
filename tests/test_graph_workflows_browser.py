@@ -108,7 +108,7 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
             page.get_by_role("button",name="Delete workflow Experiment B").click()
             expect(b).to_have_count(0)
             expect(page.locator(".graph-node")).to_have_count(1)
-            expect(fresh.locator(".small")).to_contain_text("Unsaved draft")
+            expect(fresh.locator("[data-workflow-meta]")).to_contain_text("Unsaved draft")
             page.get_by_role("button",name="Actions for Fresh canvas").click()
             with page.expect_download() as downloaded:
                 menu.get_by_role("menuitem",name="Export JSON").click()

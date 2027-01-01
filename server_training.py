@@ -16,6 +16,7 @@ import torch.nn as nn
 
 import config
 import core
+import nodetorch_ops
 import architecture
 import corpus_tokens
 import dataset
@@ -637,6 +638,17 @@ def _verify_upload_checkpoint(meta, run_id, training, name):
         raise ValueError(f"Checkpoint run_id ({meta['run_id']}) does not match target run ({run_id}).")
 
 
+
+def _verify_resume_result(meta,job):
+    recipe=(job or {}).get("graph_recipe") or {}
+    resume=recipe.get("resume")
+    if not resume:return
+    g=core.graph_checkpoint_state(meta,recipe)
+    if meta["step"]!=resume["step"]+job["steps"] or g["data_identity"]!=recipe["data_identity"]:
+        raise ValueError("Continued checkpoint does not contain the expected cumulative step and dataset state")
+    if any(g[k]!=resume[k] for k in ("device_type","precision","torch_version")):
+        raise ValueError("Continued checkpoint runtime differs from its pinned parent")
+
 def _matching_job_checkpoint_locked(run_id, name, event_id=None):
     """Mark a matching active job only after its verified checkpoint is committed."""
     for job in server_state.active.values():
@@ -658,6 +670,9 @@ def cancel_queued_job(job, reason):
         return
     job_events.finish(job.get("event_id"), "cancelled", message=reason)
     if job.get("type")=="posttrain":(run_dir_for(job["run_id"])/"posttrain-base.safetensors").unlink(missing_ok=True)
+    if job.get("graph_recipe",{}).get("resume"):
+        try:(run_dir_for(job["run_id"])/"resume-source.pt").unlink(missing_ok=True)
+        except OSError:pass
 
 
 def _handle_upload_stream(rdir, run_id, training, name):
@@ -681,6 +696,7 @@ def _handle_upload_stream(rdir, run_id, training, name):
             validation_started = time.monotonic()
             meta, _ = core.inspect_checkpoint_file(tmp)
             _verify_upload_checkpoint(meta, run_id, training, name)
+            _verify_resume_result(meta,matched)
             del meta
             server_state.event("Coordinator", f"Checkpoint {name} validation passed; committing to run", category="checkpoint", code="validate_done", run_id=run_id, job_id=upload_job_id,
                                details={"elapsed_s": round(time.monotonic()-validation_started,2)})
@@ -691,6 +707,10 @@ def _handle_upload_stream(rdir, run_id, training, name):
                 os.replace(tmp, rdir / f"{name}.pt")
                 if matching is not None:
                     matching["checkpoint_committed"] = True
+                    if matching.get("graph_recipe",{}).get("resume"):
+                        try:(rdir/"resume-source.pt").unlink(missing_ok=True)
+                        except OSError as ex:
+                            server_state.event("Coordinator",f"Committed continuation; could not remove temporary parent snapshot: {ex}","WARN",run_id=run_id)
             size = received["size"]
     except server_uploads.UploadError as ex:
         server_state.event("Coordinator", f"Checkpoint {name} upload failed: {ex}", "ERROR", category="checkpoint", code="commit_failed", run_id=run_id, job_id=upload_job_id)
@@ -708,6 +728,8 @@ def _handle_upload(rdir, run_id, training, name, raw):
         return {"error": f"Invalid upload artifact name: {name}"}, 400
     meta, _ = core.inspect_checkpoint(raw)
     _verify_upload_checkpoint(meta, run_id, training, name)
+    with server_state.lock:
+        _verify_resume_result(meta,_matching_job_checkpoint_locked(run_id,name))
     rdir.mkdir(parents=True, exist_ok=True)
     path = rdir / f"{name}.pt"
     tmp = rdir / f".{name}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -995,6 +1017,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
     if not isinstance(requested,str):raise ValueError("Unknown job type")
     typ = {"dense":"trunk","export":"merge"}.get(requested,requested)
     selected_training=training_override if training_override is not None else server_state.settings["training"]
+    graph_resume=(graph_context or {}).get("resume")
+    min_graph_protocol=nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL
     if selected_training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
         return {"error":f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}; update dependencies"},409
     current_plan=architecture.manifest_for_training(selected_training)["plan"]
@@ -1014,7 +1038,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             selected_node=server_state.nodes.get(d.get("node"),{})
             if selected_node and selected_node.get("protocol",1)<12:
                 return {"error":"Explicit data preparation requires worker protocol 12"},409
-            pinned_dir=run_dir_for(d["resume_run_id"]) if d.get("resume_run_id") else active_run_dir() if d.get("resume") or typ in ("expert","merge") else None
+            pinned_dir=run_dir_for(graph_resume["artifact"]["run_id"]) if graph_resume else run_dir_for(d["resume_run_id"]) if d.get("resume_run_id") else active_run_dir() if d.get("resume") or typ in ("expert","merge") else None
             candidate=load_run_meta(d["resume_run_id"])["training"] if d.get("resume_run_id") else selected_training
             token_preparation(candidate,pinned_dir)
         except (ValueError,OSError) as ex:return {"error":str(ex)},409
@@ -1058,7 +1082,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             if name not in server_state.settings["workers"] and name.lower() in ("local","localhost","local worker"):
                 name = server_state.local_worker_name
         else:
-            available = _available_enabled_workers_locked(selected_training,min_protocol=14 if graph_context else 1)
+            available = _available_enabled_workers_locked(selected_training,min_protocol=min_graph_protocol if graph_context else 1)
             if not available:
                 return {"error": "No online, enabled, compatible and idle worker available"}, 409
             name = available[0]
@@ -1077,8 +1101,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             return {"error": "Worker or merge is busy"}, 409
         classic_before=server_state.settings["training"]
         t = selected_training if training_override is not None else classic_before
-        if graph_context and server_state.nodes[name].get("protocol",1)<14:
-            return {"error":"Graph training requires worker protocol 14"},409
+        if graph_context and server_state.nodes[name].get("protocol",1)<min_graph_protocol:
+            return {"error":f"Graph training requires worker protocol {min_graph_protocol}"},409
         if dense != (not t["experts"]):
             return {"error":"Architecture changed during job preparation; retry"},409
         ah = config.arch_hash(t)
@@ -1139,6 +1163,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             if graph_context["dataset_ref"].startswith("upload:"):raw["corpus_upload_id"]=graph_context["dataset_ref"]
             atomic_json(rdir_active/"run.json",raw)
             atomic_json(rdir_active/"graph-workflow.json",workflow)
+            resumed=bool(graph_resume)
         elif resume_run_id:
             rid, rdir_active, run_training = ensure_active_run(resume_run_id=resume_run_id)
             resumed = True
@@ -1163,7 +1188,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             else:
                 rid, rdir_active, run_training = ensure_active_run()
                 resumed = run_has_artifacts(rdir_active)
-        if (resumed or resume_flag) and not resume_run_id:
+        if (resumed or resume_flag) and not resume_run_id and not graph_resume:
             _assert_run_corpus_unchanged(rid, run_training)
         default_steps = {
             "trunk": run_training["hyperparameters"]["steps"]["trunk"],
@@ -1176,13 +1201,16 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         start_run_info = {"run_id": rid, "resumed": bool(resumed), "node": name, "type": typ, "slot": slot, "strategy":current_plan["strategy"], "requested_type":requested}
         if not graph_context:record_run_corpus_ref(rdir_active)
         run_training_copy = copy.deepcopy(run_training)
-        precision_val = server_state.settings["hardware"].get("precision", "auto")
+        precision_val = graph_resume["precision"] if graph_resume else server_state.settings["hardware"].get("precision", "auto")
         prep_key=secrets.token_hex(12)
         server_state.preparing_jobs[prep_key]={"node":name,"run_id":rid,"training":run_training_copy,"type":typ}
     try:
         # Prepare BPE tokenizer and dataset manifest outside server_state.lock so /api/state stays responsive.
         if server_state.nodes.get(name,{}).get("protocol",1)<corpus_worker_protocol(run_training_copy):
             return {"error":f"Pinned corpus requires worker protocol {corpus_worker_protocol(run_training_copy)}"},409
+        if graph_resume:
+            import graph_resume as continuation
+            continuation.stage_source(graph_resume,rdir_active)
         token_product=pin_token_preparation(run_training_copy,rdir_active)
         if token_product is None and (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
             prepare_run_tokenizer(run_training_copy, rdir_active)
@@ -1231,7 +1259,9 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         if typ=="trunk" and run_training_copy["model"]["arch_type"]=="flexolmo" and any(rdir_active.glob("expert*.pt")):
             raise ValueError("FlexOlmo public anchor is sealed by existing specialists; start a new run to train it further.")
         missing_resume = False
-        if resume_requested:
+        if graph_resume:
+            job_artifacts["resume"]=f"/api/runs/{rid}/resume-source"
+        elif resume_requested:
             ckpt_path = rdir_active / f"{label}.pt"
             if ckpt_path.is_file():
                 job_artifacts["resume"] = f"/api/runs/{rid}/checkpoint?name={label}"
@@ -1254,7 +1284,17 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
         }
         if graph_context:
+            import graph_resume as continuation
+            identity=continuation.data_identity(load_run_meta(rid),rdir_active,run_training_copy,
+                tokenizer_sha256_for_run(run_training_copy,run_dir=rdir_active))
+            if graph_resume and identity!=graph_resume["data_identity"]:
+                raise ValueError("Child run dataset/tokenizer differs from parent checkpoint")
             job_payload["graph_recipe"]={k:copy.deepcopy(graph_context[k]) for k in ("optimizer","scheduler")}
+            job_payload["graph_recipe"]["data_identity"]=identity
+            if graph_resume:
+                job_payload["graph_recipe"]["resume"]={k:graph_resume[k] for k in ("sha256","step","device_type","precision","torch_version")}
+                job_payload["graph_recipe"]["resume"]["run_id"]=graph_resume["artifact"]["run_id"]
+                job_payload["graph_recipe"]["resume"]["revision"]=graph_resume["artifact"]["revision"]
         if dataset_manifest is not None:
             job_payload["dataset_manifest"] = dataset_manifest
         if token_product is not None:job_payload["token_preparation"]=token_product
@@ -1265,6 +1305,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
                 return {"error": "Pipeline is no longer running"}, 409
             if server_state.active_run_id != rid or server_state.settings["training"] != classic_before:
                 return {"error": "Configuration changed during job preparation; review and start again"}, 409
+            if graph_context and server_state.nodes.get(name,{}).get("protocol",1)<min_graph_protocol:
+                return {"error":f"Graph training requires worker protocol {min_graph_protocol}"},409
             if server_state.settings["workers"].get(name) != pref:
                 return {"error": "Worker assignment changed during job preparation; retry"}, 409
             import server_corpus
@@ -1411,7 +1453,8 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             raise RuntimeError("Jobs or merge are currently running. Wait or run 'tns stop' before starting a pipeline.")
         selected=training_override if training_override is not None else server_state.settings["training"]
         if graph_context and (server_state.preparing_jobs or server_state.inference_lock.locked()):raise RuntimeError("Wait for active jobs or inference")
-        free_workers = _available_enabled_workers_locked(selected,min_protocol=14 if graph_context else 1)
+        graph_resume=(graph_context or {}).get("resume")
+        free_workers = _available_enabled_workers_locked(selected,min_protocol=(nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL) if graph_context else 1)
         if worker:free_workers=[n for n in free_workers if n==worker]
         if not free_workers:
             raise ValueError("No online enabled worker available. Run 'tns preflight' or 'tns worker enable local --slots all' first.")
@@ -1483,8 +1526,8 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
             "no_merge": bool(no_merge or not any(st["type"]=="merge" for st in partition["stages"])),
             "steps": int(steps) if steps is not None else None,
             "new_run": bool(new_run),
-            "resume": bool(resume or resume_run_id),
-            "resume_run_id": resume_run_id,
+            "resume": bool(resume or resume_run_id or graph_resume),
+            "resume_run_id": graph_resume["artifact"]["run_id"] if graph_resume else resume_run_id,
             "started_at": time.time(),
             "finished_at": None,
             "error": None,

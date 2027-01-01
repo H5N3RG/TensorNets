@@ -9,6 +9,7 @@ import json
 from functools import lru_cache
 
 GRAPH_PROTOCOL = 14
+GRAPH_RESUME_PROTOCOL = 15
 CORE = {
     "tns-dataset": dict(label="Dataset library",category="Data",role="init",inputs={},outputs={"dataset":"DatasetRef"},params={"ref":"","token_budget":80000000,"validation_fraction":0.05,"seed":0,"allow_partial":False}),
     "tns-tokenizer": dict(label="Prepared tokens / tokenizer",category="Data",role="operation",inputs={"dataset":"DatasetRef"},outputs={"tokens":"TokenDataset","tokenizer":"Tokenizer"},params={"type":"byte","vocab_size":256,"tokenizer_path":""}),
@@ -18,10 +19,11 @@ CORE = {
     "tns-worker-pool": dict(label="Worker Pool",category="Network",role="init",inputs={},outputs={"pool":"WorkerPool"},params={"workers":[]}),
     "tns-distribution": dict(label="Distribution Strategy",category="Network",role="operation",inputs={"pool":"WorkerPool"},optional_inputs=["pool"],outputs={"execution":"ExecutionContext"},params={"strategy":"single"},choices={"strategy":[{"value":"single","label":"Single worker"},{"value":"coordinator","label":"Coordinator only"}]}),
     "tns-worker": dict(label="Worker delegation",category="Network",role="init",inputs={},outputs={"worker":"Worker"},params={"worker":"auto"}),
-    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","worker":"Worker","execution":"ExecutionContext"},optional_inputs=["worker","execution"],outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
+    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","worker":"Worker","execution":"ExecutionContext","resume":"TrainingCheckpoint"},optional_inputs=["worker","execution","resume"],outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
     # A terminal-capable operation is not necessarily a sink: saving creates a
     # reusable model artifact with a pinned architecture and tokenizer.
     "tns-export": dict(label="Save Model",category="Model",role="exit",inputs={"checkpoint":"Checkpoint","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"format":"safetensors"}),
+    "tns-load-training-checkpoint": dict(label="Load Training Checkpoint",category="Training",role="init",inputs={},outputs={"checkpoint":"TrainingCheckpoint"},params={"model_ref":""}),
     "tns-load-model": dict(label="Load Saved Model",category="Model",role="init",inputs={},outputs={"artifact":"ModelArtifact"},params={"model_ref":""}),
     "tns-merge-models": dict(label="Merge Models (linear)",category="Model",role="exit",inputs={"a":"ModelArtifact","b":"ModelArtifact","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"weight_b":0.5}),
     "tns-download-model": dict(label="Download Model",category="Output",role="exit",inputs={"artifact":"ModelArtifact"},outputs={},params={}),

@@ -881,9 +881,23 @@ metadata. Inference displays generated text on the node; select it in compact mo
 to try another prompt against the saved artifact without retraining.
 The graph receives one final durable completion event (all connected branches
 must finish); progress and node-specific results are visible in Graph and
-`tns graph status`. Stop prevents further operations; the coordinator cannot
-preempt an already executing model operation. A restart interrupts the graph
-without deleting previously committed model artifacts.
+`tns graph status`. The workflow card's **Run history** action shows distinct,
+paginated durable executions, including previous revisions, with recorded
+per-trainer loss and throughput. Stop targets the exact active workflow and
+receipt, even when another workflow is displayed. It prevents further
+operations; the coordinator cannot preempt an already executing model operation.
+A restart interrupts the graph without deleting previously committed artifacts.
+
+**Load Training Checkpoint** connects to the optional Trainer resume input.
+Select the exact `run_id:trunk` from a protocol 15 graph training checkpoint.
+The architecture, dataset, tokenizer, optimizer, scheduler and precision must
+match the original recipe; configure only the additional training steps. The
+child run restores optimizer, scheduler and RNG state, leaves the parent
+unchanged, and uses the existing worker scheduler. Preflight rejects incompatible
+or unverifiable sources, including Safetensors-only weights and older checkpoints
+without continuation state. Update Coordinator and Workers for this feature;
+ordinary graph execution still accepts protocol 14 workers. Standalone Python
+export of a resume workflow is currently source-only, not an executable resume.
 
 Custom arbitrary Python execution, posttraining and FlexOlmo orchestration
 remain future runtime adapters; invalid or unsupported graphs stay editable
@@ -920,6 +934,9 @@ tns graph get --core torch-optimizer
 tns graph preflight --revision <sha-from-get>
 tns graph run --revision <sha-from-get>
 tns graph status
+tns graph status --history --workflow <workflow-id>
+tns graph status --workflow <workflow-id> --event <event-id> --node <trainer-id>
+tns graph stop --workflow <workflow-id> --event <active-event-id>
 # Generate a type first, then instantiate it in the same graph transaction.
 # See tns help graph apply for define_python and instantiate JSON shapes.
 tns graph apply --revision <sha-from-get> --json '[{"op":"rename","name":"Experiment"}]'
@@ -941,8 +958,8 @@ CAS and checkpoint contracts. Native graph execution delegates each registered o
 
 ### Agent command surface
 
-The built-in agent exposes one in-process `tns(command)` tool, with 66 canonical
-commands (31 READ, 35 WRITE/EXTERNAL at registry level) plus 12 compatibility
+The built-in agent exposes one in-process `tns(command)` tool, with 68 canonical
+commands (31 READ, 37 WRITE/EXTERNAL at registry level) plus 12 compatibility
 aliases. Its compact capability index is loaded automatically. Use
 `tns help <topic>` for actual argument grammar, or `tns help <command>` for a
 specific operation. For example, inside the agent:

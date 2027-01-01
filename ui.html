@@ -838,11 +838,16 @@
     <div id="graph-scroll" class="graph-scroll" aria-label="Node canvas" tabindex="0">
       <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
     </div>
-    <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button></div>
+    <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button><button id="graph-stop" type="button" class="subtle danger-action" aria-label="Stop graph execution" title="Stop further operations; a running worker job may finish" hidden>Stop</button></div>
     <div id="graph-preflight-report" class="graph-popover graph-preflight-report" hidden aria-label="Preflight report" role="region">
       <div class="graph-popover-head"><h3>Preflight</h3><button type="button" id="graph-preflight-close" class="subtle" aria-label="Close preflight">×</button></div>
       <span id="graph-diag-count" class="pill">Not checked</span>
       <div id="graph-diagnostic-list" class="small muted" role="status">Check the current saved workflow or draft without starting a job.</div>
+    </div>
+    <div id="graph-history" class="graph-popover graph-history" role="region" aria-label="Workflow run history" hidden>
+      <div class="graph-popover-head"><h3 id="graph-history-title">Run history</h3><button type="button" id="graph-history-close" class="subtle" aria-label="Close run history">×</button></div>
+      <div class="graph-history-toolbar"><button type="button" id="graph-history-latest" class="subtle">Latest</button><button type="button" id="graph-history-more" class="subtle" hidden>Older</button></div>
+      <div id="graph-history-list"></div><div id="graph-history-details" class="small"></div>
     </div>
     <div id="graph-context-menu" class="graph-context-menu" role="menu" aria-label="Node actions" hidden></div>
     <div id="graph-wire-menu" class="graph-wire-menu graph-popover" role="dialog" hidden aria-labelledby="graph-wire-heading">

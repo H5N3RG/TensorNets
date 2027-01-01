@@ -76,6 +76,8 @@ def _artifact_path(run_id, job, artifact):
     if artifact == "tokenizer" and "tokenizer" in artifacts:
         return rdir / "tokenizer.json"
     if artifact == "resume" and "resume" in artifacts:
+        if job.get("graph_recipe",{}).get("resume"):
+            return rdir/"resume-source.pt"
         label = f'expert{job["slot"]}' if job["type"] == "expert" else job["type"]
         return rdir / (label + ".pt")
     raise ValueError("Artifact not assigned to this job")

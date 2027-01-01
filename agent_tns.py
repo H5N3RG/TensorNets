@@ -236,7 +236,8 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"graph save-as","mode":"write","topic":"graph","aliases":(),"usage":"tns graph save-as <name>","summary":"Clone the saved active workflow into a new independent workflow."},
     {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Optional trainer ExecutionContext: tns-worker-pool (workers list, empty auto) → tns-distribution (single/coordinator) → trainer execution. Unconnected trainer uses automatic worker selection. Coordinator-only artifact operations reject remote context. Other distribution strategies are not implemented."},
     {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including training, saved models, merge, download preparation and inference. Returns one durable graph event after all operations; no arbitrary Python execution."},
-    {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status","summary":"Read the latest execution receipt for the active graph."},
+    {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status [--workflow <id>] [--event <id> | --history | --event <id> --node <key>] [--limit N] [--before N]","summary":"Read latest or exact graph receipt, paged workflow history, or exact training-node metrics. Also reports the active graph across workflows."},
+    {"id":"graph stop","mode":"write","topic":"graph","aliases":(),"usage":"tns graph stop --workflow <id> --event <id>","summary":"Stop the exact active graph and cancel queued successors; an already executing worker/model operation may still finish."},
     {"id":"graph mode","mode":"write","topic":"graph","aliases":(),"usage":"tns graph mode on|off","summary":"Enable or hide the experimental graph workspace. Saved graphs and classic training are retained."},
     {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: instantiate_core, define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace, group, edit_subgraph. No execution.","details":"instantiate_core: {op:instantiate_core,operation,id,x?,y?,params?}; consult graph get core_catalog for contracts and Torch variants. define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:1,name,nodes,edges,library}}. group: {op:group,ids:[node IDs],id,label} collapses selected nodes, preserves internal and external wires, exposes typed boundary nodes. edit_subgraph: {op:edit_subgraph,id,operations:[...]} applies the same operations inside a subgraph. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
@@ -663,6 +664,17 @@ def add_operator_arguments(p, cmd_id):
         g.add_argument("--core",default=None)
     elif cmd_id=="graph list":
         p.add_argument("--previews",action="store_true")
+    elif cmd_id=="graph status":
+        p.add_argument("--workflow",default=None)
+        p.add_argument("--event",default=None)
+        g=p.add_mutually_exclusive_group()
+        g.add_argument("--history",action="store_true")
+        g.add_argument("--node",default=None)
+        p.add_argument("--limit",type=int,default=None)
+        p.add_argument("--before",type=int,default=None)
+    elif cmd_id=="graph stop":
+        p.add_argument("--workflow",required=True)
+        p.add_argument("--event",required=True)
     elif cmd_id in ("graph new","graph save-as"):
         p.add_argument("name")
     elif cmd_id in ("graph open","graph delete"):
@@ -712,7 +724,17 @@ def operator_request(cmd_id, args):
             suffix="?core="+quote(args["core"],safe="") if args.get("core") else "?node="+quote(args["node"],safe="") if args.get("node") else "?definition="+quote(args["definition"],safe="") if args.get("definition") else "?view=summary" if args.get("summary") else ""
             return "GET","/api/graph"+suffix,None
         if action=="list":return "GET","/api/graph?view="+("workflows" if args.get("previews") else "status"),None
-        if action=="status":return "GET","/api/graph?view=run",None
+        if action=="status":
+            from urllib.parse import urlencode
+            query={"view":"history" if args.get("history") else "node_metrics" if args.get("node") else "run"}
+            if args.get("history") and args.get("event"):raise TnsParseError("History does not select an event")
+            if args.get("node") and not args.get("event"):raise TnsParseError("Node metrics require --event")
+            if not args.get("history") and (args.get("limit") is not None or args.get("before") is not None):raise TnsParseError("Pagination requires --history")
+            if args.get("limit") is not None and not 1<=args["limit"]<=100 or args.get("before") is not None and args["before"]<1:raise TnsParseError("Invalid graph history page")
+            for key,flag in (("workflow","workflow"),("event_id","event"),("node","node"),("limit","limit"),("before","before")):
+                if args.get(flag) is not None:query[key]=args[flag]
+            return "GET","/api/graph?"+urlencode(query),None
+        if action=="stop":return "POST","/api/graph",{"action":"stop","workflow":args["workflow"],"event_id":args["event"]}
         if action in ("preflight","run"):
             rev=args.get("revision")
             if rev is not None and not re.fullmatch(r"[a-f0-9]{64}",rev):raise TnsParseError("Graph revision must be a SHA-256")
@@ -979,7 +1001,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     # Command-specific argument normalization & validation
     if cmd_id.startswith("arch "):
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
-    elif cmd_id in ("posttrain config","graph apply","graph preflight","graph run","graph delete"):
+    elif cmd_id in ("posttrain config","graph apply","graph preflight","graph run","graph delete","graph status","graph stop"):
         operator_request(cmd_id,parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}

@@ -128,11 +128,12 @@ def test_running_graph_cannot_be_deleted_and_history_preserved(workspace,tmp_pat
     folder=state.RUN/job["run_id"]
     checkpoint=folder/"trunk.pt";snapshot=folder/"graph-workflow.json"
     assert checkpoint.is_file() and snapshot.is_file()
-    before=checkpoint.read_bytes(),snapshot.read_bytes(),runtime._runs_path().read_bytes()
+    import job_events
+    before=checkpoint.read_bytes(),snapshot.read_bytes(),job_events.graph_snapshot(active)
     deleted=client.post("/api/graph",headers=hdr,json=payload)
     assert deleted.status_code==200,deleted.data
     assert deleted.json["workflow_id"]==extra["workflow_id"]
-    assert (checkpoint.read_bytes(),snapshot.read_bytes(),runtime._runs_path().read_bytes())==before
+    assert (checkpoint.read_bytes(),snapshot.read_bytes(),job_events.graph_snapshot(active))==before
     assert runtime.latest(active)["status"]=="completed"
     historic=client.get("/api/graph?view=run&workflow="+active,headers=hdr)
     assert historic.status_code==200 and historic.json["run"]["status"]=="completed"

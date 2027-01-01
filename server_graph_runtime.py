@@ -23,7 +23,7 @@ from corpus_builder import atomic_json
 
 # Training recipe dependencies are local to the causal-LM trainer, never a
 # required global graph shape. Multiple trainer branches can share inputs.
-RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker","tns-worker-pool","tns-distribution"}
+RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker","tns-worker-pool","tns-distribution","tns-load-training-checkpoint"}
 
 
 def _flatten(graph):
@@ -97,16 +97,22 @@ def _strategy(params,pool=None):
     return {"strategy":strategy,"workers":(pool or {}).get("workers",[])}
 
 
-def _resolve_worker_locked(t, execution):
+def _resolve_worker_locked(t, execution, resume=None):
     """Use the existing TNS capability/role/busy checks at preflight AND dispatch."""
-    available=training._available_enabled_workers_locked(t,min_protocol=ops.GRAPH_PROTOCOL)
+    protocol=ops.GRAPH_RESUME_PROTOCOL if resume else ops.GRAPH_PROTOCOL
+    available=training._available_enabled_workers_locked(t,min_protocol=protocol)
+    if resume:
+        import core
+        available=[w for w in available if core.device_type(state.nodes[w].get("device",""))==resume["device_type"]
+                   and state.nodes[w].get("capabilities",{}).get("torch_version",resume["torch_version"])==resume["torch_version"]
+                   and resume["precision"] in state.nodes[w].get("capabilities",{}).get("precision_supported",[resume["precision"]])]
     if execution["strategy"]=="coordinator":wanted=["local"]
     else:wanted=execution["workers"]
     if wanted:
         names=[state.local_worker_name if w=="local" else w for w in wanted]
         available=[w for w in names if w in available]
     if not available:
-        raise ValueError("No compatible, idle, enabled worker in the execution context (graph protocol 14)")
+        raise ValueError(f"No compatible, idle, enabled worker in the execution context (graph protocol {protocol}"+("; matching Torch version, device and precision required)" if resume else ")"))
     return available[0]
 
 
@@ -191,9 +197,15 @@ def _compile_train(nodes, links, key, inputs):
         msg=str(ex)
         err(roles["torch-optimizer" if msg.startswith("Optimizer:") else "torch-scheduler" if msg.startswith("Scheduler:") else "tns-train"],ex)
     if errors:return {"ready":False,"errors":errors}
+    resume=inputs.get("resume")
     tok_hash=None
     try:
-        if training.requires_preparation(t):
+        if resume is not None:
+            import graph_resume
+            roles["tns-load-training-checkpoint"]=dependency(key,"resume","tns-load-training-checkpoint","checkpoint")
+            graph_resume.validate_recipe(resume,t,ref,optimizer,scheduler)
+            tok_hash=resume["data_identity"]["tokenizer_sha256"]
+        elif training.requires_preparation(t):
             prep=training.token_preparation(t)
             tok_hash=(prep or {}).get("tokenizer_hash")
         else:
@@ -208,13 +220,13 @@ def _compile_train(nodes, links, key, inputs):
     with state.lock:
         worker_key=roles.get("tns-distribution",roles.get("tns-worker",key))
         if not state.settings["roles"]["coordinator"]:err(worker_key,"Coordinator role disabled")
-        try:worker=_resolve_worker_locked(t,execution)
+        try:worker=_resolve_worker_locked(t,execution,resume)
         except ValueError as ex:err(worker_key,ex)
         if state.active or state.jobs or state.preparing_jobs or state.merge_running or (state.pipeline or {}).get("status")=="running" or state.inference_lock.locked():
             err(worker_key,"Wait for current jobs and inference to finish")
     if errors:return {"ready":False,"errors":errors}
     return {"ready":True,"errors":[],"training":t,"worker":worker,"execution_context":execution,"roles":roles,"dataset_ref":ref,
-            "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash}
+            "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash,"resume":resume}
 
 
 def _order(nodes,links):
@@ -262,6 +274,11 @@ def _plan_save(ctx,key,inputs):
     return {"outputs":{"artifact":{**inputs["checkpoint"],"format":fmt}}}
 
 
+def _plan_load_training_checkpoint(ctx,key,inputs):
+    import graph_resume
+    return {"outputs":{"checkpoint":graph_resume.inspect_source(_params(ctx,key)["model_ref"])}}
+
+
 def _plan_load(ctx,key,inputs):
     ref=artifacts.resolve(_params(ctx,key)["model_ref"])[0]
     return {"outputs":{"artifact":ref}}
@@ -293,6 +310,7 @@ PLANNERS={
     "tns-distribution":_plan_distribution,
     "tns-train":_plan_train,
     "tns-export":_plan_save,
+    "tns-load-training-checkpoint":_plan_load_training_checkpoint,
     "tns-load-model":_plan_load,
     "tns-merge-models":_plan_merge,
     "tns-download-model":_plan_download,
@@ -386,22 +404,38 @@ def _active_for_root():
     with _journal_lock:return _active.get(_root_key())
 
 
-def _runs_path(root=None):return Path(root or state.ROOT)/".tensornets"/"graph-runs.json"
+def _runs_path(root=None):
+    """Read-only path of the legacy latest-only graph journal."""
+    return Path(root or state.ROOT)/".tensornets"/"graph-runs.json"
 
 
-def _rows(root=None):
+_migrated_legacy=set()
+
+
+def _migrate_legacy(root=None):
     p=_runs_path(root)
-    return json.loads(p.read_text()) if p.is_file() else {}
+    if not p.is_file():return
+    st=p.stat();fingerprint=(str(p),st.st_mtime_ns,st.st_size)
+    if fingerprint in _migrated_legacy:return
+    rows=json.loads(p.read_text(encoding="utf-8"))
+    for wid,row in rows.items():
+        if isinstance(row,dict) and row.get("event_id"):
+            job_events.record_graph_snapshot({"workflow_id":wid,**row},migrate=True)
+    _migrated_legacy.add(fingerprint)
 
 
 def _record(root,wid,row):
     with _journal_lock:
-        rows=_rows(root);rows[wid]=row;atomic_json(_runs_path(root),rows)
+        _migrate_legacy(root)
+        job_events.record_graph_snapshot({"workflow_id":wid,**row})
 
 
-def latest(workflow_id):
+def latest(workflow_id,event_id=None):
+    """Project the exact graph execution without borrowing newer job results."""
     try:
-        with _journal_lock:row=_rows().get(workflow_id)
+        with _journal_lock:
+            _migrate_legacy()
+            row=job_events.graph_snapshot(workflow_id,event_id)
         if not row:return None
         receipt=job_events.get(row["event_id"])
         status=(receipt or {}).get("status","unknown")
@@ -409,18 +443,64 @@ def latest(workflow_id):
         with state.lock:
             job=state.active.get(row.get("worker")) or state.jobs.get(row.get("worker")) or {}
             progress=copy.deepcopy(job.get("progress")) if job.get("run_id")==row.get("run_id") and row.get("run_id") else None
+        timing={"created_at":(receipt or {}).get("created_at"),"finished_at":(receipt or {}).get("finished_at")}
         if "node_results" in row:
             if status=="interrupted":
                 for item in row["node_results"].values():
                     if item["status"] in ("queued","running"):item.update(status="interrupted",message="Coordinator restarted")
-            return {**row,"status":status,"progress":progress,
+            return {**row,**timing,"status":status,"progress":progress,
                 "message":(receipt or {}).get("message",row.get("message",""))}
         # Pre-existing graph-run receipts remain readable after upgrading.
         artifact=training.run_dir_for(row["run_id"])/("merged.safetensors" if row["format"]=="safetensors" else "trunk.pt")
-        return {**row,"status":status,"artifact":artifact.name if artifact.is_file() else None,"progress":progress,
+        return {**row,**timing,"status":status,"artifact":artifact.name if artifact.is_file() else None,"progress":progress,
                 "message":(receipt or {}).get("message",""),
                 "stage":(live or {}).get("stage") if (live or {}).get("id")==row["pipeline_id"] else None}
     except (OSError,ValueError,TypeError,KeyError):return None
+
+
+def history(workflow_id,limit=20,before=None):
+    with _journal_lock:_migrate_legacy()
+    rows,cursor=job_events.graph_history(workflow_id,limit=limit,before=before)
+    return {"runs":rows,"next_cursor":cursor}
+
+
+def active_summary():
+    with _journal_lock:
+        ex=_active.get(_root_key())
+        if not ex:return None
+        row=job_events.graph_snapshot(ex.wid)
+        if not row:return None
+        return {k:row.get(k) for k in ("workflow_id","event_id","revision","stage","worker","run_id","current_node")}
+
+
+def node_metrics(workflow_id,event_id,node_key):
+    """Use existing exact-job monitoring, not a second loss/metrics store."""
+    row=latest(workflow_id,event_id)
+    if not row or row.get("event_id")!=event_id:raise ValueError("Unknown graph execution")
+    result=row.get("node_results",{}).get(node_key)
+    if result is None:raise ValueError("Unknown execution node")
+    if result.get("operation")!="tns-train" or not result.get("run_id"):
+        return {"available":False,"node":node_key,"reason":"No training execution recorded for this node"}
+    eid=result.get("training_event_id")
+    if not eid:
+        pipe=job_events.get(result.get("event_id")) or {}
+        old=job_events.training_receipt_for_pipeline(result["run_id"],pipe.get("job_id"))
+        eid=(old or {}).get("event_id")
+    receipt=job_events.get(eid) if eid else None
+    if not receipt or receipt.get("kind")!="training" or receipt.get("run_id")!=result["run_id"]:
+        return {"available":False,"node":node_key,"reason":"No exact worker receipt recorded"}
+    import server_jobs
+    report=server_jobs.detail(eid,include_hidden=True)
+    return {"available":bool(report),"node":node_key,**(report or {})}
+
+
+def stop_execution(workflow_id,event_id):
+    # A stop action must target the exact current graph, never a later job.
+    with _launch_lock:
+        ex=_active_for_root()
+        if not ex or ex.wid!=workflow_id or ex.row["event_id"]!=event_id:
+            raise ValueError("This graph execution is no longer active")
+        return training.stop_training_jobs()
 
 
 class GraphStopped(Exception):pass
@@ -456,16 +536,18 @@ def _run_train(ex,key,inputs):
     # A reusable context stays a policy; actual worker selection is refreshed
     # at each dispatch so a former preflight candidate is never blindly used.
     with state.lock:
-        worker=_resolve_worker_locked(recipe["training"],recipe["execution_context"])
+        worker=_resolve_worker_locked(recipe["training"],recipe["execution_context"],recipe.get("resume"))
     context={"workflow_id":ex.wid,"revision":ex.revision,"roles":recipe["roles"],"dataset_ref":recipe["dataset_ref"],
              "optimizer":recipe["optimizer"],"scheduler":recipe["scheduler"],"format":"checkpoint",
              "graph_event_id":ex.row["event_id"],"train_node":key,
              "execution_context":recipe["execution_context"],"worker":worker}
+    if recipe.get("resume"):context["resume"]=recipe["resume"]
     result=training.start_pipeline(steps=recipe["training"]["hyperparameters"]["steps"]["trunk"],new_run=True,
         no_merge=True,training_override=recipe["training"],graph_context=context,workflow=ex.graph,worker=worker)
     pipe=result["pipeline"]
     ex.row.update(run_id=result["run_id"],worker=worker,pipeline_id=pipe["id"],stage="trunk")
-    ex.row["node_results"][key].update(run_id=result["run_id"],event_id=pipe["event_id"],worker=worker,execution_context=recipe["execution_context"])
+    ex.row["node_results"][key].update(run_id=result["run_id"],event_id=pipe["event_id"],training_event_id=result["trunk"].get("event_id"),
+                                                  training_job_id=result["trunk"].get("job_id"),worker=worker,execution_context=recipe["execution_context"])
     ex.persist()
     if ex.stop_flag.is_set():
         training.stop_training_jobs()
@@ -526,6 +608,7 @@ RUNNERS={
     **dict.fromkeys(RECIPE_OPERATIONS,_run_recipe),
     "tns-train":_run_train,
     "tns-export":_run_save,
+    "tns-load-training-checkpoint":_run_recipe,
     "tns-load-model":_run_load,
     "tns-merge-models":_run_merge,
     "tns-download-model":_run_download,
@@ -539,7 +622,7 @@ class Execution:
         self.values={};self.index=0;self.deferred=None;self.stop_flag=threading.Event()
         self.row={"workflow_id":wid,"revision":revision,"run_id":None,"worker":plan["worker"],
                   "format":plan["format"],"roles":plan.get("roles",{}),"stage":"preparing",
-                  "artifact":None,"node_results":{k:{"status":"queued","operation":plan["nodes"][k]["operation"]} for k in plan["order"]}}
+                  "artifact":None,"node_results":{k:{"status":"queued","operation":plan["nodes"][k]["operation"],"label":plan["nodes"][k]["label"]} for k in plan["order"]}}
         self.row["event_id"]=job_events.begin("graph",workflow_id=wid,job_id="graph-"+uuid.uuid4().hex,
                                              total_stages=len(plan["order"]),node="Coordinator")
         self.persist()
@@ -639,7 +722,7 @@ def request_stop():
 
 def output_for(workflow_id,event_id,node,field):
     # Exact receipt + node, no arbitrary model/path overrides through this API.
-    row=latest(workflow_id)
+    row=latest(workflow_id,event_id)
     if not row or row.get("event_id")!=event_id:
         raise ValueError("Graph result has changed; reload the current execution")
     result=row.get("node_results",{}).get(node,{})
@@ -652,7 +735,7 @@ def live_receipts():
     with _journal_lock:
         ex=_active.get(_root_key())
         if not ex:return {}
-        row=_rows(ex.root).get(ex.wid)
+        row=job_events.graph_snapshot(ex.wid)
         if not row:return {}
     return {row["event_id"]:{"status":"running","phase":row["stage"],
         "completed_stages":sum(v["status"]=="completed" for v in row["node_results"].values()),

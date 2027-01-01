@@ -497,6 +497,55 @@ def _cpu_opt_state(opt_state):
     return out
 
 
+
+def _cpu_tree(value):
+    """Portable tensor-bearing optimizer/scheduler/AMP state."""
+    if isinstance(value,torch.Tensor):return value.detach().cpu()
+    if isinstance(value,dict):return {k:_cpu_tree(v) for k,v in value.items()}
+    if isinstance(value,tuple):return tuple(_cpu_tree(v) for v in value)
+    if isinstance(value,list):return [_cpu_tree(v) for v in value]
+    return value
+
+
+def graph_checkpoint_state(meta, recipe=None):
+    """Only complete, versioned graph continuation checkpoints are resumable."""
+    if not isinstance(meta,dict) or not isinstance(meta.get("graph_state"),dict):
+        raise ValueError("Checkpoint lacks protocol-15 graph continuation state; train and commit with an updated Worker first")
+    g=meta["graph_state"]
+    required={"version","recipe","data_identity","device_type","precision","torch_version",
+              "scheduler_state_dict","scaler_state_dict","batch_rng","torch_rng","accelerator_rng"}
+    if set(g)!=required or g["version"]!=1 or type(meta.get("step")) is not int or meta["step"]<1 or not isinstance(meta.get("optimizer_state_dict"),dict):
+        raise ValueError("Checkpoint has incomplete graph continuation state")
+    if g["device_type"] not in ("cpu","cuda"):
+        raise ValueError("Graph checkpoint continuation is currently supported on CPU/CUDA workers only")
+    if not isinstance(g["recipe"],dict) or set(g["recipe"])!={"optimizer","scheduler"}:
+        raise ValueError("Checkpoint recipe is invalid")
+    if recipe is not None and g["recipe"]!={k:recipe[k] for k in ("optimizer","scheduler")}:
+        raise ValueError("Checkpoint optimizer/scheduler recipe does not match the graph")
+    name=g["recipe"]["scheduler"]["implementation"]
+    if name=="OneCycleLR":
+        raise ValueError("OneCycleLR continuation is not supported: its saved total-step horizon cannot be extended")
+    if (name=="None" and g["scheduler_state_dict"] is not None) or (name!="None" and not isinstance(g["scheduler_state_dict"],dict)):
+        raise ValueError("Checkpoint scheduler state is missing or incompatible")
+    if not isinstance(g["batch_rng"],tuple) or not isinstance(g["torch_rng"],torch.Tensor) or (g["device_type"]=="cuda" and not isinstance(g["accelerator_rng"],torch.Tensor)):
+        raise ValueError("Checkpoint RNG state is incomplete")
+    if not isinstance(g["data_identity"],dict) or g["data_identity"].get("kind") not in ("raw-byte","prepared-tokens"):
+        raise ValueError("Checkpoint data identity cannot be verified for continuation")
+    return g
+
+
+def _graph_state(opt,scheduler,scaler,rng,dev,precision,recipe):
+    device=device_type(dev)
+    return {
+        "version":1,"recipe":{k:recipe[k] for k in ("optimizer","scheduler")},
+        "data_identity":recipe["data_identity"],
+        "device_type":device,"precision":precision,"torch_version":str(torch.__version__),
+        "scheduler_state_dict":_cpu_tree(scheduler.state_dict()) if scheduler is not None else None,
+        "scaler_state_dict":_cpu_tree(scaler.state_dict()) if scaler is not None else None,
+        "batch_rng":rng.getstate(),"torch_rng":torch.get_rng_state(),
+        "accelerator_rng":torch.cuda.get_rng_state(dev) if device=="cuda" else None,
+    }
+
 def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
           ctx_len=CTX, grad_clip=1.0, weight_decay=0.01, seed=None, precision="fp32",
           grad_accum_steps=1, warmup_steps=0, min_lr_ratio=1.0,
@@ -513,7 +562,14 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
     scheduler=None
     if graph_recipe:
         from nodetorch_ops import make_optimizer,make_scheduler
-        if resume_meta:raise ValueError("Graph optimizer/scheduler resume is not yet supported")
+        continuation=graph_checkpoint_state(resume_meta,graph_recipe) if resume_meta is not None else None
+        if continuation:
+            if continuation["device_type"]!=device_type(dev) or continuation["precision"]!=precision or continuation["torch_version"]!=str(torch.__version__):
+                raise ValueError("Resume requires the checkpoint's Torch version, device type and resolved precision")
+            if continuation["data_identity"]!=graph_recipe.get("data_identity"):
+                raise ValueError("Checkpoint dataset/tokenizer differs from the verified training data")
+            if (scaler is None)!=(continuation["scaler_state_dict"] is None):
+                raise ValueError("Checkpoint AMP scaler state does not match the selected precision")
         opt=make_optimizer(params,graph_recipe["optimizer"])
         scheduler=make_scheduler(opt,graph_recipe["scheduler"],steps)
     else:
@@ -527,13 +583,21 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
         best_val_loss = resume_meta.get("best_val_loss")
         if resume_meta.get("optimizer_state_dict") is not None:
             opt.load_state_dict(resume_meta["optimizer_state_dict"])
-            for st in opt.state.values():
-                for k, v in st.items():
-                    if isinstance(v, torch.Tensor):
-                        st[k] = v.to(dev)
+            # PyTorch's optimizer loader handles parameter-device placement
+            # while retaining scalar step tensors on their required device.
+            if not graph_recipe:
+                for st in opt.state.values():
+                    for k,v in st.items():
+                        if isinstance(v,torch.Tensor):st[k]=v.to(dev)
 
     total_steps = start_step + steps
     rng = random.Random(seed + start_step if seed is not None else None) if seed is not None else random.Random()
+    if graph_recipe and continuation:
+        if scheduler is not None:scheduler.load_state_dict(continuation["scheduler_state_dict"])
+        if scaler is not None:scaler.load_state_dict(continuation["scaler_state_dict"])
+        rng.setstate(continuation["batch_rng"])
+        torch.set_rng_state(continuation["torch_rng"])
+        if device_type(dev)=="cuda":torch.cuda.set_rng_state(continuation["accelerator_rng"],dev)
     use_schedule = not graph_recipe and (warmup_steps > 0 or min_lr_ratio < 1.0)
     last_loss = None
 
@@ -574,12 +638,14 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
         state_out["optimizer_state_dict"] = _cpu_opt_state(opt.state_dict())
         state_out["best_val_loss"] = best_val_loss
         state_out["last_loss"] = last_loss
+        if graph_recipe and graph_recipe.get("data_identity"):
+            state_out["graph_state"]=_graph_state(opt,scheduler,scaler,rng,dev,precision,graph_recipe)
         eventlog.emit("checkpoint", "optimizer_cpu_done", "Optimizer state copied to CPU", elapsed_s=round(time.monotonic()-checkpoint_started, 2))
     return precision
 
 
 def pack(m, *, kind=None, slot=None, run_id=None, training=None,
-         optimizer_state_dict=None, step=None, best_val_loss=None):
+         optimizer_state_dict=None, step=None, best_val_loss=None, graph_state=None):
     started = time.monotonic()
     eventlog.emit("checkpoint", "weights_cpu_start", "Copying model weights to CPU", artifact=kind or "checkpoint")
     state = {k: v.cpu() for k, v in m.state_dict().items()}
@@ -604,6 +670,7 @@ def pack(m, *, kind=None, slot=None, run_id=None, training=None,
             envelope["best_val_loss"] = float(best_val_loss)
         if optimizer_state_dict is not None:
             envelope["optimizer_state_dict"] = _cpu_opt_state(optimizer_state_dict)
+        if graph_state is not None:envelope["graph_state"]=_cpu_tree(graph_state)
         torch.save(envelope, b)
     else:
         torch.save(state, b)

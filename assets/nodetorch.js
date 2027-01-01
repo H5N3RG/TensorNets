@@ -6,6 +6,8 @@ window.NodeTorch=(()=>{
   let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
   const invalidFields=new Map(),workflowPreviews=new Map();
   let previewLoading=false,previewEpoch=0,workflowMenuTarget=null,compactInspector=false;
+  let activeGraph=null,watchedEvent=null,historyWorkflow=null,historyCursor=null,historySelected=null,historyEpoch=0;
+  const metricCache=new Map(),metricPending=new Set();
   // Presentation-only state: never modifies a saved graph or interferes with
   // revision checks. Include the workflow + nested path to avoid ID collisions.
   const expandedKey='tns.graph.expanded.v1';
@@ -21,7 +23,7 @@ window.NodeTorch=(()=>{
     multi.clear();selected={kind:'node',id:n.id};pending=null;compactInspector=true;
     el('graph-nodes').querySelectorAll('.graph-port.pending,.graph-port.incompatible').forEach(x=>x.classList.remove('pending','incompatible'));
     el('graph-nodes').querySelectorAll('.graph-node').forEach(x=>x.classList.toggle('selected',x.dataset.node===n.id));
-    inspector()
+    inspector();refreshMetrics()
   }
   function revealNode(n){
     const box=el('graph-node-'+n.id),v=el('graph-scroll');if(!box)return;
@@ -148,7 +150,7 @@ window.NodeTorch=(()=>{
       const tab=button('',()=>switchWorkflow('open',w.id),'graph-workflow-tab');tab.dataset.workflowId=w.id;
       tab.setAttribute('aria-label','Open workflow '+displayName);if(active)tab.setAttribute('aria-current','true');
       const caption=make('div',null,'graph-workflow-caption'),meta=make('span',(active?(dirty?'Unsaved draft · ':'Active · '):'')+w.node_count+' nodes · '+w.edge_count+' links','small');
-      meta.dataset.workflowMeta='true';caption.append(make('strong',displayName),meta);
+      meta.dataset.workflowMeta='true';caption.append(make('strong',displayName),meta);const live=make('span','','small graph-live-badge');live.dataset.liveWorkflow=w.id;live.hidden=true;caption.append(live);
       tab.append(workflowPreview(w),caption);
       const del=button('',()=>deleteWorkflow(w),'graph-workflow-delete');del.setAttribute('aria-label','Delete workflow '+w.name);del.title='Delete workflow';del.disabled=!w.revision;
       const icon=svgElement('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'});
@@ -158,7 +160,7 @@ window.NodeTorch=(()=>{
       for(const y of [5,10,15])dots.append(svgElement('circle',{cx:10,cy:y,r:1.55}));more.append(dots);
       card.append(tab,more,del);list.append(card)
     }
-    scroll.scrollTop=oldTop;
+    updateLiveBadge();scroll.scrollTop=oldTop;
     if(focused)list.querySelectorAll('[data-workflow-id]').forEach(x=>{if(x.dataset.workflowId===focused)x.focus({preventScroll:true})});
     el('graph-workflow-status').textContent=workflows.length?workflows.length+' saved workflow'+(workflows.length===1?'':'s'):'No saved workflows';
   }
@@ -203,6 +205,7 @@ window.NodeTorch=(()=>{
     const action=(label,fn,disabled=false)=>{
       const b=button(label,()=>{closeWorkflowActions();fn()},'subtle');b.setAttribute('role','menuitem');b.disabled=disabled;menu.append(b)
     };
+    action('Run history',()=>openHistory(w));
     action('Rename',()=>renameWorkflow(w),!w.revision);
     action('Save as copy',()=>copyWorkflow(w),!w.revision);
     if(active){
@@ -264,6 +267,117 @@ window.NodeTorch=(()=>{
       el('graph-workflow-status').textContent=response.headers.get('X-Workflow-Export-Status')==='source-only'?'Exported source only · resolve BLOCKERS before running':'Exported '+filename
     }catch(e){el('graph-workflow-status').textContent=e.message;msg(e.message)}
   }
+  function updateLiveBadge(){
+    for(const badge of el('graph-workflow-list').querySelectorAll('[data-live-workflow]')){
+      const yes=activeGraph?.workflow_id===badge.dataset.liveWorkflow;
+      badge.hidden=!yes;badge.textContent=yes?'Running · '+(activeGraph.worker||'Coordinator'):''
+    }
+    const stopper=el('graph-stop');stopper.hidden=!activeGraph;
+    const owner=workflows.find(w=>w.id===activeGraph?.workflow_id)?.name;
+    stopper.title=activeGraph?'Stop '+(owner||'active graph')+'; a running worker job may finish':'Stop graph execution';
+  }
+  async function stopGraph(){
+    if(!activeGraph||busy)return;
+    const target={...activeGraph},name=workflows.find(w=>w.id===target.workflow_id)?.name||'active workflow';
+    if(!confirm('Stop '+name+'? Queued successors are cancelled; an already running worker or model operation may finish.'))return;
+    busy=true;lockEditor(true);
+    try{
+      const r=await api('/api/graph',{action:'stop',workflow:target.workflow_id,event_id:target.event_id});
+      msg(r.message||'Stop requested')
+    }catch(e){msg(e.message)}
+    finally{busy=false;lockEditor(false)}
+    await refreshRun().catch(()=>{})
+  }
+  function closeHistory(){
+    historyEpoch++;historyWorkflow=null;historyCursor=null;historySelected=null;watchedEvent=null;
+    el('graph-history').hidden=true
+  }
+  async function openHistory(w){
+    closePreflight();closeHistory();historyWorkflow=w.id;el('graph-history-title').textContent=w.name+' · Runs';
+    el('graph-history').hidden=false;el('graph-history-list').replaceChildren();el('graph-history-details').textContent='Loading…';
+    await readHistory(false)
+  }
+  async function readHistory(older){
+    const wid=historyWorkflow,epoch=++historyEpoch;if(!wid)return;
+    const params=new URLSearchParams({view:'history',workflow:wid,limit:'20'});
+    if(older&&historyCursor)params.set('before',historyCursor);
+    try{
+      const data=await api('/api/graph?'+params);if(epoch!==historyEpoch)return;
+      activeGraph=data.active;updateLiveBadge();
+      historyCursor=data.next_cursor;el('graph-history-more').hidden=!historyCursor;
+      const list=el('graph-history-list');if(!older)list.replaceChildren();
+      for(const row of data.runs||[]){
+        const b=button('',()=>viewHistoryRun(wid,row.event_id),'subtle');b.dataset.eventId=row.event_id;
+        const stamp=row.created_at?new Date(row.created_at*1000).toLocaleString():row.event_id.slice(0,12);
+        b.append(make('span',stamp),make('strong',row.status));list.append(b)
+      }
+      if(!older)el('graph-history-details').textContent=data.runs?.length?'Select an execution.':'No executions recorded yet.'
+    }catch(e){if(epoch===historyEpoch)el('graph-history-details').textContent=e.message}
+  }
+  async function viewHistoryRun(wid,eid){
+    const epoch=++historyEpoch;historySelected=eid;
+    try{
+      const r=await api('/api/graph?'+new URLSearchParams({view:'run',workflow:wid,event_id:eid}));if(epoch!==historyEpoch)return;
+      activeGraph=r.active;updateLiveBadge();
+      const row=r.run,box=el('graph-history-details');box.replaceChildren();
+      for(const b of el('graph-history-list').querySelectorAll('button'))b.setAttribute('aria-current',String(b.dataset.eventId===eid));
+      box.append(make('strong',row.status+' · '+(row.completed_stages??Object.values(row.node_results||{}).filter(x=>x.status==='completed').length)+' stages complete'));
+      if(row.message)box.append(make('p',row.message));
+      if(wid===workflowId&&row.revision===revision&&!dirty){watchedEvent=eid;runInfo=row;paintExecution();drawEdges();refreshMetrics()}
+      else box.append(make('p','Historical revision: results are shown here without changing your canvas.'));
+      for(const [key,n] of Object.entries(row.node_results||{})){
+        const line=make('div',null,'graph-history-node');
+        line.append(make('strong',n.label||key),make('div',n.status+(n.worker?' · '+n.worker:''),'small muted'));
+        if(n.operation==='tns-train'&&n.run_id){
+          const report=make('div');const control=button('Loss & throughput',async()=>{
+            const metrics=await api('/api/graph?'+new URLSearchParams({view:'node_metrics',workflow:wid,event_id:eid,node:key})).catch(e=>({available:false,reason:e.message}));
+            report.replaceChildren(metricsView(metrics))
+          },'subtle');line.append(control,report)
+        }
+        box.append(line)
+      }
+    }catch(e){if(epoch===historyEpoch)el('graph-history-details').textContent=e.message}
+  }
+  function sparkline(points){
+    const pts=(points||[]).filter(p=>Array.isArray(p)&&Number.isFinite(p[0])&&Number.isFinite(p[1]));
+    if(!pts.length)return null;
+    const svg=svgElement('svg',{viewBox:'0 0 174 48',class:'graph-metrics-spark',role:'img','aria-label':'Training loss curve'});
+    const min=Math.min(...pts.map(x=>x[1])),max=Math.max(...pts.map(x=>x[1])),start=pts[0][0],end=pts.at(-1)[0];
+    const coords=pts.map(([x,y])=>[5+164*(x-start)/Math.max(1,end-start),42-36*(y-min)/Math.max(1e-8,max-min)]);
+    svg.append(svgElement('polyline',{points:coords.map(x=>x.join(',')).join(' '),fill:'none',stroke:'var(--accent)','stroke-width':1.5,'stroke-linecap':'round','stroke-linejoin':'round'}));
+    if(pts.length===1)svg.append(svgElement('circle',{cx:coords[0][0],cy:coords[0][1],r:2,fill:'var(--accent)'}));
+    return svg
+  }
+  function metricsView(report){
+    const box=make('div',null,'graph-metrics');
+    if(!report?.available){box.append(make('span',report?.reason||'No recorded metrics yet.','small muted'));return box}
+    const chart=sparkline(report.loss);if(chart)box.append(chart);
+    const p=report.job?.progress||{},last=report.loss?.at(-1)?.[1],speed=p.tokens_s??report.speed?.at(-1)?.[1];
+    const parts=[];
+    if(Number.isFinite(last??p.loss))parts.push('Loss '+Number(last??p.loss).toFixed(3));
+    if(Number.isFinite(speed))parts.push(Math.round(speed)+' tok/s');
+    if(p.step!=null&&p.total!=null)parts.push(p.step+'/'+p.total);
+    if(parts.length)box.append(make('div',parts.join(' · '),'graph-metric-caption'));
+    return box
+  }
+  async function refreshMetrics(){
+    const row=runInfo;if(!row?.event_id||row.revision!==revision||dirty)return;
+    const selectedKey=selected?.kind==='node'?[...trail.map(x=>x.id),selected.id].join('/'):null;
+    const entries=Object.entries(row.node_results||{}).filter(([k,n])=>n.operation==='tns-train'&&n.run_id);
+    const targets=entries.filter(([k,n])=>n.status==='running'||k===selectedKey);
+    if(!targets.length&&entries.length)targets.push(entries.at(-1));
+    for(const [key,n] of targets){
+      const id=row.event_id+'/'+key,old=metricCache.get(id);
+      if(metricPending.has(id)||old&&old.status===n.status&&(n.status!=='running'||Date.now()-old.at<2500))continue;
+      metricPending.add(id);
+      try{
+        const data=await api('/api/graph?'+new URLSearchParams({view:'node_metrics',workflow:row.workflow_id,event_id:row.event_id,node:key}));
+        metricCache.set(id,{data,status:n.status,at:Date.now()});if(metricCache.size>128)metricCache.delete(metricCache.keys().next().value);
+        // Only a matching execution may update the currently displayed node.
+        if(runInfo?.event_id===row.event_id&&!gesture){paintExecution();drawEdges();queueMap()}
+      }catch{}finally{metricPending.delete(id)}
+    }
+  }
   function refreshCatalog(){
     catalog=Object.create(null);libraryOwners=Object.create(null);
     const include=g=>{for(const def of g.library||[]){catalog[def.id]=def;libraryOwners[def.id]=g}};
@@ -297,7 +411,7 @@ window.NodeTorch=(()=>{
     closeContext();closeWireMenu();
     const changed=workflowId!==r.workflow_id;
     mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
-    if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null}
+    if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null;watchedEvent=null;closeHistory()}
     restorePath();
     if(selected?.kind==='node'&&!nodeBy(selected.id))clearSelection();
     if(selected?.kind==='edge'&&!graph.edges.some(e=>e.id===selected.id))clearSelection();
@@ -384,7 +498,7 @@ window.NodeTorch=(()=>{
   function setWorkflows(open,restoreFocus=false){leftDrawer('workflows',open,restoreFocus)}
   function closeLeftDrawers(){setPalette(false);setWorkflows(false)}
   function leaveGraph(){
-    wireDrag?.cancel?.();closeContext();closeWireMenu();closeLeftDrawers();closePreflight();
+    wireDrag?.cancel?.();closeContext();closeWireMenu();closeLeftDrawers();closePreflight();closeHistory();
     el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=true
   }
   function newNode(kind,x,y,native=false){
@@ -971,8 +1085,10 @@ window.NodeTorch=(()=>{
         const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'},{value:'current',label:'Currently configured dataset'}]);
         api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='model_ref'){
-        const i=field('Saved model',v,x=>{p[k]=x;mark()},[{value:'',label:'Select a saved model'}]);
-        api('/api/inference/models').then(r=>{if(!i.isConnected)return;for(const m of r.data||[]){if(!['merged','trunk'].includes(m.variant)||m.id!==m.run_id+':'+m.variant||[...i.options].some(o=>o.value===m.id))continue;const o=make('option',m.run_id+' · '+m.variant);o.value=m.id;i.append(o)}i.value=p[k]}).catch(()=>{});
+        const resume=n.operation==='tns-load-training-checkpoint';
+        const i=field(resume?'Training checkpoint':'Saved model',v,x=>{p[k]=x;mark()},[{value:'',label:resume?'Select a graph training checkpoint':'Select a saved model'}]);
+        if(resume)box.append(make('p','Exact continuation requires a protocol 15 graph checkpoint. Preflight verifies eligibility.','small muted'));
+        api('/api/inference/models').then(r=>{if(!i.isConnected)return;for(const m of r.data||[]){if(!(resume?m.variant==='trunk':['merged','trunk'].includes(m.variant))||m.id!==m.run_id+':'+m.variant||[...i.options].some(o=>o.value===m.id))continue;const o=make('option',m.run_id+' · '+m.variant);o.value=m.id;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='prompt'){
         const f=input('Prompt',v,x=>{p[k]=x;mark()},{area:true,rows:4});box.append(f);
       }else if(k==='workers'&&Array.isArray(v)){
@@ -1079,10 +1195,16 @@ window.NodeTorch=(()=>{
         }
         if(progress.childNodes.length)eln.append(progress);
       }else if(!entries.length&&roles.includes('tns-export')&&runInfo.status==='completed'&&runInfo.artifact)eln.append(make('div',runInfo.artifact,'graph-node-progress'));
+      eln.querySelector('.graph-node-metrics')?.remove();
+      if(result?.operation==='tns-train'){
+        const report=metricCache.get(runInfo.event_id+'/'+key)?.data;
+        if(report?.available){const wrap=make('div',null,'graph-node-metrics');wrap.append(metricsView(report));eln.append(wrap)}
+      }
     }
   }
   async function refreshRun(){
-    const expected=workflowId;const r=await api('/api/graph?view=run');if(expected!==workflowId)return;
+    const expected=workflowId,event=watchedEvent;const query=new URLSearchParams({view:'run',workflow:expected||'default'});if(event)query.set('event_id',event);const r=await api('/api/graph?'+query);if(expected!==workflowId||event!==watchedEvent)return;
+    activeGraph=r.active;updateLiveBadge();
     const old=runInfo;runInfo=r.run;
     if(JSON.stringify(old)!==JSON.stringify(runInfo)&&!gesture){
       paintExecution();drawEdges();queueMap();
@@ -1093,13 +1215,14 @@ window.NodeTorch=(()=>{
       }
     }
     if(runInfo&&runInfo.revision===revision&&!dirty&&!executionErrors.length&&!remoteRevision)msg('Run '+(runInfo.run_id||'workflow')+' · '+runInfo.status+(runInfo.stage?' · '+runInfo.stage:'')+(runInfo.message?' · '+runInfo.message:''));
-    el('graph-run').disabled=busy||runInfo?.status==='pending';
+    el('graph-run').disabled=busy||!!activeGraph||runInfo?.status==='pending';refreshMetrics();
   }
   async function executeGraph(run){
     if(busy||!rootGraph||gesture)return;
     if(!run)openPreflight();
     if(invalidFields.size){openPreflight();renderPreflight({ready:false,errors:[{message:'Fix invalid node fields before validating.'}]});msg('Fix invalid node fields before validating.');return}
     if(run&&dirty){await save();if(dirty)return}
+    if(run)watchedEvent=null;
     if(!run){el('graph-diag-count').textContent='Checking…';el('graph-diagnostic-list').textContent='Validating workflow without starting training.'}
     busy=true;lockEditor(true);executionErrors=[];
     try{
@@ -1108,10 +1231,10 @@ window.NodeTorch=(()=>{
       if(!p.ready){openPreflight();renderPreflight(p);msg('Cannot run: '+executionErrors.map(e=>e.message).join(' · '));paintExecution();drawEdges();return}
       if(!run){renderPreflight(p);msg('Ready: '+(p.order?.length||0)+' operations · '+p.worker);paintExecution();drawEdges();return}
       closePreflight();
-      const result=await api('/api/graph',{action:'run',revision});runInfo=result.run;
+      const result=await api('/api/graph',{action:'run',revision});runInfo=result.run;activeGraph={workflow_id:workflowId,event_id:result.event_id,worker:runInfo.worker};updateLiveBadge();
       msg('Run '+(runInfo.run_id||'workflow')+' · queued on '+runInfo.worker);paintExecution()
     }catch(e){openPreflight();renderPreflight({ready:false,errors:[{message:e.message}]});msg(e.message)}
-    finally{busy=false;lockEditor(false);el('graph-run').disabled=runInfo?.status==='pending'}
+    finally{busy=false;lockEditor(false);el('graph-run').disabled=!!activeGraph||runInfo?.status==='pending'}
   }
   function inspector(){
     const box=el('graph-inspector-content'),panel=el('graph-inspector'),title=el('graph-inspector-title');box.replaceChildren();
@@ -1213,6 +1336,10 @@ window.NodeTorch=(()=>{
     viewportSize={w,h};canvasSize();drawEdges()
   }
   el('graph-run').onclick=()=>executeGraph(true);el('graph-preflight').onclick=()=>executeGraph(false);el('graph-preflight-close').onclick=closePreflight;
+  el('graph-stop').onclick=stopGraph;
+  el('graph-history-close').onclick=()=>{closeHistory();refreshRun().catch(()=>{})};
+  el('graph-history-more').onclick=()=>readHistory(true);
+  el('graph-history-latest').onclick=()=>{watchedEvent=null;historySelected=null;readHistory(false);refreshRun().catch(()=>{})};
   el('graph-zoom-in').onclick=()=>changeZoom(zoom*1.25);
   el('graph-zoom-out').onclick=()=>changeZoom(zoom/1.25);
   el('graph-zoom-fit').onclick=fit;
@@ -1264,7 +1391,7 @@ window.NodeTorch=(()=>{
   el('graph-create-def').onclick=()=>{el('graph-definition-form').hidden=!el('graph-definition-form').hidden};
   el('graph-definition-generate').onclick=generate;
   el('graph-inspector-close').onclick=()=>{clearSelection();render();inspector()};
-  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();closeLeftDrawers();closePreflight();clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
+  window.addEventListener('keydown',e=>{if(openNow()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}if(openNow()&&e.key==='Escape'){wireDrag?.cancel?.();closeLeftDrawers();closePreflight();closeHistory();clearSelection();render();inspector()}if(openNow()&&e.key.toLowerCase()==='f'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.target.closest('input,textarea,select,[contenteditable]')){e.preventDefault();fit()}});
   el('graph-import').onclick=()=>el('graph-import-file').click();
   el('graph-import-file').onchange=async e=>{
     const f=e.target.files?.[0];e.target.value='';if(!f||!graph||busy)return;

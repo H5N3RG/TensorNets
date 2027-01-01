@@ -204,18 +204,29 @@ def api():
     try:
         if request.method=="GET" and request.args.get("view")=="export":
             return _saved_export()
-        if request.method=="GET" and request.args.get("view") in ("run","download"):
+        if request.method=="GET" and request.args.get("view") in ("run","download","history","node_metrics"):
             with state.lock:
                 doc=_read();wid=request.args.get("workflow",doc["active"])
                 known=wid in doc["workflows"]
-            # Removing the editable definition does not erase the durable
-            # execution receipt. A caller with the exact previous workflow ID
-            # can still inspect it (or retrieve its exact download result).
-            if request.args.get("view")=="run":
-                receipt=server_graph_runtime.latest(wid)
-                if not known and receipt is None:raise ValueError("Unknown workflow")
-                return server_auth.json_response({"run":receipt})
-            if not known and server_graph_runtime.latest(wid) is None:raise ValueError("Unknown workflow")
+            # Editable definitions and historical receipts have separate
+            # lifecycles; deleted workflows remain inspectable by exact ID.
+            view=request.args.get("view")
+            event_id=request.args.get("event_id")
+            if view=="history":
+                try:
+                    limit=int(request.args.get("limit",20));before=int(request.args["before"]) if "before" in request.args else None
+                except (ValueError,TypeError):raise ValueError("Invalid graph history page")
+                data=server_graph_runtime.history(wid,limit=limit,before=before)
+                if not known and not data["runs"] and not server_graph_runtime.latest(wid):raise ValueError("Unknown workflow")
+                return server_auth.json_response({**data,"active":server_graph_runtime.active_summary()})
+            if view=="node_metrics":
+                if not event_id or not request.args.get("node"):raise ValueError("Select an exact graph execution and node")
+                return server_auth.json_response(server_graph_runtime.node_metrics(wid,event_id,request.args["node"]))
+            if view=="run":
+                receipt=server_graph_runtime.latest(wid,event_id)
+                if receipt is None and (event_id or not known):raise ValueError("Unknown graph execution or workflow")
+                return server_auth.json_response({"run":receipt,"active":server_graph_runtime.active_summary()})
+            if not known and server_graph_runtime.latest(wid,event_id) is None:raise ValueError("Unknown workflow")
             ref=server_graph_runtime.output_for(wid,request.args.get("event_id"),request.args.get("node"),"download")
             from server_graph_artifacts import bundle
             package,size=bundle(ref)
@@ -247,6 +258,9 @@ def api():
                 defaults=nodetorch_ops.CORE["tns-inference"]["params"]
                 if set(d["params"])-set(defaults):raise ValueError("Unknown playground parameter")
                 return server_auth.json_response(generate(ref,{**defaults,**d["params"]}))
+            if isinstance(d,dict) and d.get("action")=="stop":
+                if set(d)!={"action","workflow","event_id"}:raise ValueError("Stop requires an exact graph execution")
+                return server_auth.json_response(server_graph_runtime.stop_execution(d["workflow"],d["event_id"]))
             if isinstance(d,dict) and d.get("action")=="delete":
                 return _delete(d,request.args.get("view","status"))
             if isinstance(d,dict) and d.get("action") in ("preflight","run"):

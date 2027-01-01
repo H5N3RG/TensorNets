@@ -143,6 +143,8 @@ class Lowerer:
     def train(self,k):
         p=self.nodes[k]["params"];v=self.vars[k]
         self.placement(k)
+        if self.links[k].get("resume"):
+            raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")
         token=self.dependency(k,"tokens","tns-tokenizer","tokens")
         model=self.dependency(k,"model","tns-model","model")
         opt=self.dependency(k,"optimizer","torch-optimizer","optimizer")
@@ -195,6 +197,8 @@ class Lowerer:
                     self.placement(k)
                     src=self.source(k,"checkpoint",{"tns-train"})
                     self.emit(f"    {v} = save_model({src}_model, {src}_spec, {src}_tokenizer, {src}_metrics, {src}_optimizer, {src}_scheduler, args.output / {v!r}, {p['format']!r})")
+                elif op=="tns-load-training-checkpoint":
+                    raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")
                 elif op=="tns-load-model":
                     self.emit(f"    {v} = load_model(require(args.model, {k!r}, '--model'), device)")
                 elif op=="tns-merge-models":

@@ -17,6 +17,7 @@ from flask import Response, request, send_file
 
 import config
 import core
+import nodetorch_ops
 import corpus_builder
 import inference
 import job_events
@@ -211,6 +212,25 @@ class H:
             try:
                 import server_posttraining
                 return server_posttraining.base_artifact(post_base[1])
+            except (ValueError,OSError) as ex:return s.send({"error":str(ex)},code=400)
+
+        resume_match=re.fullmatch(r"/api/runs/([^/]+)/resume-source",u.path)
+        if resume_match:
+            if request.method!="GET":return s.send({"error":"Method not allowed"},code=405)
+            rid=resume_match[1]
+            if not server_state.settings["roles"]["coordinator"]:return s.send({"error":"Coordinator disabled"},code=409)
+            if not server_auth.is_admin_token():
+                peer=request.headers.get("X-Peer-Id","")
+                with server_state.lock:
+                    authorized=any(j.get("run_id")==rid and j.get("graph_recipe",{}).get("resume") and
+                                   server_state.settings["workers"].get(n,{}).get("peer_id")==peer for n,j in server_state.active.items())
+                if not authorized:return s.send({"error":"No authorized active resume job"},code=403)
+            try:
+                meta=server_training.load_run_meta(rid)
+                path=server_training.run_dir_for(rid)/"resume-source.pt"
+                if not meta.get("graph_run",{}).get("resume") or path.is_symlink() or not path.is_file():
+                    return s.send({"error":"Pinned resume checkpoint unavailable"},code=404)
+                return send_file(path,mimetype="application/octet-stream",conditional=False)
             except (ValueError,OSError) as ex:return s.send({"error":str(ex)},code=400)
 
         # Match run-scoped artifact endpoints: /api/runs/<run_id>/(corpus|trunk|tokenizer|checkpoint|upload)
@@ -883,7 +903,9 @@ class H:
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
                         reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
-                        if candidate.get("graph_recipe") and proto<14:
+                        if candidate.get("graph_recipe",{}).get("resume") and proto<nodetorch_ops.GRAPH_RESUME_PROTOCOL:
+                            server_state.event(name,"Graph continuation needs worker protocol 15","WARN")
+                        elif candidate.get("graph_recipe") and proto<nodetorch_ops.GRAPH_PROTOCOL:
                             server_state.event(name,"Graph training needs worker protocol 14","WARN")
                         elif candidate.get("type")=="posttrain" and proto<13:
                             server_state.event(name,"Posttraining needs worker protocol 13","WARN")

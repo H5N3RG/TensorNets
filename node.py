@@ -2,6 +2,7 @@
 import argparse
 from contextvars import ContextVar
 import http.client
+import hashlib
 import json
 import math
 import os
@@ -27,7 +28,7 @@ import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred
 
-PROTOCOL = 14
+PROTOCOL = 15
 _swarm_cache = None
 _swarm_key = None
 _prepared_peer = None
@@ -172,7 +173,7 @@ def _is_checkpoint_download(path):
     p = urlparse(path).path
     parts = p.split("/")
     return p == "/api/trunk" or (
-        len(parts) == 5 and parts[1:3] == ["api", "runs"] and bool(parts[3]) and parts[4] in ("trunk", "checkpoint")
+        len(parts) == 5 and parts[1:3] == ["api", "runs"] and bool(parts[3]) and parts[4] in ("trunk", "checkpoint", "resume-source")
     )
 
 
@@ -349,6 +350,10 @@ def run(job):
     shard_count = shard["count"] if isinstance(shard, dict) and shard.get("count") else architecture.data_shard_count(training)
     dataset_manifest = job.get("dataset_manifest")
     token_preparation=job.get("token_preparation")
+    graph_recipe=job.get("graph_recipe")
+    identity=(graph_recipe or {}).get("data_identity")
+    if (graph_recipe or {}).get("resume") and not job.get("resume"):
+        raise ValueError("Resume requested without a pinned checkpoint")
     if dataset_manifest and not token_preparation:
         raise ValueError("Update the coordinator and explicitly prepare the dataset; model workers no longer tokenize source data")
     if token_preparation:
@@ -359,6 +364,10 @@ def run(job):
                 tok = tokenizer.load_tokenizer(training)
         else:
             tok = tokenizer.ByteTokenizer()
+        if identity:
+            digest=hashlib.sha256(json.dumps(token_preparation,ensure_ascii=False,indent=2).encode()).hexdigest()
+            if identity.get("kind")!="prepared-tokens" or identity.get("token_preparation_sha256")!=digest or identity.get("tokenizer_sha256")!=tok.sha256():
+                raise ValueError("Worker token preparation differs from the graph data identity")
         print("Loading verified prepared token shards",flush=True)
         def fetch_prepared(tile,out):
             digest=tile["sha256"]
@@ -420,6 +429,9 @@ def run(job):
             if (training.get("tokenizer") or {}).get("type","byte")!="byte":
                 raise ValueError("BPE input requires explicit token preparation or local token shards")
             corpus_data = fetch_artifact('corpus', corpus_path)
+            if identity and (identity["kind"]!="raw-byte" or identity["corpus_sha256"]!=hashlib.sha256(corpus_data).hexdigest()
+                             or identity["tokenizer_sha256"]!=tokenizer.ByteTokenizer().sha256()):
+                raise ValueError("Worker raw corpus/tokenizer differs from the graph data identity")
 
         sh = core.split(corpus_data, n=shard_count, train_val_split=tv_split, ctx_len=ctx_len)
         all_train = sh[0 if t=="trunk" else architecture.specialist_shard(training,slot)][0] if flex else core.join_shards(x for x, _ in sh)
@@ -447,8 +459,13 @@ def run(job):
         m = factory.create("trunk").to(dev)
         if job.get("resume") and resume_path:
             raw_ckpt = fetch_artifact('resume', resume_path)
+            expected=(graph_recipe or {}).get("resume")
+            if expected and hashlib.sha256(raw_ckpt).hexdigest()!=expected["sha256"]:
+                raise ValueError("Resume checkpoint bytes differ from the pinned parent")
             resume_meta, state = core.inspect_checkpoint(raw_ckpt)
             core.verify_checkpoint_arch(resume_meta, training, label=f"{label}.pt")
+            if expected and (resume_meta.get("run_id")!=expected["run_id"] or resume_meta.get("step")!=expected["step"]):
+                raise ValueError("Resume checkpoint parent or step differs from the pinned request")
             m.load_state_dict(state)
             if flex:m.verify_identity()
         core.train(
@@ -504,6 +521,8 @@ def run(job):
         training=training,
         optimizer_state_dict=train_state.get("optimizer_state_dict"),
         step=train_state.get("step"),
+        graph_state=train_state.get("graph_state"),
+        best_val_loss=train_state.get("best_val_loss"),
     )
     upload_event_token = _upload_event.set(job.get("event_id"))
     try:

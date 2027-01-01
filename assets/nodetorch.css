@@ -203,3 +203,20 @@
 .graph-inspector .graph-worker-row select{width:auto}
 .graph-inspector [aria-invalid=true]{border-color:var(--error);outline:1px solid var(--error)}
 @container(max-width:550px){.graph-breadcrumb{top:66px;left:17px;right:12px}.graph-preflight-report{top:99px}}
+
+#graph-stop[hidden],#graph-history-more[hidden]{display:none!important}
+.graph-history{top:68px;left:17px;width:min(385px,calc(100% - 34px));z-index:7}
+.graph-history-toolbar{display:flex;gap:7px;margin-bottom:8px}
+#graph-history-list{display:grid;gap:6px;max-height:300px;overflow:auto}
+#graph-history-list button{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;width:100%;padding:7px 9px;font-size:12px}
+#graph-history-list button[aria-current=true]{border-color:var(--accent);background:var(--accent-soft)}
+#graph-history-details{margin-top:12px;overflow-wrap:anywhere}
+.graph-history-node{border-top:1px solid var(--line);padding:6px 0}
+.graph-history-node button{font-size:11px;padding:4px 7px}
+.graph-metrics-spark{display:block;width:100%;height:auto;background:var(--surface2);border-radius:5px;margin:4px 0}
+.graph-metric-caption{font-size:10px;color:var(--muted)}
+.graph-workflow-card .graph-live-badge{color:var(--accent);font-weight:700}
+
+.graph-node-metrics{padding:4px 8px 7px;border-top:1px solid var(--line);font-size:10px}
+.graph-editor:has(#graph-stop:not([hidden])) .graph-breadcrumb{left:270px}
+@container(max-width:550px){.graph-editor:has(#graph-stop:not([hidden])) .graph-breadcrumb{left:17px}}

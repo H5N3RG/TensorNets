@@ -220,12 +220,12 @@ def add_native(g,nid,operation,params=None):
     g["nodes"].append({"id":nid,"kind":"core","operation":operation,"params":params or {},"x":100,"y":100})
 
 
-def run_worker_job(client,hdr,monkeypatch):
+def run_worker_job(client,hdr,monkeypatch,protocol=14):
     deadline=time.monotonic()+15
     job=None
     while time.monotonic()<deadline:
-        job=client.post("/api/poll",headers=hdr,json={"name":"graph-worker","protocol":14,"device":"cpu",
-            "capabilities":{"backend":"cpu","protocol":14,"transformers_version":"5.27.1"}}).json["job"]
+        job=client.post("/api/poll",headers=hdr,json={"name":"graph-worker","protocol":protocol,"device":"cpu",
+            "capabilities":{"backend":"cpu","protocol":protocol,"transformers_version":"5.27.1"}}).json["job"]
         if job:break
         time.sleep(.05)
     assert job,"graph failed to queue next trainer"
