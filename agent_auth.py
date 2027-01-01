@@ -521,18 +521,6 @@ def _cleanup_expired_pkce() -> None:
         _PENDING_PKCE.pop(k, None)
 
 
-def decode_jwt_payload(token: str) -> dict:
-    """Decode the payload segment of a JWT without verifying the signature."""
-    parts = str(token or "").split(".")
-    if len(parts) < 2:
-        return {}
-    try:
-        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-    except Exception:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _fetch_jwks(jwks_url: str, *, force_refresh: bool = False) -> list:
     now = time.time()
     with _JWKS_LOCK:

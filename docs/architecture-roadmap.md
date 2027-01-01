@@ -1,58 +1,93 @@
-# Architecture layer: incremental rollout
+# Roadmap and design questions
 
-## Why this change
+This is a forward-looking document. It separates architectural goals from
+the [implemented contracts](ARCHITECTURE.md). It is not a release schedule,
+performance promise or claim that all proposed operations already exist.
 
-The original core combined shape configuration, hard-wired classic/modern
-block construction, a specific frozen-trunk/expert schedule and the transport
-checkpoint format. Merely adding more dimension presets would not solve this.
-The first priority is a single declarative contract; changing transport before
-the module boundaries are stable would break compatibility twice.
+## Direction
 
-## Increment 1 — implemented
+TensorNets began with a custom trunk/expert experiment and a conventional
+training dashboard. The main direction has changed: a graph-first workspace
+over established PyTorch/Transformers model implementations, with typed
+reusable operations, explicit asset preparation, independent network roles
+and a common operator/agent interface.
 
-- Registry/specification: JSON schema v1, immutable user revisions, explicit
-  native component registry with legacy-compatible profiles and safe preview
-  configurations.
-- Resolver/validator: deterministic resolved defaults, head/KV/RoPE/FFN and
-  layer override constraints; analytical counts without Torch allocation.
-- Factory: native Classic/Modern retain their exact state keys and semantics;
-  Custom composes registered normalization, attention, position and FFN
-  modules, with explicit expert and router settings.
-- Planner: a sequence of typed modules and dependencies, native
-  `tns-frozen-trunk-experts-v1` strategy, artifact roles, stage identity and
-  trainable/frozen module lists. New jobs carry the resolved stage and
-  manifest, checked by worker protocol 4 for Custom. Existing native worker
-  protocol remains compatible for existing Classic/Modern profiles.
-- Run pinning: architecture hash remains the existing legacy identity.
-  Full resolved manifest hash independently binds component and partition
-  contracts in new runs, checkpoints and merged snapshots. Old runs derive
-  the native manifest from their saved architecture (pin on next dispatch).
-- Registry/REST/CLI/Harness/Studio use the same validated contracts. No
-  remote code, arbitrary executable plugins or auto-training on activation.
+Today the Graph can execute registered causal-language-model operations,
+including dense training, verified compatible checkpoint resume,
+posttraining and independent FlexOlmo expert training/assembly. The data
+library and Model Gallery own original/prepared data and model artifacts.
+Legacy interfaces and old artifact readers are compatibility paths, not
+preferred ways to design new workflows.
 
-## Increment 2 — next: Weight Artifact Protocol v3
+Future work should extend these contracts rather than adding unrelated UX
+silos or forcing the user into a single hardcoded model topology.
 
-Keep the existing checkpoint reader and full-resume envelope as compatibility
-paths. Introduce a content-addressed weights-only, immutable module artifact
-and a separate optimizer/step/resume artifact. Each module manifest should
-declare architecture identity, tensors (shape/dtype/bytes), file SHA-256 and
-dependency module hashes, not an absolute file path. Frozen trunk consumers
-request weights only; resume requests both. Start with file-backed
-safetensors/mmap and bounded streaming, reuse the existing private swarm and
-verified CAS, and add run-independent digest reuse. Commit atomically only
-after complete hash and shape verification; measure network bytes, peak RAM,
-identical logits and resume equivalence. Do not silently cast to BF16 or
-discard optimizer state. Delta transport is deferred until measurements
-justify it.
+## Priorities
 
-## Increment 3 — additional executable backends
+### Graph capability and portability
 
-Import and inspect known Hugging Face configuration data now; templates and
-other topologies are **not trainable** until each backend explicitly registers
-a factory, tokenizer/shape contract, execution strategy, merge/inference
-implementation and compatibility tests. Dense training can become the first
-alternative strategy. Layer-MoE/hybrid require a different module/gradient
-dependency graph and routing/merge semantics; they are not approximated by a
-native residual expert. Do not instantiate custom remote code or pretend a
-native module is a pretrained HF model. Native independent expert training
-remains the default until an alternate strategy passes real paired benchmarks.
+- Extend the native node registry through typed operation contracts and
+  coherent parameter categories instead of introducing redundant nodes.
+- Improve preflight, node placement, runtime diagnostics and executable
+  standalone exports for more operation combinations.
+- Design an explicit, isolated custom-code execution boundary before allowing
+  agent-generated arbitrary Python to run. The existing AST/definition
+  mechanism is design-only, not a security sandbox.
+- Preserve the same workflow representation across editor, agent and runtime,
+  including revision conflicts, subgraphs and reproducible export.
+
+### Model families and the asset library
+
+- Extend model metadata and adapter contracts for additional architecture
+  families; separate task/modality from serialization, quantization and
+  provenance.
+- Add supported image, audio and multimodal model families and diffusion
+  training/inference only with appropriate data and execution operations.
+- Broaden compatible import/export, quantization and deployment with explicit
+  validation and backend support; a filename extension alone does not
+  determine architecture, runtime compatibility or training readiness.
+- Keep full optimizer/RNG checkpoints distinct from portable weight-only
+  exports. Improve artifact provenance and storage deduplication where
+  measurements justify it.
+
+### Distributed training and trust
+
+- Benchmark real heterogeneous workers, transfer times, memory usage and
+  failure recovery with reproducible data and equivalent model configurations.
+  A completed system test does not establish downstream model quality.
+- Compare established independent-expert methods to dense distributed
+  strategies such as periodic Local-SGD/DiLoCo, and tightly coupled
+  DDP/FSDP/pipeline methods where networking permits. They solve different
+  problems and need distinct verified algorithms, not one generic merge.
+- Keep the optional Broker discovery board separate from actual scheduling and
+  execution. A board acceptance is a contact decision, not a compute receipt.
+- Design independently verifiable execution receipts and explicit
+  reliability semantics before considering signed attestations. A future
+  certificate must bind issuer, member key, evidence, scope, validity and
+  revocation. No reliable execution score or signed certificate is present
+  today; self-reported hardware and board application status are not proof.
+- Preserve locally controlled authorization and avoid unsolicited public
+  compute offers, dataset exposure or automatic trust expansion.
+
+### Data and deployment
+
+- Validate source mirrors, dataset licenses and large resumable acquisitions
+  in real installations, not only simulated endpoints. Keep data budgets
+  configurable, including explicitly unbounded acquisition.
+- Reuse original bytes and immutable preparation recipes; avoid duplicating
+  data unnecessarily or implicitly preprocessing on every training start.
+- Improve actual device support via hardware-specific training tests, not
+  merely detecting a driver or reporting a configured backend.
+- Review package organization and installer migration separately. Do not
+  move active modules, launcher paths or persistent data without a staged
+  compatibility and update plan.
+
+## Acceptance philosophy
+
+Before removing a compatibility path, demonstrate a replacement through
+the corresponding end-to-end operation: acquisition through prepared
+artifact, training through verified saved weights, inference from an exact
+model, resume through a child checkpoint, or peer registration through actual
+eligible job placement. Track distinct metrics for model quality, hardware
+performance and transport reliability. Keep the README, CLI help and Agent
+capability index consistent with the implemented behavior.

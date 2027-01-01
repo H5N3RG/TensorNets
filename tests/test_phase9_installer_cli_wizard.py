@@ -893,6 +893,92 @@ class TnsUpdateTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("Already up to date", again.stdout)
 
+    def test_flat_install_upgrades_to_package_capable_bridge_then_package_source(self):
+        prefix = self.make_copied_install()
+        # Reproduce the actual pre-bridge file enumerator. All other code is
+        # unchanged; the old process must copy the new CLI before any package
+        # becomes a required import.
+        old = prefix / "cli.py"
+        bridge = old.read_text(encoding="utf-8")
+        old.write_text(bridge.replace(
+            '_UPDATE_DIRS = ("docs", "tests", "samples", "assets", "tensornets")',
+            '_UPDATE_DIRS = ("docs", "tests", "samples", "assets")',
+        ), encoding="utf-8")
+        self.assertNotEqual(old.read_text(encoding="utf-8"), bridge)
+        self.publish_change("PACKAGE-BRIDGE")
+        first = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(self.bare))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn('"assets", "tensornets"', old.read_text(encoding="utf-8"))
+        self.assertFalse((prefix / "tensornets").exists())
+        self.assert_user_state_preserved(prefix)
+
+        package = self.src / "tensornets"
+        (package / "runtime").mkdir(parents=True)
+        for file in ("__init__.py", "runtime/__init__.py"):
+            (package / file).write_text("", encoding="utf-8")
+        (package / "runtime" / "probe.py").write_text("VALUE = 42\n", encoding="utf-8")
+        # A non-code asset must also travel with its owning package.
+        (package / "runtime" / "template.txt").write_text("package asset", encoding="utf-8")
+        # The allowlist must not copy unrelated directories.
+        (self.src / "unmanaged").mkdir()
+        (self.src / "unmanaged" / "user.txt").write_text("not application code", encoding="utf-8")
+        # Require the nested module in the next CLI so an incomplete copy fails.
+        cli = self.src / "cli.py"
+        source = cli.read_text(encoding="utf-8")
+        cli.write_text(source.replace('if __name__ == "__main__":',
+            'from tensornets.runtime.probe import VALUE\nassert VALUE == 42\n\nif __name__ == "__main__":'),
+            encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "Nested application package")
+        _git(self.src, "push", "-q", str(self.bare), "main")
+        second = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(self.bare))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        probe = self.run_installed(prefix, "--help")
+        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+        self.assertEqual((prefix / "tensornets/runtime/template.txt").read_text(), "package asset")
+        self.assertFalse((prefix / "unmanaged").exists())
+        self.assert_user_state_preserved(prefix)
+
+        fresh = self.base / "fresh_package_install"
+        env = {**os.environ, **GIT_ENV, "PYTHON": PY, "XDG_CONFIG_HOME": str(self.base / "xdg")}
+        setup = subprocess.run(
+            ["bash", "setup.sh", "--prefix", str(fresh), "--bin-dir", str(self.base / "fresh_bin"),
+             "--config-dir", str(self.base / "fresh_config"), "--no-install", "--no-systemd", "--non-interactive"],
+            cwd=self.src, env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
+        self.assertEqual((fresh / "tensornets/runtime/template.txt").read_text(), "package asset")
+        self.assertFalse((fresh / "unmanaged").exists())
+
+    def test_skipped_bridge_requires_force_with_independent_bootstrap(self):
+        prefix = self.make_copied_install()
+        old = prefix / "cli.py"
+        bridge = old.read_text(encoding="utf-8")
+        old.write_text(bridge.replace(
+            '_UPDATE_DIRS = ("docs", "tests", "samples", "assets", "tensornets")',
+            '_UPDATE_DIRS = ("docs", "tests", "samples", "assets")',
+        ), encoding="utf-8")
+        package = self.src / "tensornets"
+        package.mkdir()
+        (package / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
+        _git(self.src, "add", "-A")
+        _git(self.src, "commit", "-q", "-m", "Package fixture with independent updater")
+        _git(self.src, "push", "-q", str(self.bare), "main")
+        opts = ("--no-deps", "--no-restart", "--source", str(self.bare))
+        first = self.run_installed(prefix, "update", *opts)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertFalse((prefix / "tensornets").exists())
+        self.assertEqual(json.loads((prefix / ".tensornets-install.json").read_text())["commit"],
+                         _git(self.src, "rev-parse", "HEAD"))
+        second = self.run_installed(prefix, "update", *opts)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("Already up to date", second.stdout)
+        self.assertFalse((prefix / "tensornets").exists())
+        repaired = self.run_installed(prefix, "update", "--force", *opts)
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertTrue((prefix / "tensornets/__init__.py").is_file())
+        self.assert_user_state_preserved(prefix)
+
     def test_update_help_lists_options(self):
         r = subprocess.run([PY, str(ROOT / "cli.py"), "update", "--help"], cwd=str(ROOT), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)

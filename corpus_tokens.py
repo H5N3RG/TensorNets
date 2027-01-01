@@ -9,10 +9,6 @@ import numpy as np
 from corpus_store import validate_tiles, fetch_tile, iter_records, hash_file, ORIGINAL_FORMAT
 import eventlog
 
-def estimate_token_budget(params,tokens_per_param=20):
-    n=max(1024,int(params)*tokens_per_param)
-    return {"recommended_tokens":n,"tokens_per_param":tokens_per_param}
-
 def build_manifest(training,tokenizer_hash,shard_index=0,shard_count=1,*,deduplicate=False,budget_mode=None):
     c=training["corpus"]
     tiles=validate_tiles(c.get("tiles",[]))

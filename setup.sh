@@ -329,7 +329,9 @@ if ((!dev_mode)) && [[ "$SOURCE_DIR" != "$PREFIX" ]]; then
   for f in "$SOURCE_DIR"/*.py "$SOURCE_DIR"/ui.html "$SOURCE_DIR"/requirements.txt "$SOURCE_DIR"/tns "$SOURCE_DIR"/setup.sh; do
     [[ -f "$f" ]] && cp -f "$f" "$PREFIX/"
   done
-  for d in samples assets docs; do
+  # Keep this explicit application-directory allowlist aligned with cli.py.
+  # "tensornets" is reserved for packaged code, never runtime/user state.
+  for d in samples assets docs tensornets; do
     if [[ -d "$SOURCE_DIR/$d" ]]; then
       mkdir -p "$PREFIX/$d"
       cp -rf "$SOURCE_DIR/$d/." "$PREFIX/$d/"

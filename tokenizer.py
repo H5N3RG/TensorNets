@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -271,37 +270,3 @@ def configured_tokenizer_path(training_cfg) -> str:
     if not isinstance(training_cfg, dict):
         return ""
     return str((training_cfg.get("tokenizer") or {}).get("path") or "").strip()
-
-
-def ensure_run_tokenizer(training_cfg, run_dir, *, corpus_path=None, text_samples=None) -> Tokenizer:
-    """Return the run's tokenizer, copying or training tokenizer.json into run_dir for BPE runs."""
-    tcfg = (training_cfg or {}).get("tokenizer") or {}
-    if tcfg.get("type", "byte") == "byte":
-        return ByteTokenizer()
-    rdir = Path(run_dir)
-    rdir.mkdir(parents=True, exist_ok=True)
-    dst = rdir / "tokenizer.json"
-    if dst.is_file():
-        return BPETokenizer.from_file(dst)
-    explicit = configured_tokenizer_path(training_cfg)
-    if explicit and not Path(explicit).is_file():
-        raise FileNotFoundError(f"Configured tokenizer.path does not exist: {explicit}")
-    existing = resolve_tokenizer_path(training_cfg, run_dir=None)
-    if existing is not None:
-        shutil.copy2(existing, dst)
-        return BPETokenizer.from_file(dst)
-    vocab_size = int(tcfg.get("vocab_size") or (training_cfg.get("model") or {}).get("vocab_size") or 32000)
-    if text_samples is not None:
-        samples = [t for t in text_samples if isinstance(t, str) and t]
-        if not samples:
-            raise ValueError("Cannot train BPE tokenizer: the corpus sample contained no text.")
-        tok = BPETokenizer.train_texts(samples, vocab_size=vocab_size)
-        tok.save(dst)
-        return tok
-    if corpus_path is not None and Path(corpus_path).is_file():
-        tok = BPETokenizer.train([corpus_path], vocab_size=vocab_size)
-        tok.save(dst)
-        return tok
-    raise FileNotFoundError(
-        "Cannot initialize BPE tokenizer: no tokenizer.json found and no corpus file provided."
-    )

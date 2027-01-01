@@ -1350,7 +1350,9 @@ INSTALL_METADATA_NAME = ".tensornets-install.json"
 _UPDATE_TOP_FILES = (
     "ui.html", "setup.sh", "tns", "requirements.txt", "README.md", "LICENSE", ".gitignore",
 )
-_UPDATE_DIRS = ("docs", "tests", "samples", "assets")
+# Reserved namespace for future packaged application code. Keep root entrypoints
+# flat until pre-package copied installers have an explicit upgrade path.
+_UPDATE_DIRS = ("docs", "tests", "samples", "assets", "tensornets")
 _UPDATE_EXECUTABLES = ("setup.sh", "tns", "cli.py", "hardware.py")
 _PROTECTED_NAMES = {".tensornets", "run", "training_data", "model_imports", "corpus", "corpus.txt", "venv", ".venv", "config.json", ".git"}
 
