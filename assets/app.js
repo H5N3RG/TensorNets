@@ -328,6 +328,7 @@ function setNetTab(target){
 }
 function page(p) {
   if(!titles[p])return;
+  window.currentAttentionTab=p;window.renderOperatorAttention?.(p);
   document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);
   const navPage=compatibilityPages[p]?'settings':p;
   document.querySelectorAll('#primary-navigation button[data-page]').forEach(e=>{if(e.dataset.page===navPage)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
@@ -2745,7 +2746,6 @@ function renderRadar(d,forceForm=false){
   lastRadarData=d;
   const fw=d.firewall||{},cnt=d.counts||{};
   const pCount=cnt.pending||0;
-  const pb=$('radar-pending-badge');if(pb){pb.textContent=String(pCount);pb.hidden=(pCount===0);}
   if($('radar-fw-mode-pill'))$('radar-fw-mode-pill').textContent=fw.mode||'manual';
   if($('radar-pending-count'))$('radar-pending-count').textContent=pCount+' pending';
   if($('radar-approved-count'))$('radar-approved-count').textContent=(cnt.approved||0)+' approved';
@@ -5103,7 +5103,7 @@ setInterval(()=>{if(!$('page-network').hidden&&!document.hidden)loadBoard()},100
 
 
 // Local custom-node development. Metadata and editable source are inert;
-// the trust state can only be changed by an explicit local terminal action.
+// operator approval is distinct from agent-accessible development actions.
 let customSelected=null,customDirty=false,customBusy=false;
 function customStatus(text){$('custom-status').textContent=text||''}
 function customAllowDiscard(){return !customDirty||confirm('Discard unsaved custom-node edits?')}
@@ -5112,14 +5112,15 @@ function showCustomNode(row){
   $('custom-editor').hidden=!row;$('custom-empty').hidden=!!row;$('custom-preview').hidden=!row;
   if(!row)return;
   $('custom-title').textContent=row.package;
-  $('custom-trust-status').textContent=row.ready?'Trusted · ready':row.trusted?'Trusted · dependencies missing':'Not trusted';
+  $('custom-trust-status').textContent=row.ready?'Trusted · ready':row.trusted?'Trusted · dependencies missing':row.review_declined?'Revoked':'Not trusted';
   $('custom-validation').textContent=row.error||('SDK manifest valid · version '+row.manifest.version+(row.missing_dependencies?.length?' · missing: '+row.missing_dependencies.join(', '):''));
   $('custom-contract-preview').textContent=row.manifest?JSON.stringify({role:row.manifest.role,inputs:row.manifest.inputs,outputs:row.manifest.outputs,parameters:row.manifest.parameters,dependencies:row.manifest.dependencies,planner:row.manifest.planner},null,2):'Invalid contract';
   $('custom-test').disabled=!row.ready||row.graph_example;
   $('custom-export').disabled=!!row.error;
   $('custom-source').value=row.files[$('custom-file').value]||'';
-  $('custom-trust-command').value=row.error?'Fix validation errors first':'tns custom-node trust '+row.package+' --sha256 '+row.digest;
+  $('custom-trust-command').value=row.error?'Fix validation errors first':'tns approve '+row.package;
   $('custom-revoke-command').value='tns custom-node revoke '+row.package;
+  updateCustomApprovals();
   $('custom-test-result').textContent=row.graph_example?'Run this example in Graph with real reference inputs.':'';
 }
 async function loadCustomNodes(){
@@ -5143,29 +5144,29 @@ $('custom-file').addEventListener('change',()=>{
   $('custom-file').dataset.last=$('custom-file').value;
   $('custom-source').value=customSelected.files[$('custom-file').value]||'';customDirty=false;
   $('custom-test').disabled=!customSelected.ready||customSelected.graph_example;
-  $('custom-export').disabled=!!customSelected.error;
+  $('custom-export').disabled=!!customSelected.error;updateCustomApprovals();
 });
-$('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;$('custom-export').disabled=true;customStatus('Unsaved draft')});
+$('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;$('custom-export').disabled=true;updateCustomApprovals();customStatus('Unsaved draft')});
 async function customAction(fn){
   if(customBusy)return;customBusy=true;
-  const controls=['custom-create','custom-save','custom-refresh','custom-test','custom-export'];
+  const controls=['custom-create','custom-save','custom-refresh','custom-test','custom-export','custom-approve','custom-revoke'];
   controls.forEach(id=>$(id).disabled=true);
   try{await fn()}catch(e){customStatus(e.message)}finally{
     customBusy=false;controls.forEach(id=>$(id).disabled=false);
     $('custom-test').disabled=customDirty||!customSelected?.ready||customSelected?.graph_example;
     $('custom-export').disabled=customDirty||!customSelected||!!customSelected.error;
-    await loadCustomNodes().catch(e=>customStatus(e.message));
+    updateCustomApprovals();await loadCustomNodes().catch(e=>customStatus(e.message));window.refreshOperatorAttention?.();
   }
 }
 $('custom-refresh').addEventListener('click',()=>{if(customAllowDiscard())customAction(async()=>{if(customSelected)showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(customSelected.package)));customStatus('Refreshed')})});
 $('custom-create').addEventListener('click',()=>{if(customAllowDiscard())customAction(async()=>{
   showCustomNode(await api('/api/custom-nodes',{action:'scaffold',package:$('custom-package').value.trim(),role:$('custom-role').value}));
-  $('custom-package').value='';customStatus('Scaffold created. Review and authorize the exact revision locally.')
+  $('custom-package').value='';customStatus('Scaffold created. Review and approve the exact revision.')
 })});
 $('custom-save').addEventListener('click',()=>customAction(async()=>{
   if(!customSelected)return;
   showCustomNode(await api('/api/custom-nodes',{action:'save',package:customSelected.package,file:$('custom-file').value,content:$('custom-source').value,digest:customSelected.digest}));
-  customStatus(customSelected.error?'Draft saved; correct the validation error.':'Saved and validated. Reauthorize changed code locally.')
+  customStatus(customSelected.error?'Draft saved; correct the validation error.':'Saved and validated. Review and approve changed code.')
 }));
 $('custom-test').addEventListener('click',()=>customAction(async()=>{
   if(!customSelected?.ready)return;
@@ -5174,7 +5175,7 @@ $('custom-test').addEventListener('click',()=>customAction(async()=>{
     $('custom-test-result').textContent=JSON.stringify(result.outputs,null,2);customStatus('Example passed')}catch(e){$('custom-test-result').textContent='Example failed';throw e}
 }));
 
-window.openCustomNodeDevelopment=row=>{if(customAllowDiscard()){page('custom-nodes');showCustomNode(row);loadCustomNodes().catch(e=>customStatus(e.message));customStatus('Native operation forked. Review package and authorize exact revision locally.')}};
+window.openCustomNodeDevelopment=row=>{if(customAllowDiscard()){page('custom-nodes');showCustomNode(row);loadCustomNodes().catch(e=>customStatus(e.message));customStatus('Native operation forked. Review and approve the package revision.')}};
 
 $('custom-export').addEventListener('click',()=>customAction(async()=>{
   if(customDirty||!customSelected||customSelected.error)return;
@@ -5185,3 +5186,60 @@ $('custom-export').addEventListener('click',()=>customAction(async()=>{
   a.href=url;a.download=pkg+'-'+digest.slice(0,12)+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   customStatus('Exported exact package revision; no trust or application state is included')
 }));
+
+function updateCustomApprovals(){
+  $('custom-approve').disabled=customBusy||customDirty||!customSelected||!!customSelected.error||customSelected.trusted;
+  $('custom-revoke').disabled=customBusy||customDirty||!customSelected?.trusted;
+}
+let pendingCustomReview=null;
+const customApprovalRoute='/api/operator/custom-node-approval';
+$('custom-approve').onclick=()=>customAction(async()=>{
+  if(!customSelected||customDirty)return;
+  const {package:pkg,digest}=customSelected;
+  const result=await api(customApprovalRoute,{action:'review',package:pkg,digest});
+  pendingCustomReview={package:pkg,digest,challenge:result.challenge};
+  const review=result.review||result;
+  $('custom-approval-files').textContent=pkg+' · '+(review.version||review.manifest?.version||'')+'\nSHA-256: '+digest+'\n\n'+JSON.stringify(review.review_files||[],null,2);
+  $('custom-approval-dialog').showModal();
+});
+$('custom-approval-cancel').onclick=()=>{$('custom-approval-dialog').close();pendingCustomReview=null};
+$('custom-approval-confirm').onclick=()=>customAction(async()=>{
+  if(!pendingCustomReview)return;
+  const review=pendingCustomReview;pendingCustomReview=null;$('custom-approval-dialog').close();
+  try{await api(customApprovalRoute,{action:'approve',...review,reviewed:true});customStatus('Package revision approved');}
+  finally{showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(review.package)));window.NodeTorch?.refresh(true).catch(()=>{})}
+});
+$('custom-revoke').onclick=()=>customAction(async()=>{
+  if(!customSelected?.trusted)return;
+  const {package:pkg,digest}=customSelected;
+  await api(customApprovalRoute,{action:'revoke',package:pkg,digest});
+  showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(pkg)));customStatus('Approval revoked');window.NodeTorch?.refresh(true).catch(()=>{});
+});
+let attentionState={tabs:{},counts:{}},attentionBusy=false;
+function attentionAction(row){
+  if(row.tab==='agent'){setAgentDrawer(true);openAgentSession(row.target).catch(()=>{});return}
+  page(row.tab);
+  if(row.tab==='custom-nodes'&&customAllowDiscard())api('/api/custom-nodes?package='+encodeURIComponent(row.target)).then(showCustomNode).catch(e=>customStatus(e.message));
+  else if(row.tab==='data'){showDataView(row.kind==='acquisition'?'jobs':'preparation');if(row.kind==='acquisition')api('/api/data/builder').then(r=>{renderCorpusBuilds(r.builds||[]);$('cb-jobs').value=row.target;renderCorpusBuilds(r.builds||[])}).catch(()=>{})}
+  else if(row.tab==='settings')showSettingsView('providers');
+  else if(row.tab==='inference'){setGalleryView('library');const panel=$('model-import-panel');if(panel)panel.open=true;loadModelImports().then(()=>{$('model-import-folder').value=row.target}).catch(()=>{});}
+  else if(row.tab==='network'){boardView('local');$('radar-pending-list')?.scrollIntoView({block:'center'})}
+  else if(row.tab==='graph'&&row.kind==='preflight')$('graph-preflight')?.click();
+}
+function attentionList(box,rows){
+  if(!box)return;box.hidden=!rows.length;
+  const fingerprint=JSON.stringify(rows);if(box.dataset.fingerprint===fingerprint)return;
+  box.dataset.fingerprint=fingerprint;box.replaceChildren();if(!rows.length)return;
+  const title=document.createElement('strong');title.textContent='Needs attention';box.append(title);
+  for(const row of rows){const line=document.createElement('div');line.className='attention-row';const info=document.createElement('span');info.textContent=row.title+' · '+row.message;line.append(info);
+    const go=document.createElement('button');go.type='button';go.className='subtle';go.textContent='Review';go.onclick=()=>attentionAction(row);line.append(go);
+    if(row.dismissible){const dismiss=document.createElement('button');dismiss.type='button';dismiss.className='subtle';dismiss.textContent='Dismiss';dismiss.onclick=async()=>{try{attentionState=await api('/api/attention',{action:'dismiss',id:row.id});renderAttention()}catch(e){dismiss.title=e.message}};line.append(dismiss)}box.append(line);
+  }
+}
+function renderAttention(tab=window.currentAttentionTab||'graph'){
+  document.querySelectorAll('[data-attention-tab]').forEach(x=>{const n=attentionState.counts?.[x.dataset.attentionTab]||0;x.textContent=n;x.hidden=n===0;x.setAttribute('aria-label',n+' items need attention')});
+  attentionList($('attention-panel'),attentionState.tabs?.[tab]||[]);attentionList($('agent-attention-list'),attentionState.tabs?.agent||[]);
+}
+async function refreshAttention(){if(attentionBusy)return;attentionBusy=true;try{attentionState=await api('/api/attention');renderAttention()}catch(e){attentionState={tabs:{},counts:{}};renderAttention()}finally{attentionBusy=false}}
+window.renderOperatorAttention=renderAttention;window.refreshOperatorAttention=refreshAttention;
+setInterval(()=>{if(!document.hidden)refreshAttention()},5000);refreshAttention();

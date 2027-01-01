@@ -49,6 +49,12 @@ def cmd_show(args):
     print(f"Architecture:    {config.arch_summary(t)}")
     print(f"arch_hash:       {config.arch_hash(t)}")
     print()
+    if getattr(args,"output_mode",None)=="light" or (getattr(args,"output_mode",None) is None and sys.stdout.isatty()):
+        roles=cfg.get("roles",{})
+        print("Roles: "+(", ".join(k for k,v in roles.items() if v) or "none"))
+        print("Device: "+str(cfg.get("hardware",{}).get("device","auto")))
+        print("Full configuration: tns --json config show")
+        return 0
     section = None
     for key, value in config.flatten_config(cfg):
         top = key.split(".")[0]
@@ -1210,21 +1216,63 @@ def cmd_corpus(args):
             payload["id"]=args.id
             if act=="activate":payload.update(token_budget=args.budget,allow_partial=args.allow_partial,**({"token_budget_mode":args.budget_mode} if getattr(args,"budget_mode",None) else {}))
         out=_cli_coord_request(url,config.token(),"POST","/api/data/builder",payload)
-    print(json.dumps(out,indent=2,ensure_ascii=False))
+    from tensornets.operator import emit
+    emit(out,args,"corpus",act)
     return 0
+
+
+def _exact_operator_target(rows,value,key="id",name="name"):
+    direct=[row for row in rows if row.get(key)==value]
+    matches=direct or [row for row in rows if row.get(name)==value]
+    if len(matches)!=1:raise ValueError("Select an exact, unambiguous target from the list")
+    return matches[0]
+
+
+def _operator_defaults(args,url,token):
+    """CLI-only convenience: resolve identities without weakening Harness CAS."""
+    from tensornets.operator import confirm
+    group,action=args.command,args.action
+    def get(path):return _cli_library_request(url,token,"GET",path)
+    if group=="graph":
+        if action=="run" and not args.revision:
+            row=get("/api/graph?view=status");args.revision=row["revision"]
+        elif action=="stop" and (not args.workflow or not args.event):
+            active=get("/api/graph?view=run").get("active")
+            if not active:raise ValueError("No active graph job")
+            if args.workflow and args.workflow!=active["workflow_id"] or args.event and args.event!=active["event_id"]:
+                raise ValueError("The specified workflow or event is not the active graph job")
+            args.workflow=active["workflow_id"];args.event=active["event_id"]
+        elif action in ("open","delete"):
+            row=_exact_operator_target(get("/api/graph?view=status")["workflows"],args.id)
+            args.id=row["id"]
+            if action=="delete":
+                if not args.revision:args.revision=row["revision"]
+                confirm("Delete saved workflow "+row["name"]+" ("+row["id"]+")? Datasets and models stay.",bool(args.confirm or args.yes))
+                args.confirm=True
+    if group=="sources" and action=="delete" and not args.revision:
+        row=_exact_operator_target(get("/api/data/sources")["sources"],args.id)
+        confirm("Remove dataset source "+str(row.get("name",args.id))+"? Downloaded data stays.",args.yes)
+        args.id=row["id"];args.revision=row["revision"]
+    if group=="model" and action=="adapter-delete" and not args.revision:
+        row=_exact_operator_target(get("/api/inference/adapters")["adapters"],args.run_id,"run_id")
+        confirm("Delete adapter "+row["run_id"]+"? Its existing merged model stays.",args.yes)
+        args.revision=row["revision"]
 
 
 def cmd_operator(args):
     import agent_tns
-    method,path,payload=agent_tns.operator_request(args.command+" "+args.action,vars(args))
+    from tensornets.operator import emit
     cfg=config.load()
+    url=f"http://127.0.0.1:{cfg['network']['port']}";tok=config.token()
+    _operator_defaults(args,url,tok)
+    method,path,payload=agent_tns.operator_request(args.command+" "+args.action,vars(args))
     try:
-        out=_cli_coord_request(f"http://127.0.0.1:{cfg['network']['port']}",config.token(),method,path,payload)
+        out=_cli_coord_request(url,tok,method,path,payload)
     except urllib.error.HTTPError as ex:
         try:message=json.loads(ex.read().decode("utf-8")).get("error") or str(ex)
         except (ValueError,TypeError,AttributeError):message=str(ex)
         raise ValueError(message) from ex
-    print(json.dumps(out,indent=2,ensure_ascii=False))
+    emit(out,args)
     return 1 if args.command=="posttrain" and args.action=="preflight" and not out.get("ready") else 0
 
 
@@ -1245,7 +1293,8 @@ def cmd_files(args):
         ref=args.ref if not args.ref.startswith("up-") else "upload:"+args.ref
         path="/api/data/library?ref="+quote(ref,safe="")+("&force=true" if args.force else "")
         out=_cli_library_request(url,config.token(),"DELETE",path)
-    print(json.dumps(out,indent=2,ensure_ascii=False))
+    from tensornets.operator import emit
+    emit(out,args,"files")
     return 0
 
 
@@ -1254,11 +1303,13 @@ def cmd_runs(args):
     cfg=config.load();url=f"http://127.0.0.1:{cfg['network']['port']}"
     out=_cli_library_request(url,config.token(),"GET","/api/runs")
     if args.action=="delete":
-        if not args.confirm:raise ValueError("Use --confirm to remove the exact run and its model weights")
+        from tensornets.operator import confirm
         row=next((x for x in out["runs"] if x["run_id"]==args.run_id),None)
         if not row or not row.get("delete_revision"):raise ValueError("Unknown or non-removable saved run")
+        confirm("Delete saved run "+args.run_id+" and its model weights? Datasets stay.",bool(args.confirm or getattr(args,"yes",False)))
         out=_cli_library_request(url,config.token(),"DELETE","/api/runs/"+quote(args.run_id,safe="")+"?revision="+row["delete_revision"])
-    print(json.dumps(out,indent=2,ensure_ascii=False))
+    from tensornets.operator import emit
+    emit(out,args,"run")
     return 0
 
 
@@ -1286,7 +1337,8 @@ def cmd_arch(args):
         if not isinstance(out, dict) or not isinstance(out.get("spec"), dict):
             raise RuntimeError("Architecture API did not return an exportable specification")
         out = out["spec"]
-    print(json.dumps(out, indent=2, ensure_ascii=False))
+    from tensornets.operator import emit
+    emit(out,args,"arch",always_json=args.action=="export")
     return 0
 
 
@@ -1334,11 +1386,13 @@ def cmd_train(args):
             if getattr(args,"slot",None) is not None: payload["slot"]=args.slot
             path="/api/start"
         res = _cli_coord_request(base_url, tok, "POST", path, payload)
-        print(json.dumps(res, indent=2, ensure_ascii=False))
+        from tensornets.operator import emit
+        emit(res,args,"train",act)
         return 0
     if act == "stop":
         res = _cli_coord_request(base_url,tok,"POST","/api/training/stop",{"node":args.node or ""})
-        print(json.dumps(res,indent=2,ensure_ascii=False))
+        from tensornets.operator import emit
+        emit(res,args,"train",act)
         return 0
     return 1
 
@@ -1866,8 +1920,16 @@ def add_update_arguments(parser):
     parser.set_defaults(func=cmd_update)
 
 
+def _output_flags(parser):
+    parser.add_argument("--light",dest="output_mode",action="store_const",const="light",help="Compact terminal output")
+    if "--json" not in parser._option_string_actions:
+        parser.add_argument("--json",dest="output_mode",action="store_const",const="json",help="Complete JSON output")
+
+
 def build_parser():
-    ap = argparse.ArgumentParser(prog="cli.py", description="Inspect and change TensorNets configuration.")
+    ap = argparse.ArgumentParser(prog="tns", description="TensorNets operator and automation CLI.",
+        epilog="Quick commands: nodes (custom package list), approve PACKAGE, cn, g, jobs, models, datasets, runs. Place --json or --light before a command to choose its output mode.")
+    _output_flags(ap)
     sub = ap.add_subparsers(dest="command", required=True)
     try:
         from tensornets.extensions.custom_nodes import add_cli
@@ -2068,12 +2130,12 @@ def build_parser():
 
     files_p=sub.add_parser("files",help="Dataset library")
     files_sub=files_p.add_subparsers(dest="action",required=True)
-    files_sub.add_parser("list").set_defaults(func=cmd_files)
-    fd=files_sub.add_parser("delete");fd.add_argument("ref");fd.add_argument("--force",action="store_true",help="Acknowledge historical run dependencies, never active jobs");fd.set_defaults(func=cmd_files)
+    files_list=files_sub.add_parser("list");_output_flags(files_list);files_list.set_defaults(func=cmd_files)
+    fd=files_sub.add_parser("delete");fd.add_argument("ref");fd.add_argument("--force",action="store_true",help="Acknowledge historical run dependencies, never active jobs");fd.set_defaults(func=cmd_files);_output_flags(fd)
     run_p=sub.add_parser("run",help="Saved training runs")
     run_sub=run_p.add_subparsers(dest="action",required=True)
-    run_sub.add_parser("list").set_defaults(func=cmd_runs)
-    rd=run_sub.add_parser("delete");rd.add_argument("run_id");rd.add_argument("--confirm",action="store_true");rd.set_defaults(func=cmd_runs)
+    run_list=run_sub.add_parser("list");_output_flags(run_list);run_list.set_defaults(func=cmd_runs)
+    rd=run_sub.add_parser("delete");rd.add_argument("run_id");rd.add_argument("--confirm",action="store_true");rd.add_argument("-y","--yes",action="store_true");rd.set_defaults(func=cmd_runs);_output_flags(rd)
 
     corpus_p=sub.add_parser("corpus",help="Discover, build and activate prepared corpora")
     corpus_sub=corpus_p.add_subparsers(dest="action",required=True)
@@ -2089,12 +2151,12 @@ def build_parser():
     placement.add_argument("--worker",default=None)
     placement.add_argument("--workers",nargs="+",help="Pin selected registered workers")
     cb.add_argument("--unlimited",action="store_true",help="Acquire the entire file list with no aggregate byte budget")
-    cb.set_defaults(func=cmd_corpus)
+    cb.set_defaults(func=cmd_corpus);_output_flags(cb)
     ci=corpus_sub.add_parser("inspect",help="Show the file-list contract")
-    ci.set_defaults(func=cmd_corpus)
+    ci.set_defaults(func=cmd_corpus);_output_flags(ci)
     cs=corpus_sub.add_parser("status")
     cs.add_argument("--id",default="")
-    cs.set_defaults(func=cmd_corpus)
+    cs.set_defaults(func=cmd_corpus);_output_flags(cs)
     try:
         from agent_tns import add_operator_arguments as prep_arguments
     except ModuleNotFoundError as ex:
@@ -2103,14 +2165,14 @@ def build_parser():
     for act in ("prepare","preparation","prepstop"):
         cp=corpus_sub.add_parser(act,help="Manage explicit dataset preparation recipes")
         if prep_arguments is not None:prep_arguments(cp,"corpus "+act)
-        cp.set_defaults(func=cmd_corpus)
+        cp.set_defaults(func=cmd_corpus);_output_flags(cp)
     for act in ("activate","resume","cancel"):
         ca=corpus_sub.add_parser(act);ca.add_argument("id")
         if act=="activate":
             ca.add_argument("--budget",type=int,default=None)
             ca.add_argument("--budget-mode",choices=("up_to","exact"),default=None)
             ca.add_argument("--allow-partial",action="store_true")
-        ca.set_defaults(func=cmd_corpus)
+        ca.set_defaults(func=cmd_corpus);_output_flags(ca)
 
     try:
         import agent_tns as research_cli
@@ -2124,6 +2186,12 @@ def build_parser():
                 action=entry["id"].split(" ",1)[1]
                 parser=actions.add_parser(action,help=entry["summary"])
                 research_cli.add_operator_arguments(parser,entry["id"])
+                _output_flags(parser)
+                # The agent parser still requires exact revisions and IDs.
+                if (group,action) in (("graph","run"),("graph","delete"),("graph","stop"),("sources","delete"),("model","adapter-delete")):
+                    for flag in ("--revision","--workflow","--event","--confirm"):
+                        if flag in parser._option_string_actions:parser._option_string_actions[flag].required=False
+                    if action in ("delete","adapter-delete"):parser.add_argument("-y","--yes",action="store_true",help="Confirm this exact deletion")
                 parser.set_defaults(func=cmd_operator)
 
     # Generate the architecture CLI from the same command registry used by
@@ -2147,7 +2215,7 @@ def build_parser():
             parser = arch_sub.add_parser(action, aliases=[a.split(" ", 1)[1] for a in command.get("aliases", [])], help=command["summary"], description=command["summary"])
             agent_tns.add_arch_arguments(parser, action, allow_file=True)
             parser.add_argument("--url", default="", help="Coordinator URL (defaults to local instance)")
-            parser.add_argument("--json", action="store_true", help="Print JSON (default)")
+            _output_flags(parser)
             parser.set_defaults(func=cmd_arch)
 
     trn = sub.add_parser("train", help="Legacy direct-training jobs; use graph for new workflows")
@@ -2166,7 +2234,7 @@ def build_parser():
     tstart.add_argument("--slot",type=int,default=None,help="Expert slot")
     tstart.add_argument("--new-run",action="store_true")
     tstart.add_argument("--resume",nargs="?",const=True,default=False,metavar="run_id")
-    tstart.set_defaults(func=cmd_train)
+    tstart.set_defaults(func=cmd_train);_output_flags(tstart)
 
     pipe = tsub.add_parser("pipeline",help="Run the legacy active architecture training plan")
     pipe.add_argument("--url",default="")
@@ -2174,11 +2242,11 @@ def build_parser():
     pipe.add_argument("--no-merge",action="store_true")
     pipe.add_argument("--new-run",action="store_true")
     pipe.add_argument("--resume",nargs="?",const=True,default=False,metavar="run_id")
-    pipe.set_defaults(func=cmd_train)
+    pipe.set_defaults(func=cmd_train);_output_flags(pipe)
     tstop=tsub.add_parser("stop",help="Cancel queued jobs and stop pipeline dispatch; active jobs finish")
     tstop.add_argument("--node",default="")
     tstop.add_argument("--url",default="")
-    tstop.set_defaults(func=cmd_train)
+    tstop.set_defaults(func=cmd_train);_output_flags(tstop)
 
     upd = sub.add_parser("update", help="Update TensorNets (git checkout or rootless copied install)")
     add_update_arguments(upd)
@@ -2195,6 +2263,17 @@ def build_parser():
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    global_mode=None
+    while argv and argv[0] in ("--json","--light"):
+        mode=argv.pop(0)[2:]
+        if global_mode and global_mode!=mode:
+            print("Choose either --json or --light",file=sys.stderr);return 2
+        global_mode=mode
+    aliases={"nodes":["custom-node","list"],"approve":["custom-node","trust"],
+             "g":["graph"],"jobs":["graph","status","--jobs"],"models":["model","list"],
+             "datasets":["files","list"],"runs":["run","list"]}
+    if argv and argv[0] in aliases:argv=aliases[argv[0]]+argv[1:]
+    if len(argv)>1 and argv[0] in ("graph","model","files","run","sources") and argv[1]=="ls":argv[1]="list"
     # The repair path must not import any optional application modules or build
     # their parsers: the previous updater may have omitted the package tree.
     if argv and argv[0] == "update":
@@ -2210,10 +2289,14 @@ def main(argv=None):
                 print(config.network_layout_error(missing), file=sys.stderr)
                 return 1
         args = build_parser().parse_args(argv)
+    if global_mode:
+        args.output_mode=global_mode
+        if type(getattr(args,"json",None)) is bool:args.json=global_mode=="json"
     try:
         return args.func(args)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+        if getattr(args,"output_mode",None)=="json":print(json.dumps({"error":str(e)},ensure_ascii=False))
+        else:print(f"Error: {e}", file=sys.stderr)
         return 1
 
 

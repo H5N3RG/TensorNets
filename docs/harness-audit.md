@@ -70,7 +70,7 @@ quality benchmark.
 
 Graph definitions are generated/edited through the validated operations
 contract, including typed custom Python definitions. Custom source remains
-inert: the Agent has no general-purpose Python executor or shell escape through the graph system. Separate local custom packages share the graph registry; the Agent can create and edit inert draft files but cannot authorize or revoke executable code. The local operator must explicitly trust an exact reviewed digest through the terminal. `custom-node fork` generates an inert SDK v2 package from one of the three supported native data operations; its declarative reference/service planner does not execute Python during preflight.
+inert: the Agent has no general-purpose Python executor or shell escape through the graph system. Separate local custom packages share the graph registry; the Agent can create and edit inert draft files but cannot authorize or revoke executable code. The local operator must explicitly trust an exact reviewed digest through the terminal or authenticated operator panel; the Agent cannot call its approval API. `custom-node fork` generates an inert SDK v2 package from one of the three supported native data operations; its declarative reference/service planner does not execute Python during preflight.
 
 ## Data, models and network
 

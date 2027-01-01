@@ -313,6 +313,7 @@ def inspect(root,package,*,include_files=False):
     trusted=_approved(root,package,digest)
     row={"package":package,"digest":digest,"operation":operation(package,digest),"manifest":spec,"trusted":trusted,"missing_dependencies":missing,"ready":trusted and not missing}
     row["graph_example"]=_load_bytes(files["example.json"]).get("mode")=="graph"
+    row["review_declined"]=_declined(root,package,digest)
     if include_files:
         row["files"]={name:files[name].decode("utf-8") for name in ("manifest.json","node.py","example.json")}
     return row
@@ -473,6 +474,17 @@ def draft(root,package):
         return {"package":package,"digest":digest,"trusted":False,"ready":False,"error":str(ex)[:250],
                 "files":{name:files[name].decode("utf-8") for name in ("manifest.json","node.py","example.json")}}
 
+def review_package(root,package):
+    files,digest,spec=load_package(root,package)
+    return {"package":package,"digest":digest,"manifest":spec,"trusted":_approved(root,package,digest),
+            "missing_dependencies":_dependencies(spec),"ready":_approved(root,package,digest) and not _dependencies(spec),
+            "review_files":[{"path":name,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()} for name,data in sorted(files.items())]}
+
+def _declined(root,package,digest):
+    try:return _read_state(root,"custom-node-review-declined.json").get(package)==digest
+    except (ValueError,OSError):return False
+
+
 def authorize(root,package,digest):
     with _mutation(root):return _authorize(root,package,digest)
 
@@ -482,16 +494,30 @@ def _authorize(root,package,digest):
     entries=_read_state(root,"custom-node-trust.json")
     entries[package]=digest
     _atomic(_state(root,"custom-node-trust.json"),_json(entries))
+    try:
+        declined=_read_state(root,"custom-node-review-declined.json");declined.pop(package,None)
+        _atomic(_state(root,"custom-node-review-declined.json"),_json(declined))
+    except (ValueError,OSError):pass
     return inspect(root,package)
 
-def revoke(root,package):
-    with _mutation(root):return _revoke(root,package)
+def revoke(root,package,expected_digest=None):
+    with _mutation(root):return _revoke(root,package,expected_digest)
 
-def _revoke(root,package):
+def _revoke(root,package,expected_digest):
     slug(package)
     entries=_read_state(root,"custom-node-trust.json")
-    entries.pop(package,None)
+    current=None
+    try:current=snapshot(root,package)[1]
+    except (ValueError,OSError):pass
+    if expected_digest is not None and current!=expected_digest:raise ValueError("Package changed; reload before revoking")
+    previous=entries.pop(package,None)
     _atomic(_state(root,"custom-node-trust.json"),_json(entries))
+    if current or previous:
+        try:
+            declined=_read_state(root,"custom-node-review-declined.json")
+            declined[package]=current or previous
+            _atomic(_state(root,"custom-node-review-declined.json"),_json(declined))
+        except (ValueError,OSError):pass
 
 def _verified(root,package,digest):
     files,actual,spec=load_package(root,package)
@@ -674,13 +700,25 @@ def run_node(ex,key,inputs):
 def cli(args):
     import config
     root=config.ROOT
-    action=args.custom_action
+    from tensornets import operator
+    action={"approve":"trust","ls":"list"}.get(args.custom_action,args.custom_action)
     if action=="list":result=discover(root)
     elif action=="scaffold":result=scaffold(root,args.package,args.role)
     elif action=="inspect":result=draft(root,args.package)
     elif action=="fork":result=fork(root,args.package,args.operation,args.params)
     elif action=="save":result=save(root,args.package,args.file,args.content,args.digest)
-    elif action=="trust":result=authorize(root,args.package,args.sha256)
+    elif action=="trust":
+        reviewed=review_package(root,args.package)
+        if args.sha256 and args.sha256!=reviewed["digest"]:raise ValueError("Package revision changed; review with tns cn inspect "+args.package)
+        if reviewed["trusted"]:
+            result=inspect(root,args.package)
+        else:
+            if not args.sha256 and not args.yes:
+                if not sys.stdin.isatty():raise ValueError("Use tns approve "+args.package+" --yes for explicit noninteractive approval of this package, or supply its reviewed --sha256")
+                import contextlib
+                with contextlib.redirect_stdout(sys.stderr):operator.review_summary(reviewed)
+                operator.confirm("Approve this exact package revision?")
+            result=authorize(root,args.package,reviewed["digest"])
     elif action=="revoke":
         revoke(root,args.package);result={"package":args.package,"trusted":False}
     elif action=="test":result=test_package(root,args.package)
@@ -689,13 +727,16 @@ def cli(args):
         with open(args.output,"xb") as stream:stream.write(data)
         result={"exported":str(args.output),"filename":name,"digest":args.digest}
     else:raise ValueError("Unknown custom node command")
-    print(json.dumps(result,ensure_ascii=False,indent=2));return 0
+    operator.emit(result,args,"custom-node",action);return 0
 
 def add_cli(sub):
-    parser=sub.add_parser("custom-node",help="Develop and explicitly trust local custom node packages")
+    parser=sub.add_parser("custom-node",aliases=["cn"],help="Local custom packages: list, inspect, scaffold, fork, approve, revoke and export")
     actions=parser.add_subparsers(dest="custom_action",required=True)
     for command in ("list","scaffold","fork","inspect","save","trust","revoke","test","export"):
-        p=actions.add_parser(command);p.set_defaults(func=cli)
+        p=actions.add_parser(command,aliases={"trust":["approve"],"list":["ls"]}.get(command,[]));p.set_defaults(func=cli)
+        mode=p.add_mutually_exclusive_group()
+        mode.add_argument("--json",dest="output_mode",action="store_const",const="json",help="Complete JSON")
+        mode.add_argument("--light",dest="output_mode",action="store_const",const="light",help="Compact terminal output")
         if command!="list":p.add_argument("package")
         if command=="scaffold":p.add_argument("--role",choices=("init","operation","exit"),default="operation")
         if command=="fork":
@@ -708,5 +749,8 @@ def add_cli(sub):
             p.add_argument("--file",choices=("node.py","manifest.json","example.json"),required=True)
             p.add_argument("--digest",required=True)
             p.add_argument("--content",required=True)
+        if command=="inspect":p.add_argument("--source",action="store_true",help="Show editable source files in light mode")
         if command=="trust":
-            p.add_argument("--sha256",required=True,help="Exact reviewed digest; grants normal service-user Python permissions")
+            choice=p.add_mutually_exclusive_group()
+            choice.add_argument("--sha256",help="Legacy explicit reviewed digest")
+            choice.add_argument("-y","--yes",action="store_true",help="Explicitly approve just the current revision of this package without prompting")

@@ -29,11 +29,11 @@ _NETWORK_LAYOUT = (
 
 _EXTENSION_LAYOUT = tuple(f"tensornets/extensions/{name}.py" for name in ("__init__", "sdk", "custom_nodes", "runner", "server", "references"))
 
-def missing_network_layout(root=None, *, include_extensions=True, include_reference_sdk=True):
+def missing_network_layout(root=None, *, include_extensions=True, include_reference_sdk=True, include_operator=True):
     """Check managed source files locally, without importing a package."""
     base = Path(root) if root is not None else Path(__file__).resolve().parent
     extensions=tuple(n for n in _EXTENSION_LAYOUT if include_reference_sdk or not n.endswith("/references.py"))
-    return tuple(name for name in (*_NETWORK_LAYOUT,*(extensions if include_extensions else ())) if not (base / name).is_file())
+    return tuple(name for name in (*_NETWORK_LAYOUT,*(extensions if include_extensions else ()),*(("tensornets/operator.py","tensornets/attention.py") if include_operator else ())) if not (base / name).is_file())
 
 
 def network_layout_error(missing, root=None):
@@ -67,7 +67,8 @@ def validate_package_copy(source_root, target_root):
         source_config_text=source_config.read_text(encoding="utf-8") if source_config.is_file() else ""
         needs_extensions=(source/"extensions").exists() or "_EXTENSION_LAYOUT" in source_config_text
         needs_reference_sdk=(source/"extensions/references.py").exists() or any("references" in line for line in source_config_text.splitlines() if line.startswith("_EXTENSION_LAYOUT"))
-        missing = missing_network_layout(source.parent,include_extensions=needs_extensions,include_reference_sdk=needs_reference_sdk)
+        needs_operator=(source/"operator.py").exists() or (source/"attention.py").exists() or "include_operator" in source_config_text
+        missing = missing_network_layout(source.parent,include_extensions=needs_extensions,include_reference_sdk=needs_reference_sdk,include_operator=needs_operator)
         if missing:
             raise ValueError(network_layout_error(missing, source.parent))
     for path in source.rglob("*"):

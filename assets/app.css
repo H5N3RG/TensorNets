@@ -1329,7 +1329,7 @@ body:not(.drawers-cover-workspace).console-open .workspace-body {
   height:18px;
   padding:0 5px;
   border-radius:999px;
-  background:var(--warn);
+  background:#b42318;
   color:#fff;
   font-size:11px;
   font-weight:700;
@@ -2639,3 +2639,5 @@ button.danger-action:disabled{opacity:.5}
 .custom-node-workspace #custom-preview{border-left:1px solid var(--line);min-width:0}
 .custom-node-workspace #custom-contract-preview{max-height:30vh;overflow:auto}
 @container dataset-workspace (max-width:950px){.custom-node-workspace .dataset-split{grid-template-columns:1fr}.custom-node-workspace #custom-preview{border-left:0;border-top:1px solid var(--line)}}
+
+.attention-panel{padding:9px 14px;background:#fff3f1;border-bottom:1px solid #e8b2ac;color:#8f2d25;max-height:180px;overflow:auto;flex-shrink:0;font-size:12px;z-index:2}.attention-panel[hidden]{display:none}.attention-row{display:flex;align-items:center;gap:8px;margin-top:5px}.attention-row span{flex:1;overflow-wrap:anywhere}.attention-row button{font-size:11px;padding:4px 8px;white-space:nowrap}#custom-approval-dialog{max-width:min(660px,90vw);border:1px solid var(--border);border-radius:16px;padding:22px;color:var(--text);background:var(--surface,#fff)}#custom-approval-dialog::backdrop{background:#0005}#custom-approval-dialog pre{max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}

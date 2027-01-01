@@ -276,6 +276,8 @@ def api():
                         result=server_graph_runtime.start(graph,wid,rev)
                 if d["action"]=="preflight":
                     result=server_graph_runtime.public_plan(server_graph_runtime.compile_graph(d.get("graph",graph)))
+                from tensornets.attention import record_graph
+                if "graph" not in d or d["graph"]==graph:record_graph(wid,rev,result)
                 if not result["ready"] and d["action"]=="run":
                     return server_auth.json_response({**result,"error":"Graph blocked: "+"; ".join(x["message"] for x in result["errors"])},code=409)
                 return server_auth.json_response(result)

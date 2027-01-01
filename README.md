@@ -91,6 +91,19 @@ Supported model families include Native Dense, Qwen3 Dense (upstream Transformer
 
 The agent can build/edit graphs, create typed custom node definitions and manage registered operations. Embedded workflow Python remains **inert design material**. Separately installed local SDK packages can execute only after the operator authorizes an exact reviewed digest; they share the native typed graph registry. Arbitrary graph-embedded Python execution, unrestricted agent shell access and automatic conversion of arbitrary training scripts into executable graphs are not implemented. Python export can produce standalone executable PyTorch for supported local dense graphs. Unsupported operations instead produce source/design export; remote placement, distributed assembly, arbitrary custom nodes and all posttraining paths are not automatically portable.
 
+### Hybrid operator CLI
+
+Interactive terminals show compact summaries. Redirected legacy JSON commands retain
+structured output; explicitly select `tns --light …` or `tns --json …`.
+`tns nodes`, `tns cn inspect PACKAGE`, `tns approve PACKAGE`, `tns jobs`,
+`tns models`, `tns datasets` and `tns runs` are quick operator aliases. `tns graph run`
+and `tns graph stop` resolve the current saved revision/job, while canonical
+agent commands retain explicit identities. `tns approve PACKAGE --yes` is
+explicit noninteractive authorization of the current single package; use the
+legacy `--sha256 DIGEST` to pin an independently reviewed revision. No global
+permission is implied. Red sidebar counts identify outstanding actionable
+requests; select the workspace to review them.
+
 ### Develop custom nodes
 
 The **Custom nodes** workspace scaffolds a versioned package under the installation's
@@ -102,13 +115,13 @@ commands. Normal updates do not overwrite user packages.
 ```bash
 tns custom-node scaffold my-node --role operation
 tns custom-node inspect my-node
-# Review the entire package locally, then use its exact reported digest:
-tns custom-node trust my-node --sha256 REVIEWED_DIGEST
+# Review the entire package, then confirm the current revision:
+tns approve my-node
 tns custom-node test my-node
 tns custom-node revoke my-node
 ```
 
-Trusted revisions appear in the existing Graph Node library. The source/digest
+The Custom nodes workspace also offers **Review & approve** and **Revoke approval** to the panel operator. The Agent can create or edit packages, but cannot approve their execution. Trusted revisions appear in the existing Graph Node library. The source/digest
 must still match at preflight and execution. Remote workflow imports cannot
 install or grant trust, and changed code requires renewed local authorization.
 **Approved Python runs with your ordinary OS-user permissions**; a separate

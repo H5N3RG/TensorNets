@@ -155,16 +155,17 @@ forked worker preparation, passes the canonical pair through an external
 inspector, runs the native CPU trainer, exports Safetensors, and reuses the
 prepared-library fork.
 
-## Explicit local trust and tests
+## Explicit operator trust and tests
 
 Review the package's complete contents and its dependencies in a local
-terminal/editor. Only after you are satisfied, copy the exact digest from
-`tns custom-node inspect` or the workspace and run:
+terminal/editor or the Development workspace. Click **Review & approve** in the panel, or run the compact terminal command and confirm the exact current revision:
 
 ```bash
-tns custom-node trust my-node --sha256 REVIEWED_DIGEST
+tns approve my-node
 tns custom-node test my-node
 ```
+
+The panel review challenge expires and binds approval to the current digest; edits invalidate it. Only a holder of the panel operator token or a local terminal operator can approve; the agent transport cannot. `tns approve my-node --yes` is explicitly noninteractive for that one current package; `--sha256` remains available for pinned automation. `tns --json nodes` and `tns --json cn inspect my-node` return complete structured metadata.
 
 No automatic dependency installation; the requirements are documentation.
 Additional Python dependencies must be consciously installed in your managed

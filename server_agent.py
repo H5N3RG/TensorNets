@@ -46,8 +46,10 @@ def _parse_agent_json():
 
 def _internal_api(method: str, path: str, payload=None):
     """Invoke our own coordinator Flask routes via WSGI test_client for 100% consistent behavior."""
+    if path.split("?",1)[0].rstrip("/") == "/api/operator/custom-node-approval":
+        raise ValueError("Agent cannot grant or revoke custom-node trust")
     client = _flask_app.test_client()
-    headers = {"X-Token": server_state.TOKEN}
+    headers = {"X-Token": server_state.TOKEN,"X-TNS-Internal-Agent":"1"}
     if method == "GET":
         resp = client.get(path, headers=headers)
     elif method == "PUT":

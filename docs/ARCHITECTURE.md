@@ -117,8 +117,7 @@ there is no separate workflow engine. Previously seen contracts remain
 structurally available to saved graphs after edits, revocation or removal, but
 cannot run until the exact package revision is present and approved.
 
-A local terminal explicitly authorizes reviewed bytes; UI and Agent may
-scaffold/fork/edit/inspect but cannot grant trust. The planner checks requirements,
+A local terminal or an authenticated panel operator explicitly authorizes reviewed bytes. The Agent may scaffold/fork/edit/inspect but its internal transport cannot authorize or revoke trust. A panel review challenge binds the decision to exact package bytes. The planner checks requirements,
 typed parameters, current digest and permission
 without running package Python. SDK v2 declarative reference mappings preserve
 canonical RawDataset, PreparedDataset, Tokenizer and WorkerPool handles.
