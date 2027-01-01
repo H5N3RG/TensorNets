@@ -10,6 +10,7 @@ from functools import lru_cache
 
 GRAPH_PROTOCOL = 14
 GRAPH_RESUME_PROTOCOL = 15
+GRAPH_POSTTRAIN_PROTOCOL = 16
 CORE = {
     "tns-dataset": dict(label="Dataset library",category="Data",role="init",inputs={},outputs={"dataset":"DatasetRef"},params={"ref":"","token_budget":80000000,"validation_fraction":0.05,"seed":0,"allow_partial":False}),
     "tns-tokenizer": dict(label="Prepared tokens / tokenizer",category="Data",role="operation",inputs={"dataset":"DatasetRef"},outputs={"tokens":"TokenDataset","tokenizer":"Tokenizer"},params={"type":"byte","vocab_size":256,"tokenizer_path":""}),
@@ -24,6 +25,13 @@ CORE = {
     # reusable model artifact with a pinned architecture and tokenizer.
     "tns-export": dict(label="Save Model",category="Model",role="exit",inputs={"checkpoint":"Checkpoint","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"format":"safetensors"}),
     "tns-load-training-checkpoint": dict(label="Load Training Checkpoint",category="Training",role="init",inputs={},outputs={"checkpoint":"TrainingCheckpoint"},params={"model_ref":""}),
+    "tns-posttrain-data": dict(label="Prepare Posttraining Data",category="Data",role="exit",inputs={"base":"ModelArtifact","dataset":"DatasetRef","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"prepared":"PosttrainingData","model":"Model"},params={"objective":"sft","sequence_length":0},choices={"objective":[{"value":"sft","label":"Supervised fine-tuning"},{"value":"continued","label":"Continued pretraining"}]}),
+    "tns-posttrain-update": dict(label="Weight Update Strategy",category="Training",role="init",inputs={},outputs={"update":"WeightUpdate"},params={"update":"full","rank":8,"alpha":16,"dropout":0.0,"target_modules":["q_proj","v_proj"]},choices={"update":[{"value":"full","label":"Full weights"},{"value":"lora","label":"LoRA (PEFT)"}]}),
+    "tns-posttrain": dict(label="Posttraining",category="Training",role="exit",inputs={"prepared":"PosttrainingData","update":"WeightUpdate","optimizer":"Optimizer","scheduler":"Scheduler","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"steps":100,"batch_size":2,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":2}),
+    "tns-lora-adapter": dict(label="Extract LoRA Adapter",category="Model",role="operation",inputs={"artifact":"ModelArtifact"},outputs={"adapter":"AdapterArtifact"},params={}),
+    "tns-load-adapter": dict(label="Load LoRA Adapter",category="Model",role="init",inputs={},outputs={"adapter":"AdapterArtifact"},params={"adapter_run":""}),
+    "tns-compose-lora": dict(label="Compose LoRA Adapter",category="Model",role="exit",inputs={"adapter":"AdapterArtifact","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={}),
+    "tns-download-adapter": dict(label="Download LoRA Adapter",category="Output",role="exit",inputs={"adapter":"AdapterArtifact"},outputs={},params={}),
     "tns-load-model": dict(label="Load Saved Model",category="Model",role="init",inputs={},outputs={"artifact":"ModelArtifact"},params={"model_ref":""}),
     "tns-merge-models": dict(label="Merge Models (linear)",category="Model",role="exit",inputs={"a":"ModelArtifact","b":"ModelArtifact","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"weight_b":0.5}),
     "tns-download-model": dict(label="Download Model",category="Output",role="exit",inputs={"artifact":"ModelArtifact"},outputs={},params={}),

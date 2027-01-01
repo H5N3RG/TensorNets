@@ -72,7 +72,7 @@ def _finish(pid,j,status,message):
     _active.pop(pid,None)
     job_events.finish(j["event_id"],"completed" if status=="complete" else status,message=message,preparation_id=pid)
 
-def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None):
+def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequence_length=None,exclusive=False):
     if type(deduplicate) is not bool:raise ValueError("deduplicate must be boolean")
     with state.lock:
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
@@ -90,6 +90,7 @@ def start(worker=None,deduplicate=False,*,training=None,post_objective=None,sequ
         if training is None and state.settings["training"]!=t:raise ValueError("Configuration changed; retry")
         _expire()
         if pid in _active:
+            if exclusive:raise ValueError("An independent preparation is already running for these data")
             if _active[pid]["deduplicate"]!=deduplicate:raise ValueError("Preparation already running with a different curation choice")
             return _public(_active[pid])
         old=lookup(t,require=False,spec=spec)
@@ -220,6 +221,16 @@ def cancel(training=None,post_objective=None,sequence_length=None):
         j=_active.get(pid)
         if j:_finish(pid,j,"cancelled","Preparation cancelled")
         return {"id":pid,"status":"cancelled"} if j else {"id":pid,"status":"not_running"}
+
+def cancel_receipt(pid,event_id):
+    """Cancel only the preparation claimed by this exact execution."""
+    with _lock:
+        j=_active.get(pid)
+        if j and j["event_id"]==event_id:
+            _finish(pid,j,"cancelled","Graph preparation cancelled")
+            return True
+    return False
+
 
 def ready_hint(training):
     try:

@@ -18,12 +18,13 @@ import server_state as state
 import server_training as training
 import job_events
 import server_graph_artifacts as artifacts
+import graph_posttraining as postgraph
 from corpus_builder import atomic_json
 
 
 # Training recipe dependencies are local to the causal-LM trainer, never a
 # required global graph shape. Multiple trainer branches can share inputs.
-RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker","tns-worker-pool","tns-distribution","tns-load-training-checkpoint"}
+RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker","tns-worker-pool","tns-distribution","tns-load-training-checkpoint","tns-posttrain-update"}
 
 
 def _flatten(graph):
@@ -116,7 +117,7 @@ def _resolve_worker_locked(t, execution, resume=None):
     return available[0]
 
 
-ARTIFACT_COMPUTE = {"tns-export","tns-merge-models","tns-inference"}
+ARTIFACT_COMPUTE = {"tns-export","tns-merge-models","tns-inference","tns-compose-lora"}
 
 def _artifact_context(inputs):
     if inputs.get("execution",{}).get("strategy","coordinator")!="coordinator":
@@ -261,7 +262,7 @@ def _plan_train(ctx,key,inputs):
     if not recipe["ready"]:return recipe
     return {"recipe":recipe,"outputs":{"checkpoint":{"format":"checkpoint","dense":True,
         "arch_hash":config.arch_hash(recipe["training"]),"tokenizer_sha256":recipe["tokenizer_sha256"],
-        "vocab_size":recipe["training"]["model"]["vocab_size"]}}}
+        "vocab_size":recipe["training"]["model"]["vocab_size"],"training":recipe["training"]}}}
 
 
 def _params(ctx,key):return ctx["nodes"][key]["params"]
@@ -290,7 +291,8 @@ def _plan_merge(ctx,key,inputs):
     artifacts.validate_merge(a,b,_params(ctx,key)["weight_b"])
     if ctx["links"][key]["a"]==ctx["links"][key]["b"]:raise ValueError("Connect two different model artifacts")
     return {"outputs":{"artifact":{"format":"safetensors","dense":True,"arch_hash":a["arch_hash"],
-        "tokenizer_sha256":a.get("tokenizer_sha256") or b.get("tokenizer_sha256"),"vocab_size":a.get("vocab_size")}}}
+        "tokenizer_sha256":a.get("tokenizer_sha256") or b.get("tokenizer_sha256"),"vocab_size":a.get("vocab_size"),
+        "training":a.get("training") or (artifacts.resolve(a["model_ref"])[3] if a.get("model_ref") else None)}}}
 
 
 def _plan_inference(ctx,key,inputs):
@@ -309,6 +311,13 @@ PLANNERS={
     "tns-worker-pool":_plan_pool,
     "tns-distribution":_plan_distribution,
     "tns-train":_plan_train,
+    "tns-posttrain-data":postgraph.plan_data,
+    "tns-posttrain-update":postgraph.plan_update,
+    "tns-posttrain":postgraph.plan_train,
+    "tns-lora-adapter":postgraph.plan_adapter,
+    "tns-load-adapter":postgraph.plan_load_adapter,
+    "tns-compose-lora":postgraph.plan_compose,
+    "tns-download-adapter":_plan_download,
     "tns-export":_plan_save,
     "tns-load-training-checkpoint":_plan_load_training_checkpoint,
     "tns-load-model":_plan_load,
@@ -369,10 +378,11 @@ def compile_graph(graph):
         if "recipe" in plans[k]:
             r=plans[k]["recipe"]
             placements[k]={"worker":r["worker"],"execution_context":r["execution_context"]}
+        elif "placement" in plans[k]:placements[k]=plans[k]["placement"]
         elif nodes[k]["operation"] in ARTIFACT_COMPUTE:
             placements[k]={"worker":"Coordinator","execution_context":{"strategy":"coordinator","workers":[]}}
     return {"ready":True,"errors":[],**first,"placements":placements,"format":formats[0] if formats else "artifact",
-        "worker":first.get("worker","Coordinator"),"train_count":len(recipes),
+        "worker":first.get("worker",next((p["placement"]["worker"] for p in plans.values() if "post_recipe" in p),"Coordinator")),"train_count":len(recipes)+sum("post_recipe" in p for p in plans.values()),
         "order":order,"nodes":nodes,"links":links,"plans":plans}
 
 
@@ -479,7 +489,7 @@ def node_metrics(workflow_id,event_id,node_key):
     if not row or row.get("event_id")!=event_id:raise ValueError("Unknown graph execution")
     result=row.get("node_results",{}).get(node_key)
     if result is None:raise ValueError("Unknown execution node")
-    if result.get("operation")!="tns-train" or not result.get("run_id"):
+    if result.get("operation") not in ("tns-train","tns-posttrain") or not result.get("run_id"):
         return {"available":False,"node":node_key,"reason":"No training execution recorded for this node"}
     eid=result.get("training_event_id")
     if not eid:
@@ -607,6 +617,13 @@ def _run_inference(ex,key,inputs):
 RUNNERS={
     **dict.fromkeys(RECIPE_OPERATIONS,_run_recipe),
     "tns-train":_run_train,
+    "tns-posttrain-data":postgraph.run_data,
+    "tns-posttrain-update":_run_recipe,
+    "tns-posttrain":postgraph.run_train,
+    "tns-lora-adapter":postgraph.run_adapter,
+    "tns-load-adapter":postgraph.run_load_adapter,
+    "tns-compose-lora":postgraph.run_compose,
+    "tns-download-adapter":postgraph.run_download_adapter,
     "tns-export":_run_save,
     "tns-load-training-checkpoint":_run_recipe,
     "tns-load-model":_run_load,

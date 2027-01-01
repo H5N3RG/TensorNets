@@ -903,7 +903,9 @@ class H:
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
                         reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
-                        if candidate.get("graph_recipe",{}).get("resume") and proto<nodetorch_ops.GRAPH_RESUME_PROTOCOL:
+                        if candidate.get("graph_recipe") and candidate.get("type")=="posttrain" and proto<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:
+                            server_state.event(name,"Graph posttraining needs worker protocol 16","WARN")
+                        elif candidate.get("graph_recipe",{}).get("resume") and proto<nodetorch_ops.GRAPH_RESUME_PROTOCOL:
                             server_state.event(name,"Graph continuation needs worker protocol 15","WARN")
                         elif candidate.get("graph_recipe") and proto<nodetorch_ops.GRAPH_PROTOCOL:
                             server_state.event(name,"Graph training needs worker protocol 14","WARN")

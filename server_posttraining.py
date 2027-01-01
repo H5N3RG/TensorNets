@@ -212,29 +212,43 @@ def preflight(d=None):
     except (ValueError,OSError,KeyError) as ex:return {"ready":False,"blockers":[str(ex)]}
 
 
-def start():
-    d=load()
+def start(d=None, *, graph_recipe=None, graph_context=None, base_ref=None, expected_preparation=None):
+    persisted=d is None
+    d=load() if persisted else validate(d)
     parent,rdir,base,t,tok=training_for(d)
     spec,_,_=sp.snapshot(t,d["objective"],sequence_length(t,d))
     product=sp.lookup(t,spec=spec)
     if tok.sha256()!=product["tokenizer_hash"]:raise ValueError("Prepared tokenizer does not match base")
+    if expected_preparation is not None and product["recipe_id"]!=expected_preparation:raise ValueError("Prepared data changed after the graph selected it")
+    if base_ref is not None:
+        import server_graph_artifacts
+        server_graph_artifacts.inspect_artifact(base_ref)
     with state.lock:
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
-        if load()!=d:raise ValueError("Posttraining configuration changed; retry")
+        if persisted and load()!=d:raise ValueError("Posttraining configuration changed; retry")
         worker=select_worker(t,d)
+        if graph_recipe:
+            import nodetorch_ops
+            if state.nodes[worker].get("protocol",0)<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:raise ValueError("Graph posttraining requires worker protocol 16")
         rid=time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())+"-pt-"+secrets.token_hex(4)
         child=st.run_dir_for(rid)
         child.mkdir(parents=True,exist_ok=False)
-        # Pin base weights without touching parent; copy fallback is only for
-        # filesystems without hardlinks. Never activate this run as pretraining.
-        try:
-            os.link(base,child/"posttrain-base.safetensors")
-        except OSError:
-            import shutil
-            shutil.copyfile(base,child/"posttrain-base.safetensors")
         key=secrets.token_hex(12)
         state.preparing_jobs[key]={"node":worker,"run_id":rid,"training":t,"type":"posttrain"}
     try:
+        # Reserve the worker before IO, but never hold the coordinator lock
+        # over copying/hashing large model artifacts.
+        if base_ref is not None:
+            # Hardlink creation/removal changes parent ctime and invalidates a
+            # graph artifact revision even though its bytes are unchanged.
+            import shutil
+            shutil.copyfile(base,child/"posttrain-base.safetensors")
+        else:
+            try:
+                os.link(base,child/"posttrain-base.safetensors")
+            except OSError:
+                import shutil
+                shutil.copyfile(base,child/"posttrain-base.safetensors")
         base_sha,base_n=corpus_store.hash_file(child/"posttrain-base.safetensors")
         pinned=architecture.manifest_for_training(t)
         if tok.type=="bpe":tok.save(child/"tokenizer.json")
@@ -250,11 +264,14 @@ def start():
               "corpus_sha256":preprocessing.identity(spec),"created_at":time.strftime("%Y%m%dT%H%M%SZ",time.gmtime()),
               "tokenizer_sha256":tok.sha256(),"token_preparation_id":product["recipe_id"],
               "token_preparation_sha256":corpus_store.hash_file(child/"token-preparation.json")[0],"posttraining":lineage}
+        if graph_context is not None:meta["graph_posttraining"]=graph_context
+        if base_ref is not None:server_graph_artifacts.inspect_artifact(base_ref)
         corpus_builder.atomic_json(child/"run.json",meta)
         with state.lock:
-            if load()!=d or not state.settings["roles"]["coordinator"]:raise ValueError("Configuration changed; retry")
+            if (persisted and load()!=d) or not state.settings["roles"]["coordinator"]:raise ValueError("Configuration changed; retry")
             state.preparing_jobs.pop(key,None)
             if worker_error(worker,t,d):raise ValueError("Selected worker no longer idle and compatible")
+            if graph_recipe and state.nodes[worker].get("protocol",0)<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:raise ValueError("Graph posttraining requires worker protocol 16")
             jid=f"j-{next(state._job_seq):06d}-{secrets.token_hex(6)}"
             eid=job_events.begin("training",type="posttrain",dense=True,run_id=rid,node=worker,job_id=jid,steps=d["steps"],objective=d["objective"],update=d["update"])
             state.jobs[worker]={"type":"posttrain","slot":None,"run_id":rid,"job_id":jid,"event_id":eid,"steps":d["steps"],
@@ -264,6 +281,7 @@ def start():
                 "artifacts":{"base":f"/api/runs/{rid}/posttrain-base?event={eid}",
                              "tokenizer":f"/api/runs/{rid}/tokenizer","upload":f"/api/runs/{rid}/upload?name=posttrain",
                              "adapter":f"/api/runs/{rid}/upload?name=posttrain-adapter"}}
+            if graph_recipe:state.jobs[worker]["graph_recipe"]=graph_recipe
         return {"run_id":rid,"event_id":eid,"job_id":jid,"node":worker,"type":"posttrain","base_run":parent}
     except BaseException:
         # Metadata-only failed attempts are still visible/deletable, don't leave

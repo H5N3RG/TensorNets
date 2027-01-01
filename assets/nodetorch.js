@@ -328,7 +328,7 @@ window.NodeTorch=(()=>{
       for(const [key,n] of Object.entries(row.node_results||{})){
         const line=make('div',null,'graph-history-node');
         line.append(make('strong',n.label||key),make('div',n.status+(n.worker?' · '+n.worker:''),'small muted'));
-        if(n.operation==='tns-train'&&n.run_id){
+        if(['tns-train','tns-posttrain'].includes(n.operation)&&n.run_id){
           const report=make('div');const control=button('Loss & throughput',async()=>{
             const metrics=await api('/api/graph?'+new URLSearchParams({view:'node_metrics',workflow:wid,event_id:eid,node:key})).catch(e=>({available:false,reason:e.message}));
             report.replaceChildren(metricsView(metrics))
@@ -363,7 +363,7 @@ window.NodeTorch=(()=>{
   async function refreshMetrics(){
     const row=runInfo;if(!row?.event_id||row.revision!==revision||dirty)return;
     const selectedKey=selected?.kind==='node'?[...trail.map(x=>x.id),selected.id].join('/'):null;
-    const entries=Object.entries(row.node_results||{}).filter(([k,n])=>n.operation==='tns-train'&&n.run_id);
+    const entries=Object.entries(row.node_results||{}).filter(([k,n])=>['tns-train','tns-posttrain'].includes(n.operation)&&n.run_id);
     const targets=entries.filter(([k,n])=>n.status==='running'||k===selectedKey);
     if(!targets.length&&entries.length)targets.push(entries.at(-1));
     for(const [key,n] of targets){
@@ -1081,9 +1081,13 @@ window.NodeTorch=(()=>{
       return
     }
     for(const [k,v] of Object.entries(p)){
+      if(n.operation==='tns-posttrain-update'&&p.update==='full'&&['rank','alpha','dropout','target_modules'].includes(k))continue;
       if(k==='ref'){
         const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'},{value:'current',label:'Currently configured dataset'}]);
         api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
+      }else if(k==='adapter_run'){
+        const i=field('Saved LoRA adapter',v,x=>{p[k]=x;mark()},[{value:'',label:'Select adapter'}]);
+        api('/api/inference/adapters').then(r=>{if(!i.isConnected)return;for(const m of r.adapters||[]){if([...i.options].some(o=>o.value===m.run_id))continue;const o=make('option',m.run_id+' · '+m.base_run);o.value=m.run_id;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='model_ref'){
         const resume=n.operation==='tns-load-training-checkpoint';
         const i=field(resume?'Training checkpoint':'Saved model',v,x=>{p[k]=x;mark()},[{value:'',label:resume?'Select a graph training checkpoint':'Select a saved model'}]);
@@ -1091,6 +1095,8 @@ window.NodeTorch=(()=>{
         api('/api/inference/models').then(r=>{if(!i.isConnected)return;for(const m of r.data||[]){if(!(resume?m.variant==='trunk':['merged','trunk'].includes(m.variant))||m.id!==m.run_id+':'+m.variant||[...i.options].some(o=>o.value===m.id))continue;const o=make('option',m.run_id+' · '+m.variant);o.value=m.id;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='prompt'){
         const f=input('Prompt',v,x=>{p[k]=x;mark()},{area:true,rows:4});box.append(f);
+      }else if(k==='target_modules'&&Array.isArray(v)){
+        const label=make('label','LoRA target modules');const i=make('textarea');i.setAttribute('aria-label','LoRA target modules');i.rows=3;i.value=v.join('\n');i.onchange=()=>{p[k]=i.value.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);mark()};label.append(i);box.append(label);
       }else if(k==='workers'&&Array.isArray(v)){
         workerPoolField(box,n,p,k);
       }else if(k==='worker'){
@@ -1098,7 +1104,7 @@ window.NodeTorch=(()=>{
         api('/api/state?include_curves=0').then(r=>{if(!i.isConnected)return;for(const name of Object.keys(r.nodes||{})){if([...i.options].some(o=>o.value===name))continue;const o=make('option',name);o.value=name;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else{
         const opts=spec.choices?.[k]||(k==='type'?['byte','bpe']:k==='architecture'?['qwen3','modern']:k==='format'?['safetensors','checkpoint']:null);
-        field(k,v,x=>{p[k]=x;mark()},opts)
+        field(k,v,x=>{p[k]=x;mark();if(k==='update'&&n.operation==='tns-posttrain-update'){render();inspector()}},opts)
       }
     }
   }
@@ -1138,7 +1144,7 @@ window.NodeTorch=(()=>{
       const response=await fetch('/api/graph?'+query,{headers:{'X-Token':token}});
       if(!response.ok){const error=await response.json();throw Error(error.error||'Download failed')}
       const url=URL.createObjectURL(await response.blob()),a=make('a');
-      a.href=url;a.download=(runResult(key)?.download?.run_id||'tensornets')+'-model.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      a.href=url;a.download=(runResult(key)?.download?.run_id||'tensornets')+(runResult(key)?.download?.kind==='adapter'?'-lora.zip':'-model.zip');a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(e){msg(e.message)}
     finally{control.disabled=false}
   }
@@ -1177,7 +1183,7 @@ window.NodeTorch=(()=>{
       eln.classList.toggle('executing',!!running);eln.classList.toggle('done',!!done);
       eln.querySelector('.graph-node-progress')?.remove();
       if(running){
-        const p=runInfo.progress,training=runInfo.stage==='trunk';
+        const p=runInfo.progress,training=['trunk','tns-posttrain'].includes(runInfo.stage);
         const worker=result?.worker||(training?runInfo.worker:null),location=worker?' · '+worker:'';
         eln.append(make('div',(training&&p?.total?'Step '+p.step+'/'+p.total+' · loss '+Number(p.loss).toFixed(3):
           training?'Queued / running':runInfo.stage==='tns-export'?'Saving model…':'Running…')+location,'graph-node-progress'));
@@ -1185,10 +1191,14 @@ window.NodeTorch=(()=>{
         const progress=make('div',null,'graph-node-progress');
         if(result.worker)progress.append(make('div','Executed on '+result.worker,'small muted'));
         if(result.download){
-          const download=button('Download model ZIP',()=>downloadArtifact(key,download),'subtle graph-node-download');
+          const download=button(result.download.kind==='adapter'?'Download adapter ZIP':'Download model ZIP',()=>downloadArtifact(key,download),'subtle graph-node-download');
           progress.append(make('span',result.download.filename),download);
         }else if(result.inference){
           progress.append(make('pre',result.inference.continuation||'(No generated tokens)','graph-playground-result'),make('span','Open node to try another prompt.'));
+        }else if(result.outputs?.adapter){
+          progress.append(make('span',result.outputs.adapter.filename+' · '+result.outputs.adapter.run_id));
+        }else if(result.outputs?.prepared){
+          progress.append(make('span','Verified preparation · '+result.outputs.prepared.recipe_id.slice(0,12)));
         }else if(result.outputs?.artifact||result.outputs?.checkpoint){
           const artifact=result.outputs.artifact||result.outputs.checkpoint;
           progress.append(make('span',artifact.filename+' · '+artifact.model_ref));
@@ -1196,7 +1206,7 @@ window.NodeTorch=(()=>{
         if(progress.childNodes.length)eln.append(progress);
       }else if(!entries.length&&roles.includes('tns-export')&&runInfo.status==='completed'&&runInfo.artifact)eln.append(make('div',runInfo.artifact,'graph-node-progress'));
       eln.querySelector('.graph-node-metrics')?.remove();
-      if(result?.operation==='tns-train'){
+      if(['tns-train','tns-posttrain'].includes(result?.operation)){
         const report=metricCache.get(runInfo.event_id+'/'+key)?.data;
         if(report?.available){const wrap=make('div',null,'graph-node-metrics');wrap.append(metricsView(report));eln.append(wrap)}
       }

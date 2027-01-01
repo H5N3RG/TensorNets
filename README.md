@@ -899,9 +899,36 @@ without continuation state. Update Coordinator and Workers for this feature;
 ordinary graph execution still accepts protocol 14 workers. Standalone Python
 export of a resume workflow is currently source-only, not an executable resume.
 
-Custom arbitrary Python execution, posttraining and FlexOlmo orchestration
-remain future runtime adapters; invalid or unsupported graphs stay editable
-but do not run. The older UX remains fully available.
+**Posttraining in Graph:** Import `samples/graph-posttraining.json`, then select a
+saved dense Safetensors base and an original dataset from the central library.
+The base can also be the `ModelArtifact` produced by an earlier Save Model node
+in the same graph. Connect **Prepare Posttraining Data** to the existing
+Dataset library and base; select SFT (BPE with EOS, assistant-only labels) or
+Continued Pretraining (causal tokens). This explicit, independently scheduled
+preparation node can run alone, reuses compatible verified token shards, and
+pins their source and original tokenizer; training never tokenizes data itself.
+Its Model output is a recipe for the existing Torch Optimizer and LR Scheduler
+nodes, which must be connected to the same **Posttraining** trainer. Choose
+Full weights or Qwen3 PEFT LoRA in **Weight Update Strategy**; no separate
+hardcoded training loop or operator configuration is created. The worker
+publishes a new immutable merged Safetensors artifact and matched held-out
+losses. LoRA additionally publishes an adapter package. **Extract LoRA
+Adapter** or **Load LoRA Adapter** supplies an `AdapterArtifact` to **Compose
+LoRA Adapter** (exact original base and tokenizer; new model) or **Download
+LoRA Adapter** (original ZIP). The resulting model can connect to Inference
+Playground, Download Model, linear merge or another posttraining branch.
+Preparation and training can each select the shared execution context; all
+operations keep their own receipts and training loss curves. Graph Stop cancels
+only its exact queued/running preparation receipt, while already executing
+training can finish. Graph posttraining using selectable Torch optimizers and
+schedulers requires worker protocol 16; the old posttraining interface still
+accepts compatible protocol 13 workers. Posttraining/adapter standalone Python
+exports are explicitly source-only until the portable runtime supports these
+recipes. CPU/CUDA are supported by the backend; physical GPU tests are separate.
+
+Custom arbitrary Python execution and FlexOlmo orchestration remain future
+runtime adapters; invalid or unsupported graphs stay editable but do not run.
+The older UX remains fully available.
 
 **Planned graph-first navigation:** Graph directly below the TensorNets logo,
 Training Data and Network as redesigned resource-management workspaces,

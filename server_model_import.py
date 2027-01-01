@@ -168,7 +168,7 @@ def import_job(name,rid,eid):
         state.inference_lock.release()
 
 
-def _launch(target,arg,kind):
+def _launch(target,arg,kind,*,background=True):
     with state.lock:
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
         if state.active or state.jobs or state.preparing_jobs or state.merge_running or not state.inference_lock.acquire(blocking=False):
@@ -176,10 +176,11 @@ def _launch(target,arg,kind):
         rid=time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())+"-"+kind+"-"+secrets.token_hex(4)
         try:
             eid=job_events.begin("model_import",run_id=rid,type=kind,node="Coordinator")
-            threading.Thread(target=target,args=(arg,rid,eid),daemon=True).start()
+            if background:threading.Thread(target=target,args=(arg,rid,eid),daemon=True).start()
         except BaseException:
             state.inference_lock.release();raise
-        return {"run_id":rid,"event_id":eid,"type":kind,"model":rid+":merged"}
+    if not background:target(arg,rid,eid)
+    return {"run_id":rid,"event_id":eid,"type":kind,"model":rid+":merged"}
 
 
 def start(name):
@@ -219,7 +220,13 @@ def compose_job(adapter_run,rid,eid):
     import server_posttraining as post
     child=st.run_dir_for(rid);stage=child.with_name("."+rid+".staging")
     try:
+        expected_revision=None
+        if isinstance(adapter_run,dict):
+            expected_revision=adapter_run["revision"];adapter_run=adapter_run["run_id"]
         p=adapter_path(adapter_run)
+        if expected_revision is not None:
+            from server_openai import artifact_revision
+            if artifact_revision(p)!=expected_revision:raise ValueError("LoRA adapter changed after graph selection")
         lineage=st.load_run_meta(adapter_run)["posttraining"]
         if lineage["update"]!="lora":raise ValueError("Not a saved LoRA adapter")
         parent,_,artifact,t,tok=post.base_run(lineage["base_run"]+":merged")
@@ -236,6 +243,7 @@ def compose_job(adapter_run,rid,eid):
                     (folder/name).write_bytes(z.read(name))
             m,_,_,_,_,_=inference.load_merged_with_meta(artifact,expected_training=t)
             m.model=PeftModel.from_pretrained(m.model,str(folder),is_trainable=False,local_files_only=True).merge_and_unload(safe_merge=True)
+        if expected_revision is not None and artifact_revision(p)!=expected_revision:raise ValueError("LoRA adapter changed during composition")
         if not all(torch.isfinite(w).all() for w in m.parameters()):raise ValueError("Invalid composed weights")
         publish(stage,child,rid,m,t,tok,{"kind":"lora-compose","base_run":parent,"adapter_run":adapter_run,
             "base_sha256":expected["base_sha256"],"adapter_sha256":corpus_store.hash_file(p)[0]})
@@ -247,9 +255,10 @@ def compose_job(adapter_run,rid,eid):
         state.inference_lock.release()
 
 
-def compose(rid):
+def compose(rid,*,expected_revision=None,background=True):
     adapter_path(rid)
-    return _launch(compose_job,rid,"compose")
+    arg=rid if expected_revision is None else {"run_id":rid,"revision":expected_revision}
+    return _launch(compose_job,arg,"compose",background=background)
 
 
 def adapter_api():

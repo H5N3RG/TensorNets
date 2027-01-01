@@ -197,6 +197,8 @@ class Lowerer:
                     self.placement(k)
                     src=self.source(k,"checkpoint",{"tns-train"})
                     self.emit(f"    {v} = save_model({src}_model, {src}_spec, {src}_tokenizer, {src}_metrics, {src}_optimizer, {src}_scheduler, args.output / {v!r}, {p['format']!r})")
+                elif op in ("tns-posttrain-data","tns-posttrain-update","tns-posttrain","tns-lora-adapter","tns-load-adapter","tns-compose-lora","tns-download-adapter"):
+                    raise ValueError("Posttraining graph currently requires the TensorNets preparation and worker runtime")
                 elif op=="tns-load-training-checkpoint":
                     raise ValueError("Saved graph checkpoint continuation currently requires the TensorNets worker runtime")
                 elif op=="tns-load-model":

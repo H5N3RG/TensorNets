@@ -228,6 +228,10 @@ def api():
                 return server_auth.json_response({"run":receipt,"active":server_graph_runtime.active_summary()})
             if not known and server_graph_runtime.latest(wid,event_id) is None:raise ValueError("Unknown workflow")
             ref=server_graph_runtime.output_for(wid,request.args.get("event_id"),request.args.get("node"),"download")
+            if ref.get("kind")=="adapter":
+                from graph_posttraining import inspect_adapter
+                adapter_file=inspect_adapter(ref)
+                return send_file(adapter_file,as_attachment=True,download_name=ref["run_id"]+"-lora.zip",mimetype="application/zip",max_age=0)
             from server_graph_artifacts import bundle
             package,size=bundle(ref)
             try:

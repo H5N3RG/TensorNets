@@ -102,7 +102,7 @@ def run(job,peer,call,download,dev,name,precision,upload):
         core.train(params,fwd,train,d["steps"],dev,report,lr=d["lr"],size=d["batch_size"],
                    ctx_len=ctx,grad_clip=d["grad_clip"],weight_decay=d["weight_decay"],seed=d["seed"],
                    precision=precision,grad_accum_steps=d["grad_accum_steps"],warmup_steps=d["warmup_steps"],
-                   min_lr_ratio=d["min_lr_ratio"])
+                   min_lr_ratio=d["min_lr_ratio"],graph_recipe=job.get("graph_recipe"))
         eventlog.emit("training","post_validation","Evaluating adapted model on matched held-out data")
         after=evaluate()
         eventlog.emit("checkpoint","post_export","Exporting posttraining artifacts",before_loss=before,after_loss=after)
