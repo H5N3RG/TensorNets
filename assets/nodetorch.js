@@ -211,7 +211,7 @@ window.NodeTorch=(()=>{
     }
     const sep=make('div',null,'context-separator');sep.setAttribute('role','separator');menu.append(sep);
     action('Export JSON',()=>exportWorkflow(w,'json'));
-    action('Export Python',()=>exportWorkflow(w,'python'));
+    action('Export Python',()=>exportWorkflow(w,'python'));menu.lastElementChild.title='Standalone PyTorch / Transformers source (.py or ZIP)'
     const r=el('graph-workflow-drawer').getBoundingClientRect(),at=trigger.getBoundingClientRect();
     menu.style.left=Math.max(6,Math.min(at.right-r.left-menu.offsetWidth,r.width-menu.offsetWidth-6))+'px';
     menu.style.top=Math.max(6,Math.min(at.bottom-r.top+5,r.height-menu.offsetHeight-6))+'px';
@@ -261,7 +261,7 @@ window.NodeTorch=(()=>{
       const filename=(match?.[1]||('nodetorch-workflow.'+(format==='json'?'json':response.headers.get('Content-Type')?.includes('zip')?'zip':'py'))).split(/[\\/]/).pop();
       const blob=await response.blob(),downloadUrl=URL.createObjectURL(blob),a=make('a');
       a.href=downloadUrl;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(downloadUrl),1000);
-      el('graph-workflow-status').textContent='Exported '+filename
+      el('graph-workflow-status').textContent=response.headers.get('X-Workflow-Export-Status')==='source-only'?'Exported source only · resolve BLOCKERS before running':'Exported '+filename
     }catch(e){el('graph-workflow-status').textContent=e.message;msg(e.message)}
   }
   function refreshCatalog(){

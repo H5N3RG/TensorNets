@@ -140,6 +140,8 @@ def _workflow_attachment(graph, format):
     try:
         result=send_file(f,as_attachment=True,download_name=name,mimetype=mime,max_age=0)
         result.headers["Cache-Control"]="no-store"
+        if getattr(f,"export_status",None):
+            result.headers["X-Workflow-Export-Status"]=f.export_status
         return result
     except BaseException:
         f.close()

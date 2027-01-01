@@ -79,7 +79,7 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
                 menu.get_by_role("menuitem",name="Export Python").click()
             assert downloaded.value.suggested_filename.endswith(".py")
             script=tmp_path/"workflow.py";downloaded.value.save_as(script)
-            assert "def build_workflow():" in script.read_text()
+            assert "def run_workflow(" in script.read_text() and "/api/graph" not in script.read_text()
             a.click();expect(a).to_have_attribute("aria-current","true")
             expect(page.locator(".graph-node")).to_have_count(2)
             expect(drawer).to_be_visible()

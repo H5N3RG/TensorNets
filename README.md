@@ -753,7 +753,7 @@ miniature vector previews derived from the actual node coordinates and links.
 The plus creates a named empty workflow; the import icon creates an independent
 workflow from validated JSON without overwriting existing workflows. Click a preview
 to switch workflows. The ⋮ menu next to each workflow's delete control offers
-rename, save as copy, JSON export and Python export; the active workflow also
+rename, save as copy, JSON export and standalone PyTorch Python export; the active workflow also
 offers Apply changes (Ctrl+S) and Reload saved version. Active draft exports
 preserve unsaved changes; inactive exports use the exact saved revision.
 Deleting a workflow requires
@@ -778,27 +778,42 @@ rejected rather than silently altering execution order. Save/export the entire
 workflow, including nested graphs.
 
 **Preflight and portable Python:** Preflight sits beside Run and checks the
-current saved graph or unsaved draft using the same execution compiler, without
-saving the draft or queueing a job. It reports blockers and resolved placement
-per executable operation. Run also performs preflight before dispatch.
-Export Python creates an editable Python workflow builder with typed node
-constructor calls, parameters and connections. Simple workflows export a single
-`.py`; nested graphs, larger graphs (over 24 nodes or 64 KiB), or multiple custom
-definitions/instances export a ZIP containing `workflow.py`, readable custom
-source files and instructions. Running the builder by default produces the
-original importable JSON; it never executes custom node code or contacts a
-server. Explicit commands use a compatible TensorNets coordinator:
+current saved workflow or unsaved draft using the same execution compiler,
+without saving the draft or queueing a job. It reports blockers and resolved
+placement per executable operation. Run also performs preflight before dispatch.
+
+Export JSON is the lossless NodeTorch interchange format. **Export Python**
+generates independent, editable **PyTorch/Transformers training code**, not a
+second graph format or a TensorNets API client. Native model creation, optimizer
+and scheduler constructors, next-token cross-entropy, gradient accumulation,
+evaluation, and Safetensors/checkpoint output are real Python/Torch statements.
+Native Dense uses the same RMSNorm/RoPE/GQA/SwiGLU layers as TensorNets; Qwen3
+uses upstream Transformers. Simple graphs produce a self-contained `.py`;
+nested or large graphs and graphs with custom source produce a modular ZIP.
+No server, TNS package or authentication token is required after export.
 
 ```bash
-python workflow.py json --output my-workflow.json
-TNS_TOKEN=... python workflow.py preflight --url http://127.0.0.1:8700
-TNS_TOKEN=... python workflow.py import --url http://127.0.0.1:8700 --confirm
-TNS_TOKEN=... python workflow.py run --url http://127.0.0.1:8700 --confirm
+# Use a Python environment with torch, numpy, safetensors, and optionally
+# transformers (Qwen3) and tokenizers (BPE).
+python workflow.py --data data=corpus.txt --device cpu --output results
+# Use the original BPE tokenizer when preparing raw text:
+python workflow.py --data data=corpus.jsonl --tokenizer tokens=tokenizer.json --device cuda --output results
 ```
 
-The Python export is a portable workflow representation, not a standalone
-PyTorch trainer. Native operations still need a configured TensorNets runtime;
-custom nodes remain design-only. Authenticated read-only saved export is
+Use the exported node IDs (including subgraph paths) in the mapping arguments.
+The selected source files and original tokenizer are not silently copied from
+the coordinator. Local raw TXT/JSONL or compatible prepared token shards are
+read with bounded-memory token preparation. Load Saved Model accepts a portable
+exported model directory or local HF Qwen3 Safetensors using `--model NODE=PATH`.
+Qwen3 weights and config can be loaded by standard Transformers; Native Dense
+weights use the included model code. Use a fresh output directory for each run;
+existing model directories are not overwritten. Original Single Worker /
+Coordinator placement is explicitly lowered to one local Torch process using
+`--device`. No TNS remote dispatch is simulated. Unsupported/incomplete
+operations stop explicitly before starting any node; custom Python source is
+included separately for manual integration and never executed by the exporter.
+
+Authenticated read-only saved export is
 `GET /api/graph?view=export&workflow=<id>&revision=<sha>&format=json|python`;
 draft export is `POST /api/graph` with `action:export`, `graph` and `format`.
 Neither modifies the saved graph.
