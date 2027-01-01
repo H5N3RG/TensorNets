@@ -18,12 +18,15 @@ from urllib.parse import urlparse, quote
 from pathlib import Path
 import numpy as np
 import config
+if __name__ == "__main__":
+    config.require_network_layout()
+
 import core
 import architecture
 import dataset
-import pairing
+from tensornets.network import pairing
 import tokenizer
-import swarm
+from tensornets.network import swarm
 import prepared_peer
 import corpus_worker
 from corpus_builder import SourceDeferred

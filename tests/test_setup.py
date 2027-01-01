@@ -20,6 +20,7 @@ class SetupTest(unittest.TestCase):
         cls.tmp=tempfile.TemporaryDirectory(); cls.root=Path(cls.tmp.name)/'checkout with space'; cls.root.mkdir()
         for p in ROOT.iterdir():
             if p.is_file(): shutil.copy2(p,cls.root/p.name)
+        shutil.copytree(ROOT / "tensornets", cls.root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         cls.env={**os.environ,'PYTHON':PY,'XDG_CONFIG_HOME':str(Path(cls.tmp.name)/'xdg'),'OMP_NUM_THREADS':'2','MKL_NUM_THREADS':'2'}
         cls.env.pop('TN_TOKEN',None)
         with socket.socket() as sock:
@@ -67,6 +68,7 @@ class SetupTest(unittest.TestCase):
         for f in ROOT.iterdir():
             if f.is_file():
                 shutil.copy2(f, unit_root / f.name)
+        shutil.copytree(ROOT / "tensornets", unit_root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         xdg = Path(self.tmp.name) / 'xdg-unit'
         env = {**self.env, 'XDG_CONFIG_HOME': str(xdg)}
         subprocess.check_output([PY, 'setup_config.py', '--python', PY, '--systemd'], cwd=unit_root, env=env, stderr=subprocess.STDOUT)
@@ -100,6 +102,7 @@ class SetupTest(unittest.TestCase):
         worker_root=Path(self.tmp.name)/'separate worker';worker_root.mkdir(exist_ok=True)
         for p in ROOT.iterdir():
             if p.is_file():shutil.copy2(p,worker_root/p.name)
+        shutil.copytree(ROOT / "tensornets", worker_root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         address=f'127.0.0.1:{port}';self.start_server()
@@ -129,6 +132,7 @@ class SetupTest(unittest.TestCase):
         peer_root=Path(self.tmp.name)/'second instance';peer_root.mkdir(exist_ok=True)
         for p in ROOT.iterdir():
             if p.is_file():shutil.copy2(p,peer_root/p.name)
+        shutil.copytree(ROOT / "tensornets", peer_root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         address=f'127.0.0.1:{port}';self.start_server()

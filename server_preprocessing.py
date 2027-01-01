@@ -16,7 +16,7 @@ import job_events
 import preprocessing as prep
 import server_state as state
 import tokenizer
-import worker_pool
+from tensornets.network import worker_pool
 
 _lock=threading.RLock()
 _active={}

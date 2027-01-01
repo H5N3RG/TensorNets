@@ -19,7 +19,7 @@ import shutil
 
 import corpus_builder as cb
 import corpus_store as registry
-import swarm
+from tensornets.network import swarm
 import eventlog
 
 SCOPE = "prepared-v1"

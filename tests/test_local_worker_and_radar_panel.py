@@ -16,10 +16,10 @@ from unittest import mock
 
 import cli
 import config
-import radar
+from tensornets.network import radar
 import server
 import server_state
-import server_workers
+from tensornets.network import server_workers
 
 
 class TestLocalWorkerAndRadarPanel(unittest.TestCase):

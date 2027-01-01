@@ -7,7 +7,7 @@ import time
 import config
 import server_state
 import server_training
-import swarm
+from tensornets.network import swarm
 
 _lock = threading.RLock()
 _run = None

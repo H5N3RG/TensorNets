@@ -24,7 +24,7 @@ import core
 import node
 import server
 import server_agent
-import server_federation
+from tensornets.network import server_federation
 import server_state
 import server_training
 import server_uploads

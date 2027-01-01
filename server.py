@@ -9,19 +9,22 @@ import threading
 from flask import Flask
 from waitress import create_server
 
-import broker
 import config
-import radar
+if __name__ == "__main__":
+    config.require_network_layout()
+
+import broker
+from tensornets.network import radar
 import server_agent
 import server_auth
-import server_federation
-import server_board
+from tensornets.network import server_federation
+from tensornets.network import server_board
 import server_openai
 import server_routes
 import server_state
 import server_training
 import server_uploads
-import server_workers
+from tensornets.network import server_workers
 
 
 server_training.detect_initial_run()

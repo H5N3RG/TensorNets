@@ -39,18 +39,19 @@ source of truth.
 
 ### Code map
 
-The current checkout has a flat Python module layout. This is the present
-implementation, not a claim that the proposed package migration has happened.
+The first package migration moved nine network implementation modules into
+`tensornets/network/`; independent launchers and other active domains remain
+flat until their own upgrade-tested migrations. See the [root layout audit](root-layout-audit.md).
 
 | Area | Main implementation |
 | --- | --- |
 | Graph IR, native registry, graph API | `nodetorch.py`, `server_nodetorch.py` |
 | Graph runtime, model artifact operations | `server_graph_runtime.py`, `server_graph_artifacts.py` |
 | Service routes, shared state and authentication | `server_routes.py`, `server_state.py`, `server_auth.py` |
-| Worker/task management | `node.py`, `server_workers.py`, `server_jobs.py`, `server_training.py` |
+| Worker/task management | `node.py`, `tensornets/network/server_workers.py`, `server_jobs.py`, `server_training.py` |
 | Data and sources | `corpus_store.py`, `server_corpus.py`, `server_data.py`, `server_sources.py`, `server_preprocessing.py`, `server_uploads.py` |
 | Model catalog, inference, posttraining | `server_model_import.py`, `server_openai.py`, `server_posttraining.py`, `server_runs.py` |
-| Network and discovery | `broker.py`, `server_board.py`, `server_federation.py`, `server_swarm.py` |
+| Network and discovery | `broker.py`, `tensornets/network/server_board.py`, `tensornets/network/server_federation.py`, `tensornets/network/server_swarm.py` |
 | Agent and operator surfaces | `cli.py`, `server_agent.py`, `mcp_server.py`, `job_events.py` |
 
 ## Graph contract

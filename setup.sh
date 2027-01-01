@@ -326,17 +326,21 @@ chmod 700 "$CONFIG_DIR" 2>/dev/null || true
 if ((!dev_mode)) && [[ "$SOURCE_DIR" != "$PREFIX" ]]; then
   mkdir -p "$PREFIX"
   echo "Syncing TensorNets files into $PREFIX ..."
+  "$PYTHON" -c 'import sys; sys.path.insert(0,sys.argv[1]); import config; config.validate_package_copy(sys.argv[1],sys.argv[2])' "$SOURCE_DIR" "$PREFIX"
   for f in "$SOURCE_DIR"/*.py "$SOURCE_DIR"/ui.html "$SOURCE_DIR"/requirements.txt "$SOURCE_DIR"/tns "$SOURCE_DIR"/setup.sh; do
     [[ -f "$f" ]] && cp -f "$f" "$PREFIX/"
   done
   # Keep this explicit application-directory allowlist aligned with cli.py.
   # "tensornets" is reserved for packaged code, never runtime/user state.
-  for d in samples assets docs tensornets; do
+  for d in samples assets docs; do
     if [[ -d "$SOURCE_DIR/$d" ]]; then
       mkdir -p "$PREFIX/$d"
       cp -rf "$SOURCE_DIR/$d/." "$PREFIX/$d/"
     fi
   done
+  if [[ -d "$SOURCE_DIR/tensornets" ]]; then
+    "$PYTHON" -c 'import sys,shutil; shutil.copytree(sys.argv[1],sys.argv[2],dirs_exist_ok=True,ignore=shutil.ignore_patterns("__pycache__","*.pyc"))' "$SOURCE_DIR/tensornets" "$PREFIX/tensornets"
+  fi
   chmod +x "$PREFIX/tns" "$PREFIX/cli.py" "$PREFIX/hardware.py" "$PREFIX/setup.sh" 2>/dev/null || true
 fi
 

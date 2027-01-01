@@ -18,8 +18,8 @@ import job_events
 import prepared_peer
 import server_state
 import server_training
-import swarm
-from worker_pool import configured_names
+from tensornets.network import swarm
+from tensornets.network.worker_pool import configured_names
 
 _lock=threading.RLock()
 _active={}

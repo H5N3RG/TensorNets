@@ -21,7 +21,7 @@ import server_openai
 import server_state
 import server_training
 import server_uploads
-import server_workers
+from tensornets.network import server_workers
 
 _flask_app = None
 
@@ -246,7 +246,7 @@ def _agent_tool_stop_training(args):
 
 
 # Compatibility names used by older integrations; action logic lives in server_workers.
-from server_workers import _resolve_worker_id, _parse_slot_request
+from tensornets.network.server_workers import _resolve_worker_id, _parse_slot_request
 
 def _agent_tool_set_worker_enabled(args):
     return server_workers.update_worker_assignment(args)

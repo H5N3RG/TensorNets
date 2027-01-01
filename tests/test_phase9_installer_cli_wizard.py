@@ -245,6 +245,7 @@ class TnsCliTest(unittest.TestCase):
         self.root.mkdir()
         for source in (*ROOT.glob("*.py"), ROOT / "tns"):
             shutil.copy2(source, self.root / source.name)
+        shutil.copytree(ROOT / "tensornets", self.root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
     def tearDown(self):
@@ -411,6 +412,7 @@ class TnsStartOutputAndTokenTest(unittest.TestCase):
         self.root.mkdir()
         for source in (*ROOT.glob("*.py"), ROOT / "tns"):
             shutil.copy2(source, self.root / source.name)
+        shutil.copytree(ROOT / "tensornets", self.root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
     def tearDown(self):
@@ -548,6 +550,7 @@ class TnsStartTokenOutputTest(unittest.TestCase):
         self.root.mkdir()
         for source in (*ROOT.glob("*.py"), ROOT / "tns"):
             shutil.copy2(source, self.root / source.name)
+        shutil.copytree(ROOT / "tensornets", self.root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         self.env = {**os.environ, "TENSORNETS_PYTHON": PY, "TENSORNETS_HOME": str(self.root)}
 
     def tearDown(self):
@@ -909,7 +912,9 @@ class TnsUpdateTest(unittest.TestCase):
         first = self.run_installed(prefix, "update", "--no-deps", "--no-restart", "--source", str(self.bare))
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertIn('"assets", "tensornets"', old.read_text(encoding="utf-8"))
-        self.assertFalse((prefix / "tensornets").exists())
+        # Existing network package remains intact; newly introduced packages
+        # are copied by the now package-aware updater.
+        self.assertFalse((prefix / "tensornets/runtime").exists())
         self.assert_user_state_preserved(prefix)
 
         package = self.src / "tensornets"
@@ -951,19 +956,30 @@ class TnsUpdateTest(unittest.TestCase):
         self.assertFalse((fresh / "unmanaged").exists())
 
     def test_skipped_bridge_requires_force_with_independent_bootstrap(self):
+        import socket
+        import time
+        import urllib.request
         prefix = self.make_copied_install()
         old = prefix / "cli.py"
         bridge = old.read_text(encoding="utf-8")
+        # Reproduce the old file enumerator and pre-migration update behavior.
+        # Flat source files are deliberately retained to catch accidental
+        # imports of stale legacy modules after the repair.
+        for module in (prefix / "tensornets/network").glob("*.py"):
+            if module.name != "__init__.py":
+                (prefix / module.name).write_text('raise RuntimeError("stale flat module loaded")\n')
+        shutil.rmtree(prefix / "tensornets")
         old.write_text(bridge.replace(
             '_UPDATE_DIRS = ("docs", "tests", "samples", "assets", "tensornets")',
             '_UPDATE_DIRS = ("docs", "tests", "samples", "assets")',
+        ).replace(
+            'missing = config.missing_network_layout(config.ROOT)',
+            'missing = ()',
+        ).replace(
+            'if (src_root / "tensornets" / "network").is_dir():',
+            'if False:',  # the old updater had no post-copy package check
         ), encoding="utf-8")
-        package = self.src / "tensornets"
-        package.mkdir()
-        (package / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
-        _git(self.src, "add", "-A")
-        _git(self.src, "commit", "-q", "-m", "Package fixture with independent updater")
-        _git(self.src, "push", "-q", str(self.bare), "main")
+        self.publish_change("MANDATORY-PACKAGE")
         opts = ("--no-deps", "--no-restart", "--source", str(self.bare))
         first = self.run_installed(prefix, "update", *opts)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
@@ -971,13 +987,51 @@ class TnsUpdateTest(unittest.TestCase):
         self.assertEqual(json.loads((prefix / ".tensornets-install.json").read_text())["commit"],
                          _git(self.src, "rev-parse", "HEAD"))
         second = self.run_installed(prefix, "update", *opts)
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertIn("Already up to date", second.stdout)
-        self.assertFalse((prefix / "tensornets").exists())
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("tns update --force", second.stderr)
+        status = self.run_installed(prefix, "status")
+        self.assertNotEqual(status.returncode, 0)
+        self.assertIn("tns update --force", status.stderr)
+        startup = subprocess.run([PY, "server.py", "--help"], cwd=prefix,
+                                 capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(startup.returncode, 0)
+        self.assertIn("tns update --force", startup.stderr)
         repaired = self.run_installed(prefix, "update", "--force", *opts)
         self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
-        self.assertTrue((prefix / "tensornets/__init__.py").is_file())
+        self.assertTrue((prefix / "tensornets/network/server_workers.py").is_file())
+        self.assertTrue((prefix / "server_workers.py").is_file())
         self.assert_user_state_preserved(prefix)
+        help_result = self.run_installed(prefix, "--help")
+        self.assertEqual(help_result.returncode, 0, help_result.stdout + help_result.stderr)
+
+        # Start the real repaired coordinator with an isolated loopback port;
+        # the stale flat-module traps above must never be imported.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = {**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
+        env.pop("TN_TOKEN", None)
+        with subprocess.Popen([PY, "-u", "server.py", "--host", "127.0.0.1",
+                               "--port", str(port), "--no-local-worker"], cwd=prefix,
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True) as server:
+            try:
+                request = urllib.request.Request(f"http://127.0.0.1:{port}/api/state",
+                                                 headers={"X-Token": "secret-instance-token"})
+                for _ in range(120):
+                    if server.poll() is not None:
+                        self.fail(server.stdout.read())
+                    try:
+                        with urllib.request.urlopen(request, timeout=1) as response:
+                            self.assertEqual(response.status, 200)
+                            break
+                    except OSError:
+                        time.sleep(.15)
+                else:
+                    self.fail("Repaired coordinator never became reachable")
+            finally:
+                server.terminate()
+                server.wait(timeout=15)
 
     def test_update_help_lists_options(self):
         r = subprocess.run([PY, str(ROOT / "cli.py"), "update", "--help"], cwd=str(ROOT), capture_output=True, text=True, timeout=30)

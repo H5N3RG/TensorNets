@@ -10,11 +10,11 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from flask import request
-from broker_board import _url, _roles, _text
+from tensornets.network.broker_board import _url, _roles, _text
 import config
 import server_auth
 import server_state as state
-import server_workers
+from tensornets.network import server_workers
 
 _lock=threading.RLock()
 

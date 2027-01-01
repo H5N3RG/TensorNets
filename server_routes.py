@@ -22,14 +22,14 @@ import corpus_builder
 import inference
 import job_events
 import eventlog
-import pairing
-import radar
+from tensornets.network import pairing
+from tensornets.network import radar
 import server_auth
 import server_state
 import server_training
 import server_training_config
 import server_uploads
-import server_workers
+from tensornets.network import server_workers
 import tokenizer
 
 
@@ -70,7 +70,7 @@ class H:
             if not server_state.settings["roles"]["coordinator"]:
                 return s.send({"error": "Coordinator disabled"}, code=409)
             try:
-                import server_swarm
+                from tensornets.network import server_swarm
                 body, code = server_swarm.exchange(swarm_match.group(1), request.get_json(force=True),
                                                    request.remote_addr, request.headers.get("X-Peer-Id", ""))
                 return s.send(body, code=code)
@@ -742,7 +742,7 @@ class H:
                         config.save(updated)
                         server_state.settings["network"] = updated["network"]
                         if has_swarm and not payload["private_swarm"]:
-                            import server_swarm
+                            from tensornets.network import server_swarm
                             server_swarm.reset()
                         server_state.settings["broker"] = updated["broker"]
                         if updated["hardware"] != server_state.settings["hardware"]:
@@ -1696,7 +1696,7 @@ def register_routes(app):
     import server_posttraining
     import server_model_import
     import server_nodetorch
-    import server_board
+    from tensornets.network import server_board
     app.add_url_rule("/api/network/board",endpoint="network_board",methods=["GET","POST"],view_func=server_board.api)
     app.add_url_rule("/api/graph", endpoint="nodetorch_api", methods=["GET","POST"], view_func=server_nodetorch.api)
     app.add_url_rule("/api/inference/imports",endpoint="model_import_api",methods=["GET","POST"],view_func=server_model_import.api)

@@ -14,8 +14,8 @@ if str(ROOT) not in sys.path:
 import config
 import server
 import server_state
-import server_swarm
-import swarm
+from tensornets.network import server_swarm
+from tensornets.network import swarm
 
 
 def test_private_metadata_and_integrity(tmp_path):

@@ -14,7 +14,7 @@ import broker
 import config
 import core
 import server
-import server_federation
+from tensornets.network import server_federation
 import server_state
 
 

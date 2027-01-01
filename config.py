@@ -16,6 +16,66 @@ from urllib.parse import urlsplit
 from corpus_store import validate_tiles
 
 ROOT = Path(__file__).resolve().parent
+# This root module and cli.py deliberately have no mandatory package imports:
+# copied installs can skip the bridge release and must still repair themselves.
+_NETWORK_MODULES = (
+    "broker_board", "server_board", "pairing", "radar", "swarm",
+    "worker_pool", "server_federation", "server_swarm", "server_workers",
+)
+_NETWORK_LAYOUT = (
+    "tensornets/__init__.py", "tensornets/network/__init__.py",
+    *(f"tensornets/network/{name}.py" for name in _NETWORK_MODULES),
+)
+
+
+def missing_network_layout(root=None):
+    """Check managed source files locally, without importing a package."""
+    base = Path(root) if root is not None else Path(__file__).resolve().parent
+    return tuple(name for name in _NETWORK_LAYOUT if not (base / name).is_file())
+
+
+def network_layout_error(missing, root=None):
+    base = Path(root) if root is not None else Path(__file__).resolve().parent
+    if (base / ".git").exists():
+        repair = "Restore the missing application package files from your git checkout."
+    else:
+        repair = ("Run 'tns update --force' to repair the application files; "
+                  "datasets, checkpoints and configuration are preserved.")
+    return "Incomplete TensorNets installation (missing " + ", ".join(missing) + "). " + repair
+
+
+def require_network_layout():
+    missing = missing_network_layout()
+    if missing:
+        raise SystemExit(network_layout_error(missing))
+
+
+def validate_package_copy(source_root, target_root):
+    """Reject symlink redirection before copying the reserved package tree."""
+    source = Path(source_root) / "tensornets"
+    target = Path(target_root) / "tensornets"
+    if source.is_symlink() or (source.exists() and not source.is_dir()):
+        raise ValueError(f"Invalid TensorNets source package: {source}")
+    if not source.is_dir():
+        return
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise ValueError(f"Unsafe TensorNets package destination: {target}")
+    if (source / "network").is_dir():
+        missing = missing_network_layout(source.parent)
+        if missing:
+            raise ValueError(network_layout_error(missing, source.parent))
+    for path in source.rglob("*"):
+        rel = path.relative_to(source)
+        if "__pycache__" in rel.parts or path.suffix == ".pyc":
+            continue
+        if path.is_symlink():
+            raise ValueError(f"Unexpected symlink in TensorNets package: {rel}")
+        destination = target / rel
+        if destination.is_symlink():
+            raise ValueError(f"Unsafe package destination symlink: {rel}")
+        if destination.exists() and path.is_dir() != destination.is_dir():
+            raise ValueError(f"Package destination type mismatch: {rel}")
+
 STATE = ROOT / '.tensornets'
 CONFIG = STATE / 'config.json'
 CONFIG_V1_BAK = STATE / 'config.json.v1.bak'

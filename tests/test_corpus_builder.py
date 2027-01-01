@@ -461,7 +461,7 @@ def test_original_descriptor_accepts_large_files_without_tile_ceiling():
     tile={"url":"tns://prepared/"+digest,"sha256":digest,"size_bytes":100_000_000_000,
           "format":reg.ORIGINAL_FORMAT,"origin_url":"https://example.org/corpus.jsonl.zst"}
     assert reg.validate_tile(tile)==tile
-    import swarm
+    from tensornets.network import swarm
     assert not swarm.shareable_tile(tile) # HTTP fallback, not an acquisition cap.
     with pytest.raises(ValueError):
         reg.validate_tile({**tile,"format":"jsonl.gz"})

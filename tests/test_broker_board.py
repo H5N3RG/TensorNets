@@ -11,7 +11,7 @@ import pytest
 from werkzeug.serving import make_server
 
 import broker
-import server_board
+from tensornets.network import server_board
 import server_state
 import agent_tns
 import server_agent
@@ -100,7 +100,7 @@ def test_real_board_requests_permissions_and_no_training(workspace,live_broker,m
 
 
 def test_expiry_and_broker_identity():
-    from broker_board import BulletinBoard
+    from tensornets.network.broker_board import BulletinBoard
     clock=[100]
     b=BulletinBoard(clock=lambda:clock[0],timeout=lambda:30)
     c=b.join({"name":"coord","roles":["coordinator"],"capabilities":{},"contact_url":"https://example.org"})

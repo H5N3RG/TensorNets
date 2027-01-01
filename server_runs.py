@@ -132,7 +132,7 @@ def delete(run_id,revision):
             if trash.is_symlink():raise ValueError("Invalid run deletion staging")
             trash.mkdir(mode=0o700,exist_ok=True)
             staged=trash/(run_id+"-"+secrets.token_hex(6))
-            import server_swarm
+            from tensornets.network import server_swarm
             server_swarm.close_run(run_id)
             with state._persist_lock:
                 directory.rename(staged)

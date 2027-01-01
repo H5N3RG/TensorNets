@@ -6,7 +6,7 @@ import time
 import pytest
 
 import corpus_builder as cb
-from worker_pool import configured_names, select_names, validate_names
+from tensornets.network.worker_pool import configured_names, select_names, validate_names
 from test_corpus_builder import Origin, factory
 
 

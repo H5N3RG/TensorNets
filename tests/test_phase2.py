@@ -289,6 +289,7 @@ class SetupPresetTest(unittest.TestCase):
         for p in ROOT.iterdir():
             if p.is_file():
                 shutil.copy2(p, self.root / p.name)
+        shutil.copytree(ROOT / "tensornets", self.root / "tensornets", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "samples", self.root / "samples")
         self.env = {**os.environ, "PYTHON": PY}
         self.env.pop("TN_TOKEN", None)

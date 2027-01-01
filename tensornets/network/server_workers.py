@@ -10,8 +10,8 @@ import time
 
 import config
 import core
-import pairing
-import radar
+from tensornets.network import pairing
+from tensornets.network import radar
 import server_state
 import server_training
 

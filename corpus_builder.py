@@ -20,7 +20,7 @@ import urllib.request
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from worker_pool import validate_names
+from tensornets.network.worker_pool import validate_names
 from corpus_store import hash_file, MAX_DOC_CHARS, ORIGINAL_FORMAT, ORIGINAL_PROTOCOL, SOURCE_SUFFIXES, _verify_file
 
 # Reference configuration only; custom lists retain their own explicit host policy.

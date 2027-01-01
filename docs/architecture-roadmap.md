@@ -78,9 +78,10 @@ silos or forcing the user into a single hardcoded model topology.
   data unnecessarily or implicitly preprocessing on every training start.
 - Improve actual device support via hardware-specific training tests, not
   merely detecting a driver or reporting a configured backend.
-- Review package organization and installer migration separately. Do not
-  move active modules, launcher paths or persistent data without a staged
-  compatibility and update plan.
+- After the first network-package migration, move other cohesive domains
+  incrementally. Retain the package-independent updater and verify direct
+  old-install recovery before deleting or moving active entrypoints. Do not
+  move persistent user data as part of source layout changes.
 
 ## Acceptance philosophy
 

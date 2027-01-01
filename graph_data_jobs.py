@@ -19,7 +19,7 @@ import server_sources
 import server_state as state
 import server_training
 import tokenizer
-import worker_pool
+from tensornets.network import worker_pool
 from data_recipe import PRETRAINING_DEFAULTS
 
 

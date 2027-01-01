@@ -865,7 +865,7 @@ def corpus_build_request(a):
     target=None if a.get("unlimited") else round(float(a.get("target_gb",0.064))*1e9)
     limit=None if a.get("unlimited") else (round(float(a["download_gb"])*1e9) if a.get("download_gb") is not None else max(512*1024**2,target*8))
     workers=a.get("workers") or []
-    from worker_pool import validate_names
+    from tensornets.network.worker_pool import validate_names
     workers=validate_names(workers,max_name_length=80)
     if workers and a.get("worker"):raise ValueError("Use either --worker or --workers")
     spec={"target_bytes":target,"max_download_bytes":limit,"worker":a.get("worker")}

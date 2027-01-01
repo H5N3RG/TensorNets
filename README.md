@@ -37,6 +37,8 @@ tns update
 tns status
 ```
 
+**Package migration:** If an older copied installer skipped the package-aware updater release, it may copy the new entrypoints but omit the mandatory package. TensorNets detects this and reports an incomplete installation. Run `tns update --force` to repair the application files; model weights, datasets and configuration are preserved. A package-aware installer updates in one pass.
+
 Update every participating node for new workflow/protocol capabilities. The installer re-audits hardware and preserves the configured runtime selection where possible. Python 3.13 or 3.12 is selected according to wheel compatibility; the runtime is independent of the OS Python. `--repair-venv` and `--rollback-venv` are installer options for managed runtime recovery. `tns update --no-deps` intentionally bypasses runtime dependency changes.
 
 CPU is the baseline. CUDA, ROCm, XPU and MPS depend on a working compatible installation and the operators requested by the workflow. Vulkan is an experimental **separate** torchvulkan path; Vulkan driver discovery alone is not proof of working training. The physical-device training probe must pass, and the supported Native Dense FP32 path is not a promise of general Transformers or FlexOlmo compatibility. Explicitly requested unsupported backends fail rather than silently using CPU. Check resolved hardware and the worker's own status.
@@ -217,7 +219,7 @@ tns model list
 
 The embedded Agent uses a bounded command registry and configurable Ask/Auto operation permissions, not unrestricted shell execution. Provider credentials and settings are managed in **Settings**. The Harness can edit graphs, manage sources and data, inspect worker/run metrics, launch or stop workflows and inspect the same model catalog. Enable job-completion wake in a session to resume the agent on exact terminal job events without continuous model polling. The optional MCP bridge exposes a separate, smaller compatibility surface.
 
-See [Architecture and contracts](docs/ARCHITECTURE.md), [Harness and CLI inventory](docs/harness-audit.md), and [Roadmap and open design questions](docs/architecture-roadmap.md). The [root-layout audit](docs/root-layout-audit.md) describes the staged packaging proposal; the active modules have not yet been relocated.
+See [Architecture and contracts](docs/ARCHITECTURE.md), [Harness and CLI inventory](docs/harness-audit.md), and [Roadmap and open design questions](docs/architecture-roadmap.md). The [root-layout audit](docs/root-layout-audit.md) records the first package migration: nine network modules now live in `tensornets/network/`, reducing root Python files from 70 to 61. Other domains will move incrementally.
 
 For development, use a checkout and its compatible environment:
 

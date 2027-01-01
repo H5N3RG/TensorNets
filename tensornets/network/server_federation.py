@@ -20,7 +20,7 @@ import server_openai
 import server_state
 import server_training
 import server_uploads
-import server_workers
+from tensornets.network import server_workers
 
 
 def _default_http_json(method, url, payload=None, headers=None, timeout=10):

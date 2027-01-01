@@ -44,7 +44,7 @@ CORE = {
 
 def context_workers(execution,available,local_name):
     """One placement order for all native compute operations."""
-    import worker_pool
+    from tensornets.network import worker_pool
     if execution["strategy"]=="flexolmo":
         raise ValueError("FlexOlmo distribution requires a compatible FlexOlmo trainer")
     wanted=["local"] if execution["strategy"]=="coordinator" else execution["workers"]

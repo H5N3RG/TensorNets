@@ -424,7 +424,7 @@ def _radar_base_and_token(args):
 
 
 def cmd_radar_status(args):
-    import radar
+    from tensornets.network import radar
     cfg, base_url, tok = _radar_base_and_token(args)
     state = None
     try:
@@ -465,7 +465,7 @@ def cmd_radar_status(args):
 
 
 def cmd_radar_connect(args):
-    import radar
+    from tensornets.network import radar
     cfg, base_url, tok = _radar_base_and_token(args)
     payload = {"address": args.address, "role": args.role}
     try:
@@ -492,7 +492,7 @@ def cmd_radar_connect(args):
 
 
 def cmd_radar_peer_action(args):
-    import radar
+    from tensornets.network import radar
     cfg, base_url, tok = _radar_base_and_token(args)
     action = args.action
     peer_id = args.instance_id
@@ -1580,7 +1580,7 @@ def _fetch_update_source(source: str, branch: str, tmp: Path):
             root,
             dest,
             ignore=shutil.ignore_patterns(".git", ".tensornets", "run", "training_data", "venv", ".venv", ".runtime", ".venv-backup-*", "__pycache__", "corpus", "corpus.txt"),
-            symlinks=False,
+            symlinks=True,
         )
         return dest, ""
 
@@ -1645,6 +1645,7 @@ def _iter_update_files(src_root: Path):
 
 def _sync_update_files(src_root: Path, dst_root: Path):
     import shutil
+    config.validate_package_copy(src_root, dst_root)
     changed = 0
     total = 0
     for rel in _iter_update_files(src_root):
@@ -1781,6 +1782,10 @@ def _update_copied_install(args):
                 print(f"  Runtime      : {_refresh_runtime(args, meta)}")
                 return 0
             changed, total = _sync_update_files(src_root, root)
+            if (src_root / "tensornets" / "network").is_dir():
+                missing = config.missing_network_layout(root)
+                if missing:
+                    raise RuntimeError(config.network_layout_error(missing, root))
     except Exception as exc:  # noqa: BLE001
         print(f"Update failed: {exc}", file=sys.stderr)
         return 1
@@ -1813,6 +1818,10 @@ def _update_copied_install(args):
 
 
 def cmd_update(args):
+    missing = config.missing_network_layout(config.ROOT)
+    if (config.ROOT / "server.py").is_file() and missing and not getattr(args, "force", False):
+        print(config.network_layout_error(missing, config.ROOT), file=sys.stderr)
+        return 1
     if (config.ROOT / ".git").exists():
         return _update_git_checkout(args)
     return _update_copied_install(args)
@@ -1845,6 +1854,16 @@ def cmd_uninstall(args):
             print(f"Removed state dir: {config.STATE}")
     print("Uninstall complete.")
     return 0
+
+
+def add_update_arguments(parser):
+    parser.add_argument("--source", default=None, help="Update source URL or local path (default: install metadata, else https://github.com/H5N3RG/TensorNets.git)")
+    parser.add_argument("--branch", default=None, help="Branch to update from (default: install metadata, else main)")
+    parser.add_argument("--check", action="store_true", help="Only check whether a newer commit is available; do not modify files")
+    parser.add_argument("--force", action="store_true", help="Re-sync files even if the installed commit already matches")
+    parser.add_argument("--no-deps", action="store_true", help="Skip 'pip install -r requirements.txt' even if requirements changed")
+    parser.add_argument("--no-restart", action="store_true", help="Do not restart a running TensorNets service after updating")
+    parser.set_defaults(func=cmd_update)
 
 
 def build_parser():
@@ -2157,13 +2176,7 @@ def build_parser():
     tstop.set_defaults(func=cmd_train)
 
     upd = sub.add_parser("update", help="Update TensorNets (git checkout or rootless copied install)")
-    upd.add_argument("--source", default=None, help="Update source URL or local path (default: install metadata, else https://github.com/H5N3RG/TensorNets.git)")
-    upd.add_argument("--branch", default=None, help="Branch to update from (default: install metadata, else main)")
-    upd.add_argument("--check", action="store_true", help="Only check whether a newer commit is available; do not modify files")
-    upd.add_argument("--force", action="store_true", help="Re-sync files even if the installed commit already matches")
-    upd.add_argument("--no-deps", action="store_true", help="Skip 'pip install -r requirements.txt' even if requirements changed")
-    upd.add_argument("--no-restart", action="store_true", help="Do not restart a running TensorNets service after updating")
-    upd.set_defaults(func=cmd_update)
+    add_update_arguments(upd)
 
     uni = sub.add_parser("uninstall", help="Remove ~/.local/bin/tns, user systemd unit, and optionally install/config dirs")
     uni.add_argument("--purge", action="store_true", help="Also delete install prefix and state directory")
@@ -2176,7 +2189,22 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # The repair path must not import any optional application modules or build
+    # their parsers: the previous updater may have omitted the package tree.
+    if argv and argv[0] == "update":
+        parser = argparse.ArgumentParser(prog="tns update", description="Update or repair TensorNets")
+        add_update_arguments(parser)
+        args = parser.parse_args(argv[1:])
+    else:
+        # Minimal config-only developer fixtures intentionally omit server.py.
+        app_root = Path(__file__).resolve().parent
+        if (app_root / "server.py").is_file():
+            missing = config.missing_network_layout(app_root)
+            if missing:
+                print(config.network_layout_error(missing), file=sys.stderr)
+                return 1
+        args = build_parser().parse_args(argv)
     try:
         return args.func(args)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:

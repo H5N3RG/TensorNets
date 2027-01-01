@@ -16,7 +16,7 @@ BROWSER = os.environ.get("TNS_UI_BROWSER")
 @pytest.mark.skipif(not BROWSER, reason="Set TNS_UI_BROWSER to Chromium")
 def test_network_workspace_combined_roles_and_connections(isolated_net_server, monkeypatch, tmp_path):
     import time
-    import server_workers
+    from tensornets.network import server_workers
     _, manager, _, _ = isolated_net_server
     manager._on_inbound_changed = server_workers._sync_radar_peer_worker
     from playwright.sync_api import sync_playwright, expect

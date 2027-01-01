@@ -23,7 +23,10 @@ from flask import Flask, Response, request
 from waitress import create_server
 
 import config
-from broker_board import BulletinBoard
+if __name__ == "__main__":
+    config.require_network_layout()
+
+from tensornets.network.broker_board import BulletinBoard
 
 ALLOWED_ARTIFACT_KINDS = ("corpus", "trunk", "expert", "baseline", "merged", "other")
 FORBIDDEN_PAYLOAD_KEYS = frozenset({

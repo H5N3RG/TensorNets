@@ -981,7 +981,7 @@ def stop_training_jobs(node_filter: str = ""):
     if not server_state.settings["roles"]["coordinator"]:
         raise RuntimeError("This instance's coordinator role is disabled")
     if target:
-        import server_workers
+        from tensornets.network import server_workers
         target = server_workers._resolve_worker_id(target)
     # Freeze pipeline dispatch before removing queued jobs. Workers already
     # dispatched are deliberately not marked terminal until their receipts arrive.

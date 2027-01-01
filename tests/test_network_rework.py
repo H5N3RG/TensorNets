@@ -17,12 +17,12 @@ if str(ROOT) not in sys.path:
 
 import broker
 import config
-import pairing
-import radar
+from tensornets.network import pairing
+from tensornets.network import radar
 import server
-import server_federation
+from tensornets.network import server_federation
 import server_state
-import server_workers
+from tensornets.network import server_workers
 
 
 @pytest.fixture

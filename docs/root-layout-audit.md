@@ -1,6 +1,6 @@
 # Root layout audit
 
-Baseline: `d4911e5` (70 tracked root Python modules). This is an inventory of
+Baseline: published commit `8cb990a` (70 tracked root Python modules). This is an inventory of
 actual dependencies and upgrade contracts, not a proposal to delete all
 compatibility paths merely because the Graph UI has replaced a tab.
 
@@ -125,3 +125,19 @@ Avoid permanent root import shims as they would negate the cleanup.
 acquisition, preprocessing, CPU training and inference, CLI/Harness/MCP,
 browser routes and copied-install upgrades. Only then retire compatibility
 selectors or routes when their remaining documented consumers have moved.
+
+## Stage 2: network package migration
+
+The nine network modules in the proposed map (except for the independent
+`broker.py` launcher) now live under `tensornets/network/`. The namespace
+contains no root forwarding shims. Explicit imports ensure old stale flat
+modules in a copied installation are ignored; they are not deleted without
+managed-source ownership.
+
+The root CLI dispatches `update` through a dependency-independent parser
+before building the full application parser. The mandatory network layout is
+checked using local paths, not imports; incomplete copied installs, including
+those whose old updater falsely recorded the new commit as installed, give
+an explicit `tns update --force` repair instruction. Forced re-sync copies the
+package directory and validates the expected files before recording success.
+The server, standalone worker and broker entrypoints report the same diagnostic.

@@ -14,7 +14,7 @@ from pathlib import Path
 import config
 import nodetorch
 import nodetorch_ops as ops
-import worker_pool
+from tensornets.network import worker_pool
 import server_state as state
 import server_training as training
 import job_events
