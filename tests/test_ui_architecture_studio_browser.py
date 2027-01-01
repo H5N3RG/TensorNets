@@ -1,4 +1,5 @@
 """Browser regression for unified Training Configuration and its shared APIs."""
+from ui_navigation import open_compatibility_tool
 import copy
 import json
 import os
@@ -147,13 +148,13 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
 
             page.route("http://tns.test/**", serve)
             page.goto("http://tns.test/")
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'training')
             page.wait_for_function("document.getElementById('arch-compatible').textContent === 'Trainable'")
             assert page.locator("#arch-estimates").get_by_text("103,256", exact=True).count() == 1
             assert "expert0 + expert1" in page.locator("#arch-topology-graph").inner_text()
             assert page.locator("#arch-use").is_enabled()
             assert page.locator("nav [data-page=architecture]").count() == 0
-            assert page.locator("nav [data-page]:visible").count() == 7
+            assert page.locator("nav [data-page]:visible").count() == 4
             assert page.locator('[data-arch-path="model.vocab_size"]').count() == 0
             assert page.locator('[data-key="training.hyperparameters.train_val_split"]').count() == 0
             assert page.locator('[data-arch-path="tokenizer.path"]').count() == 0
@@ -244,8 +245,8 @@ def test_studio_profiles_components_validation_registry_and_preview_only():
             assert saved["imported-llama"]["spec"]["backend"] == "huggingface"
             assert page.locator("#arch-use").is_disabled()
             # Navigation does not discard draft or fake compatibility.
-            page.locator("nav [data-page=overview]").click()
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'overview')
+            open_compatibility_tool(page, 'training')
             assert page.locator("#arch-use").is_disabled()
             page.set_viewport_size({"width": 900, "height": 900})
             page.wait_for_function("document.querySelector('.arch-studio').scrollWidth <= document.querySelector('#page-training').clientWidth + 2")
@@ -287,7 +288,7 @@ def test_studio_actual_coordinator_api(tmp_path,monkeypatch):
                     return route.fulfill(status=reply.status_code,content_type="application/json",body=reply.data)
                 return route.fulfill(status=503,content_type="application/json",body='{"error":"unrelated UI endpoint offline"}')
             page.route("http://tns.test/**",serve);page.goto("http://tns.test/")
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'training')
             page.wait_for_function("document.getElementById('arch-compatible').textContent === 'Trainable'")
             page.locator("#arch-model-type").select_option("custom")
             page.wait_for_function("document.getElementById('arch-status').textContent.includes('components preserved')")
@@ -300,7 +301,7 @@ def test_studio_actual_coordinator_api(tmp_path,monkeypatch):
             page.wait_for_function("document.getElementById('arch-status').textContent === 'Saved real-browser-design.'")
             page.locator('[data-key="training.hyperparameters.steps.trunk"]').fill("21")
             page.locator("nav [data-page=data]").click()
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'training')
             page.wait_for_function("document.getElementById('arch-use').disabled === false")
             assert page.locator('[data-key="training.hyperparameters.steps.trunk"]').input_value()=="21"
             assert page.locator("#training-dirty").is_visible()

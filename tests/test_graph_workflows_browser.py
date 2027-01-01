@@ -16,7 +16,6 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
     if not browser_path:pytest.skip("Set TNS_UI_BROWSER")
     from playwright.sync_api import sync_playwright,expect
     client,hdr=workspace
-    client.post("/api/graph",headers=hdr,json={"action":"mode","enabled":True})
     g=nodetorch.empty();g["name"]="Network training"
     add_native(g,"pool","tns-worker-pool");add_native(g,"strategy","tns-distribution")
     g["nodes"][0].update(x=-170,y=50);g["nodes"][1].update(x=180,y=-100)
@@ -49,8 +48,8 @@ def test_workflow_gallery_preview_switch_create_and_delete(workspace,tmp_path):
             page.route("http://tns.test/**",serve);page.goto("http://tns.test/")
             toggle=page.locator("#graph-workflows-toggle");lib=page.locator("#graph-library-toggle")
             drawer=page.locator("#graph-workflow-drawer")
-            expect(page.locator("#graph-nav")).to_be_visible();expect(toggle).to_be_hidden()
-            page.locator("#graph-nav").click();expect(toggle).to_be_visible()
+            expect(page.locator("#graph-nav")).to_be_visible();expect(toggle).to_be_visible()
+            expect(page.locator("#page-graph")).to_be_visible()
             assert toggle.evaluate("e=>e.previousElementSibling.id")=="graph-library-toggle"
             lib.click();expect(page.locator("#graph-palette")).to_be_visible()
             assert page.locator(".graph-actions").count()==0

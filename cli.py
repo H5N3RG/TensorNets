@@ -2092,7 +2092,7 @@ def build_parser():
         if ex.name!="agent_tns":raise
     else:
         for group in ("sources","web","posttrain","model","graph"):
-            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Separate posttraining configuration and jobs","model":"Local model import and LoRA adapters","graph":"Experimental shared NodeTorch workflow editor"}[group])
+            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Legacy direct posttraining configuration and jobs","model":"Local model import and LoRA adapters","graph":"Standard shared workflow editor and executor"}[group])
             actions=group_parser.add_subparsers(dest="action",required=True)
             for entry in research_cli.list_commands(group):
                 action=entry["id"].split(" ",1)[1]
@@ -2102,7 +2102,7 @@ def build_parser():
 
     # Generate the architecture CLI from the same command registry used by
     # the in-process agent. Only the ordinary CLI permits local file input.
-    arch = sub.add_parser("arch", help="Architecture registry, definitions, and training plans (JSON)")
+    arch = sub.add_parser("arch", help="Legacy direct-training architecture registry, definitions, and plans (JSON)")
     # The minimal bootstrap/installer CLI can run before the harness module
     # is present. Architecture operations themselves require the full install.
     try:
@@ -2124,14 +2124,14 @@ def build_parser():
             parser.add_argument("--json", action="store_true", help="Print JSON (default)")
             parser.set_defaults(func=cmd_arch)
 
-    trn = sub.add_parser("train", help="Inspect preflight, status, or start training jobs")
+    trn = sub.add_parser("train", help="Legacy direct-training jobs; use graph for new workflows")
     tsub = trn.add_subparsers(dest="action", required=True)
     for t_act in ("status", "preflight"):
         tp = tsub.add_parser(t_act, help=f"Show training {t_act}")
         tp.add_argument("--url", default="", help="Coordinator URL")
         tp.add_argument("--json", action="store_true", help="Print as JSON")
         tp.set_defaults(func=cmd_train)
-    tstart = tsub.add_parser("start", help="Start a training or merge job")
+    tstart = tsub.add_parser("start", help="Start a legacy direct-training or merge job")
     tstart.add_argument("job_type", choices=("dense", "export", "trunk", "expert", "baseline", "merge"), help="Job type")
     tstart.add_argument("--node", default=None, help="Target worker name")
     tstart.add_argument("--steps", type=int, default=None, help="Optional step override")
@@ -2142,7 +2142,7 @@ def build_parser():
     tstart.add_argument("--resume",nargs="?",const=True,default=False,metavar="run_id")
     tstart.set_defaults(func=cmd_train)
 
-    pipe = tsub.add_parser("pipeline",help="Run the active architecture training plan")
+    pipe = tsub.add_parser("pipeline",help="Run the legacy active architecture training plan")
     pipe.add_argument("--url",default="")
     pipe.add_argument("--steps",type=int,default=None)
     pipe.add_argument("--no-merge",action="store_true")

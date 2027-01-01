@@ -23,13 +23,20 @@ def _read():
     p = path()
     if not p.exists():
         wid=f"default-v{nodetorch.SCHEMA}"
-        return {"enabled": False, "active": wid, "workflows": {wid: nodetorch.empty()}}
+        return {"active": wid, "workflows": {wid: nodetorch.empty()}}
     if p.stat().st_size > MAX_WORKSPACE_BYTES:
         raise ValueError("Graph workspace exceeds storage limit")
     doc = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(doc, dict) or type(doc.get("enabled")) is not bool:
+    if not isinstance(doc, dict):
         raise ValueError("Invalid graph workspace")
-    if set(doc) != {"enabled", "active", "workflows"} or not isinstance(doc["workflows"], dict) or doc["active"] not in doc["workflows"]:
+    # Older workspaces stored an experimental visibility flag. Ignore it,
+    # regardless of its former value, and omit it on the next normal save.
+    # Do not rewrite workflows or their revisions merely because of upgrade.
+    if "enabled" in doc:
+        if type(doc["enabled"]) is not bool:
+            raise ValueError("Invalid graph workspace")
+        doc.pop("enabled")
+    if set(doc) != {"active", "workflows"} or not isinstance(doc["workflows"], dict) or doc["active"] not in doc["workflows"]:
         raise ValueError("Invalid named graph workspace")
     return doc
 
@@ -57,7 +64,7 @@ def _list(doc, *, previews=False):
 
 def response(doc, graph, *, view="full", node=None, definition=None, core_operation=None):
     wid = doc["active"]
-    info = {"enabled": doc["enabled"], "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
+    info = {"enabled": True, "revision": _revision(wid, graph), "schema": nodetorch.SCHEMA,
             "workflow_id": wid, "workflows": _list(doc, previews=view=="workflows"),
             "execution_supported": True, "export_formats":["json","python"], "name": graph["name"],
             "node_count": len(graph["nodes"]), "edge_count": len(graph["edges"]), "definition_count": len(graph["library"])}
@@ -98,8 +105,6 @@ def _delete(d, view):
     # run therefore either claims this workflow first or sees it removed.
     with server_graph_runtime.workflow_launch_guard(), state.lock:
         doc=_read()
-        if not doc["enabled"]:
-            return server_auth.json_response({"error":"Enable Graph Mode in Settings first"},code=409)
         if wid not in doc["workflows"]:
             raise ValueError("Unknown workflow ID")
         target=nodetorch.validate(doc["workflows"][wid])[0]
@@ -160,8 +165,6 @@ def _edit_saved(d, view):
     wid=d["id"]
     with state.lock:
         doc=_read()
-        if not doc["enabled"]:
-            return server_auth.json_response({"error":"Enable Graph Mode in Settings first"},code=409)
         if wid not in doc["workflows"]:
             raise ValueError("Unknown workflow ID")
         target=nodetorch.validate(doc["workflows"][wid])[0]
@@ -243,7 +246,7 @@ def api():
                     raise ValueError("Playground requires a completed graph node and sampling parameters")
                 with state.lock:
                     doc=_read()
-                    if not doc["enabled"] or d["workflow"] not in doc["workflows"]:raise ValueError("Enable Graph Mode and select a workflow")
+                    if d["workflow"] not in doc["workflows"]:raise ValueError("Unknown workflow")
                 from server_graph_artifacts import generate
                 ref=server_graph_runtime.output_for(d["workflow"],d["event_id"],d["node"],"input_artifact")
                 defaults=nodetorch_ops.CORE["tns-inference"]["params"]
@@ -263,10 +266,8 @@ def api():
                     with state.lock:
                         doc=_read();wid=doc["active"];graph=nodetorch.validate(doc["workflows"][wid])[0]
                         rev=_revision(wid,graph)
-                        if d["action"]=="preflight" and not doc["enabled"]:
-                            return server_auth.json_response({"ready":False,"errors":[{"node":"","message":"Enable Graph Mode first"}]})
-                        if not doc["enabled"] or (d["action"]=="run" and d.get("revision")!=rev) or ("revision" in d and d["revision"]!=rev):
-                            return server_auth.json_response({"error":"Enable Graph Mode and reload the saved revision"},code=409)
+                        if (d["action"]=="run" and d.get("revision")!=rev) or ("revision" in d and d["revision"]!=rev):
+                            return server_auth.json_response({"error":"Reload the saved workflow revision"},code=409)
                     if d["action"]=="run":
                         result=server_graph_runtime.start(graph,wid,rev)
                 if d["action"]=="preflight":
@@ -286,9 +287,12 @@ def api():
                 raise ValueError("Graph request must be an object")
             action = d.get("action")
             if action == "mode" and set(d) == {"action", "enabled"} and type(d["enabled"]) is bool:
-                doc["enabled"] = d["enabled"]
-            elif not doc["enabled"]:
-                return server_auth.json_response({"error": "Enable Graph Mode in Settings first"}, code=409)
+                # Old clients may request activation on startup; this is a
+                # no-op, not a workflow edit. Disabling the standard workspace
+                # is no longer supported.
+                if not d["enabled"]:
+                    return server_auth.json_response({"error": "Graph is the standard workspace and cannot be disabled"}, code=409)
+                return server_auth.json_response(response(doc, graph, view=request.args.get("view", "status")))
             elif action == "generate" and set(d) == {"action", "definition"}:
                 return server_auth.json_response({"definition": nodetorch.generate_definition(d["definition"])})
             elif action == "validate" and set(d) == {"action", "graph"}:

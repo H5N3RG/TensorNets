@@ -15,7 +15,6 @@ def test_graph_library_drawer_navigation_and_geometry(workspace,tmp_path):
     if not browser_path:pytest.skip("Set TNS_UI_BROWSER")
     from playwright.sync_api import sync_playwright,expect
     client,hdr=workspace
-    client.post("/api/graph",headers=hdr,json={"action":"mode","enabled":True})
     save_graph(client,hdr,nodetorch.empty())
     root=Path(__file__).resolve().parents[1]
     with sync_playwright() as pw:
@@ -44,9 +43,9 @@ def test_graph_library_drawer_navigation_and_geometry(workspace,tmp_path):
                 b=page.locator(x).bounding_box();assert b is not None,x;return b
             def near(a,b):assert abs(a-b)<3,(a,b)
             expect(graph).to_be_visible()
-            expect(toggle).to_be_hidden()
+            expect(toggle).to_be_visible()
             assert page.locator("#graph-plus").count()==0
-            graph.click();expect(toggle).to_be_visible()
+            expect(page.locator("#page-graph")).to_be_visible()
             assert toggle.evaluate("e=>e.previousElementSibling.id")=="graph-nav"
             assert box("#graph-library-toggle")["height"]<box("#graph-nav")["height"]
             assert box("#graph-library-toggle")["x"]>box("#graph-nav")["x"]

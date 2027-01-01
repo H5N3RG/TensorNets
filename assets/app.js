@@ -290,7 +290,8 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Overview',training:'Pretraining Configuration',posttraining:'Posttraining Configuration',network:'Network',data:'Training data',inference:'Inference',settings:'Settings',graph:'Graph'};
+const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Models & API',settings:'Settings',graph:'Graph'};
+const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',inference:'Model lifecycle, import and API controls remain here. Use Inference Playground nodes for workflow inference.',training:'Compatibility editor for existing direct training configurations. Create new training workflows in Graph.',posttraining:'Compatibility editor for direct posttraining. New workflows use the corresponding Graph nodes.'};
 let userNavigated=false,initialRoleRouted=false;
 function openNetDialog(kind,expandTokens=false){
   const id=kind==='firewall'?'dialog-firewall':'dialog-address';
@@ -316,14 +317,13 @@ function setNetTab(target){
   else if(target==='address'||target==='security'||target==='bind')openNetDialog('address');
 }
 function page(p) {
-  if(p==='agent')p='settings'; // Agent configuration now lives in Settings.
-  if(p==='graph'&&!window.NodeTorch?.enabled())p='settings';
-  if(p==='architecture')p='training'; // Legacy navigation alias, not a second editor.
-  if(['federation','instance','workers'].includes(p))p='network'; // Legacy navigation aliases.
   if(!titles[p])return;
   document.querySelectorAll('.page').forEach(e=>e.hidden=e.id!=='page-'+p);
-  document.querySelectorAll('nav button').forEach(e=>{if(e.dataset.page===p)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
+  const navPage=compatibilityPages[p]?'settings':p;
+  document.querySelectorAll('#primary-navigation button[data-page]').forEach(e=>{if(e.dataset.page===navPage)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current')});
   $('page-title').textContent=titles[p];
+  $('legacy-page-notice').hidden=!compatibilityPages[p];
+  if(compatibilityPages[p]){$('legacy-page-title').textContent=titles[p];$('legacy-page-description').textContent=compatibilityPages[p]}
   if(p!=='graph')window.NodeTorch?.closeContext?.();
   if(p==='overview'&&lastState)refreshOverview();
   if(p==='network') {
@@ -1606,9 +1606,10 @@ function render(s) {
   $('job-overview-meta').textContent=list.filter(([,v])=>v.online).length+'/'+list.length+' workers online · '+((s.training_data_ready??s.corpus_ready)?'Data ready':s.preprocessing_required?'Data preparation required':'Data missing');
   if(s.roles)renderNetworkRoles(s.roles);
   $('worker-count').textContent=list.length+' workers';
+  const classicSlots=Boolean(s.training?.experts?.length);$('network-legacy-slot-label').hidden=!classicSlots;$('network-legacy-slots').disabled=!classicSlots;
   renderRunControls(s);
   trainingFromState(s);
-if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select aria-label="Expert slot" ${(v.busy||v.corpus_busy||s.training?.experts?.length===0)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>${s.training?.experts?.length===0?'Dense · no slot required':'No slot'}</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button>${v.radar_approved&&v.peer_id?`<button type="button" class="subtle" data-radar-act="revoke" data-peer-id="${esc(v.peer_id)}">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="${esc(v.peer_id)}">Ban</button>`:''}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
+if(!$('nodes').contains(document.activeElement)||document.activeElement.tagName==='BUTTON')setHtmlIfChanged($('nodes'),list.map(([n,v])=>{const pref=drafts.get(n)||v;const busy=Boolean(v.busy||v.corpus_busy||s.queued[n]);const srcLabel=v.local_worker?'Local · Coordinator':(v.radar_approved?(v.endpoint?'Radar approved · '+v.endpoint:'Radar approved'):(v.endpoint||'Manually connected'));return `<article class="worker" data-name="${esc(n)}"><div><h3>${esc(workerLabel(n))}</h3><div class="small muted">${esc(srcLabel)} · ${esc(v.device||'–')}</div><div class="worker-hw">${workerHardware(v)}</div><span class="pill ${v.online?'good':(v.radar_approved?'warn':'')}">${v.online?'Online':(v.radar_approved?'Approved · awaiting poll':'Offline')}</span> <span class="pill ${busy?'warn':''}">${busy?esc(workerPhase(v)):v.enabled?'Enabled':'Disabled'}</span>${v.error?`<p class="error small">${esc(v.error)}</p>`:''}</div><div class="controls"><select class="legacy-slot-control" aria-label="Classic expert slot" ${(v.busy||v.corpus_busy||s.training?.experts?.length===0)?'disabled':''}><option value="" ${pref.slot===null?'selected':''}>${s.training?.experts?.length===0?'Dense · no slot required':'No slot'}</option>${slotOptions(s,pref.slot)}</select><label><input type="checkbox" ${pref.enabled?'checked':''} ${(v.busy||v.corpus_busy)?'disabled':''}> Enable</label><button data-save="1" ${(v.busy||v.corpus_busy)?'disabled':''}>Save</button>${v.radar_approved&&v.peer_id?`<button type="button" class="subtle" data-radar-act="revoke" data-peer-id="${esc(v.peer_id)}">Revoke</button><button type="button" class="subtle" data-radar-act="ban" data-peer-id="${esc(v.peer_id)}">Ban</button>`:''}</div></article>`}).join('')||'<div class="empty">No workers yet. Enable the worker role on another machine and connect it to this coordinator.</div>');
   refreshOverview();
 }
 function workerPhase(v){
@@ -3248,7 +3249,7 @@ $('data-library-list').onclick=async e=>{
   renderDatasetLibrary();$('data-library-detail').hidden=false;$('data-library-empty').hidden=true;
   $('data-library-title').textContent=datasetLabel(x);
   $('data-library-reference').value=x.ref;$('data-library-graph-badge').textContent=x.kind==='prepared'&&!x.complete?'Partial acquisition':'DatasetRef';
-  $('data-library-graph').disabled=!window.NodeTorch?.enabled();$('data-library-graph').title=window.NodeTorch?.enabled()?'Add an exact Dataset library node to the current graph':'Enable Graph Mode in Settings';
+  $('data-library-graph').disabled=false;$('data-library-graph').title='Add an exact Original Dataset Library source to the current graph';
   $('data-library-prepare').disabled=x.kind==='shards';$('data-library-prepare').title=x.kind==='shards'?'This dataset already contains token shards':'';
   $('data-library-preview-empty').hidden=false;
   $('data-library-meta').textContent=[datasetMeta(x),x.ref,x.description,x.source].filter(Boolean).join(' · ');
@@ -4750,7 +4751,7 @@ async function loadPreparation(){
     prepStatus=r;output.textContent=[r.status,({'unknown-or-partial':'Source curation unknown or partial','provider-filtered':'Provider-filtered source'})[r.source_curation]||r.source_curation,r.curation?'Curation '+r.curation:'',r.message,r.worker,r.tokens!=null?Number(r.tokens).toLocaleString()+' actual tokens':null,r.underfilled?'Below budget (valid under up-to policy)':null,r.shards_total!=null?'Shards '+(r.shards_done||0)+' / '+r.shards_total:null].filter(Boolean).join(' · ');
     const busy=['queued','running'].includes(r.status);$('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
     const progress=$('prep-progress');progress.hidden=!r.shards_total;progress.max=Math.max(1,r.shards_total||1);progress.value=r.shards_done||0;
-    $('prep-graph').disabled=!library||!window.NodeTorch?.enabled()||!['complete','already_tokenized'].includes(r.status);
+    $('prep-graph').disabled=!library||!['complete','already_tokenized'].includes(r.status);
     if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: the Prepared Dataset Library node loads this exact verified preparation and its tokenizer. Context '+p.context_length+'.'+(p.specialist_count?' Match the FlexOlmo model with '+p.specialist_count+' specialists.':''):'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
   }catch(e){if(gen!==prepGeneration)return;output.textContent=e.message;$('prep-start').disabled=library;$('prep-cancel').disabled=true;$('prep-graph').disabled=true}
 }
@@ -4830,7 +4831,7 @@ for(const [id,action] of [['post-preflight','preflight'],['post-start','start']]
     postBusy=true;postMode();
     try{
       const r=await api('/api/posttraining',{action});
-      $('post-status').textContent=action==='preflight'?(r.ready?'Ready · '+r.worker+' · '+Number(r.parameters).toLocaleString()+' parameters':(r.blockers||[]).join(' · ')):'Queued posttraining run '+r.run_id+' on '+r.node+'. See Overview.';
+      $('post-status').textContent=action==='preflight'?(r.ready?'Ready · '+r.worker+' · '+Number(r.parameters).toLocaleString()+' parameters':(r.blockers||[]).join(' · ')):'Queued posttraining run '+r.run_id+' on '+r.node+'. See Settings → Jobs & saved runs.';
     }catch(e){$('post-status').textContent=e.message}
     finally{postBusy=false;postMode()}
   };
@@ -4850,7 +4851,7 @@ $('model-import-start').onclick=async()=>{
   const btn=$('model-import-start');btn.disabled=true;
   try{
     const r=await api('/api/inference/imports',{folder:$('model-import-folder').value});
-    $('model-import-status').textContent='Import scheduled: '+r.run_id+'. See Overview; the new model will appear in All saved runs.';
+    $('model-import-status').textContent='Import scheduled: '+r.run_id+'. See Settings → Jobs & saved runs; the new model will appear in All saved runs.';
   }catch(e){$('model-import-status').textContent=e.message}
   finally{btn.disabled=!$('model-import-folder').value}
 };

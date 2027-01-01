@@ -204,13 +204,12 @@ The value is in bytes and must be between 1,000,000 (1 MB) and 64,000,000,000 (6
 
 Open the printed panel URL and sign in with the instance token from `.tensornets/token`:
 
-- **Overview:** A single job board for running, queued and finished executions (including unsuccessful outcomes). Select a job to open its process diagram, measured step/transfer progress, loss and throughput charts, and recorded results underneath. Training completion requires a verified checkpoint and terminal receipt; reaching the last step alone is not completion. History is paginated from the existing durable job receipts; repeated or resumed jobs remain separate. Older executions without recorded job-specific measurements are shown without fabricated graphs. Remove individual finished entries or clear the finished history across all pages; running/queued entries are protected. Overview removal is persistent but does not delete the underlying completion receipts, run artifacts, data, or log files, so agent job-wake subscriptions remain intact.
-- **Pretraining Configuration:** Architecture profiles and revisions, model/tokenizer structure, experts where applicable, optimizer and training parameters, validation, dataset selection, token budget, split/seed and explicit job controls in one workspace. Apply configuration and save dataset selection before starting a job.
-- **Posttraining Configuration:** Select a saved or imported dense base and a dataset from the central library. Configure continued pretraining or SFT, full weight updates or Qwen3 LoRA, and a separate training/evaluation recipe. Explicitly prepare the selected data before dispatch. The base is never overwritten.
-- **Training data:** One full-page dataset workspace with Library, Sources, Preparation and Acquisition jobs. Browse and upload exact DatasetRefs, manage source endpoints and acquisition budgets, explicitly prepare independent reusable recipes, and send a dataset or prepared recipe directly to the Graph draft. Classic configuration recipes remain available only as explicit choices.
-- **Network:** One two-column workspace replaces the former Instance, Workers and Network tabs. **This instance** holds independent role switches, role-specific compute/precision settings, federation configuration, hardware audit, and advanced network controls. **Network nodes** holds a single IP:port connection form, registered workers (including the local worker when enabled), expert slots, device capabilities, peer approvals, LAN radar, and Broker networks/index. Coordinator-only controls appear only for an active Coordinator; worker-only and broker-only instances open Network automatically.
-- **Inference:** Three cards for chat (one model selector), generation configuration, and model management (run filter, selected model technical data, collapsible run history, selected Safetensors download, protected local model deletion, external model import and LoRA adapter management). A full-width external API on/off switch sits below them. Federated models show their advertised remote endpoint; they are not proxied through local inference.
-- **Settings:** Interface preferences plus agent providers, auth, behavior, tools and MCP. Enable experimental **Graph Mode** here; classic pages remain the default. The independent Agent and Log console drawers remain accessible throughout the panel from the collapsible sidebar. Use the double chevrons beside the TensorNets logo to collapse or expand the sidebar. The compact icon rail preserves navigation while giving the workspace more horizontal room. No separate top bar is needed. Setup Wizard uses the same server-side validation and configuration operations.
+- **Graph:** The default Coordinator workspace. Compose, preflight and execute typed training, data preparation, evaluation, model export and inference workflows. The contextual Node library and Workflows drawers open next to the sidebar.
+- **Network:** One workspace for independent roles, hardware, connections, registered workers, peer approvals, LAN radar and Broker networks. Worker-only and broker-only instances open Network automatically. Classic expert-slot assignments remain available under an explicit compatibility control.
+- **Training data:** One dataset workspace with Library, Sources, Preparation and Acquisition jobs. Browse and upload exact DatasetRefs, manage source endpoints and acquisition budgets, explicitly prepare independent reusable recipes, and send a dataset or prepared recipe directly to the Graph draft.
+- **Settings:** Interface preferences, agent providers, auth, behavior, tools and MCP. Workspace tools retain **Jobs & saved runs** (durable job receipts, measured progress, history and run deletion) and **Models & API** (model imports, management, adapter handling and external inference API). Classic pretraining/posttraining editors remain in a collapsed compatibility section during migration. The independent Agent and Log console drawers remain accessible throughout the panel. Use the double chevrons beside the logo to collapse or expand the sidebar. Setup Wizard uses the same server-side validation and configuration operations.
+
+Graph is always available; no activation switch is required. Existing workflows, datasets, model weights, checkpoints and run history are preserved. Classic direct training interfaces remain available for functionality not yet fully replaced by graph workflows. This is a staged migration, not a second training backend.
 
 The architecture and training recipe share one draft and one **Apply Configuration**
 action. Data settings are saved separately as a scoped patch. Selecting a training
@@ -526,7 +525,7 @@ tns run list
 tns run delete 20261230T123456Z-abcdef12 --confirm
 ```
 
-Overview → **Saved runs** lists individually removable runs even when their
+Settings → Jobs & saved runs → **Saved runs** lists individually removable runs even when their
 finished job history or last checkpoint has already been removed.
 Deleting a run requires explicit confirmation, a current artifact revision
 and no active consumers or federated leases. It removes only that local run
@@ -543,7 +542,7 @@ Every Coordinator can serve trained models over standard OpenAI-compatible endpo
 - `POST /v1/completions` — standard text completions (`model`, `prompt`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
 - `POST /v1/chat/completions` — standard chat completions (`model`, `messages`, `max_tokens`, `temperature`, `top_k`, `seed`, `stop`).
 
-The Inference workspace exposes temperature, output length (1–2048),
+Settings → Models & API exposes temperature, output length (1–2048),
 top-k, top-p (nucleus), min-p, repetition penalty, frequency/presence penalties,
 seed, stop sequences (up to eight), and optional system context in chat.
 Both public generation endpoints and the internal playground use the same
@@ -804,17 +803,13 @@ implicitly triggered. Both model and tokenizer need to travel together.
 Update workers before dispatching posttraining (protocol 13); existing
 pretraining and acquisition protocols remain compatible.
 
-### Graph Mode (experimental)
+### Graph (default workspace)
 
-Settings → Interface & experimental features → **Graph Mode**
-reveals a separate Graph workspace. It is off by default; toggling it does not
-disable or alter pretraining, posttraining, inference, data or the Agent drawer.
-Agent configuration now lives in Settings. Saved workflows and the enabled flag
-persist in `.tensornets/nodetorch-v2.json`; disabling hides the tab, not the
-workflows. Schema 2 deliberately starts a clean graph workspace. Old schema-1
-workflow documents and the former `nodetorch.json` are not loaded or converted;
-the old file remains untouched, as do models, checkpoints, data and run history.
-Enable Graph Mode again after upgrading and use the updated examples or build new workflows.
+Graph opens directly on Coordinator instances. Saved workflows persist in
+`.tensornets/nodetorch-v2.json`; older saved enabled flags are no longer used.
+Schema 2 deliberately starts a clean workspace when upgrading from schema 1;
+old workflow documents and the former `nodetorch.json` remain untouched, as do
+models, checkpoints, data and run history.
 Use Graph → Workflows to open a vertical gallery of saved graphs, including
 miniature vector previews derived from the actual node coordinates and links.
 The plus creates a named empty workflow; the import icon creates an independent
@@ -1050,16 +1045,16 @@ accepts compatible protocol 13 workers. Posttraining/adapter standalone Python
 exports are explicitly source-only until the portable runtime supports these
 recipes. CPU/CUDA are supported by the backend; physical GPU tests are separate.
 
-Custom arbitrary Python execution and FlexOlmo orchestration remain future
-runtime adapters; invalid or unsupported graphs stay editable but do not run.
-The older UX remains fully available.
+Custom arbitrary Python execution remains a future runtime adapter; invalid or unsupported graphs stay editable but do not run. Classic operation interfaces remain accessible through Settings during migration.
 
-**Planned graph-first navigation:** Graph directly below the TensorNets logo,
-Training Data and Network as redesigned resource-management workspaces,
-Settings, Agent and Log console. Pretraining, Posttraining, Overview and
-Inference are to leave the standalone navigation only after their actual
-operations, monitoring and model management are available in the graph.
-This is a migration target, not a feature removal in the current release.
+**Graph-first navigation:** Graph directly below the TensorNets logo, followed by
+Network, Training data and Settings. Agent and Log console remain independent
+drawers. Classic job/run and model lifecycle tools are reachable through Settings;
+the old training editors are retained as explicit compatibility tools until
+their remaining operations have graph-native equivalents. CLI and Harness use
+the same graph command registry without the former mode switch. Classic direct
+training and architecture commands are compatibility paths; ordinary service
+start/stop/update and network/data administration remain unchanged.
 
 The GUI and agent both use the same authenticated `/api/graph` revisioned
 transaction. Clean views refresh when another client saves; a dirty view must
@@ -1069,7 +1064,6 @@ submit incremental operations, including unrestricted JSON parameters and
 inert Python source and native operation instances; no new parallel training backend or shell is exposed.
 
 ```bash
-tns graph mode on
 tns graph list
 # Optional: include miniature node and link geometry.
 tns graph list --previews
@@ -1096,7 +1090,6 @@ tns graph apply --revision <sha-from-get> --json '[{"op":"group","ids":["train",
 # edit_subgraph accepts the same operations inside its named group.
 tns graph save-as "Experiment B"
 tns graph open <workflow-id-from-list>
-tns graph mode off
 ```
 
 Dataset selection uses an exact library reference, never the classic training configuration. Prepared datasets provide their pinned tokenizer; no classic tokenizer path is accepted. The versioned workflow schema is `{schema:2,name,nodes,edges,library}`. The server generates node definitions from arbitrary Python source without executing it. Use instantiate_core to add a native operation from core_catalog. `define_python`, `instantiate`, and `remove_definition` manage reusable node definitions; instances pin their source and parameters independently. `put_node`, `remove_node`,

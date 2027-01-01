@@ -1,8 +1,17 @@
-/* Standalone experimental workspace, sharing the existing design tokens. */
-#graph-nav[hidden],#graph-open[hidden],#graph-import-file[hidden]{display:none!important}
-.graph-settings-card{margin-bottom:18px}
-.graph-setting-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:12px 0}
-.graph-setting-row p{margin:5px 0 0}
+/* Standard workflow workspace, sharing the existing design tokens. */
+#graph-import-file[hidden]{display:none!important}
+.compatibility-card{margin-bottom:18px}
+.workspace-tool-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:10px;margin:12px 0}
+.workspace-tool{display:flex;align-items:center;text-align:left;gap:12px;min-width:0;padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:11px}
+.workspace-tool:hover{border-color:var(--accent)}
+.workspace-tool>span:nth-child(2){min-width:0;flex:1}
+.workspace-tool strong,.workspace-tool>span:nth-child(2)>span{display:block}
+.workspace-tool>span:nth-child(2)>span{font-size:12px;color:var(--muted);margin-top:4px;font-weight:400}
+.workspace-tool-icon{font-size:21px;color:var(--accent)}
+.legacy-page-notice{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:12px 15px}
+.legacy-page-notice[hidden]{display:none!important}
+.legacy-page-notice p{margin:4px 0 0}
+#network-worker-roster:not(:has(#network-legacy-slots:checked:not(:disabled))) .legacy-slot-control{display:none!important}
 .settings-section-heading{font-size:17px;margin:6px 0 12px}
 /* Full-bleed canvas; node library lives at the sidebar boundary. */
 .workspace-body:has(#page-graph:not([hidden])){padding:0!important;gap:0;min-height:0}

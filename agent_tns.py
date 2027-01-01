@@ -86,7 +86,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns preflight",
-        "summary": "Check training readiness (workers, slots, dataset, tokenizer, blockers, warnings).",
+        "summary": "Check legacy direct-training readiness; use graph preflight for the standard workflow.",
     },
     {
         "id": "presets",
@@ -94,7 +94,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "config",
         "aliases": (),
         "usage": "tns presets",
-        "summary": "List built-in and custom model/training presets.",
+        "summary": "List built-in and custom legacy direct-training presets; graph workflows select their own nodes and parameters.",
     },
     {
         "id": "config get",
@@ -222,23 +222,22 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"model adapters","mode":"read","topic":"model","aliases":(),"usage":"tns model adapters","summary":"List saved LoRA adapters, base references and revisions."},
     {"id":"model compose","mode":"write","topic":"model","aliases":(),"usage":"tns model compose <run-id>","summary":"Apply a saved adapter to its exact original base, export a new merged model."},
     {"id":"model adapter-delete","mode":"write","topic":"model","aliases":(),"usage":"tns model adapter-delete <run-id> --revision <sha>","summary":"Delete only the selected adapter; keep its merged model."},
-    {"id":"posttrain get","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain get","summary":"Inspect independent posttraining config, compatible base models and preparation status."},
-    {"id":"posttrain config","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain config --json '<patch>'","summary":"Atomically configure base_model (run:merged), dataset ref, objective (continued/sft), update (full/lora), training hyperparameters and worker. Does not change pretraining."},
-    {"id":"posttrain prepare","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain prepare","summary":"Explicitly schedule posttraining data preparation with the frozen base tokenizer and SFT masks if selected."},
-    {"id":"posttrain cancel","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain cancel","summary":"Cancel the selected posttraining preparation; training stop uses the shared job controls."},
-    {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Verify base, matching prepared data and compatible idle worker."},
-    {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Fine-tune a new child model using the saved configuration and prepared data; never overwrite the base."},
-    {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id> | --definition <id> | --core <operation>]","summary":"Inspect the shared graph, revision, generated node library and code; --summary lists nodes and edges, --node fetches one operation; --definition fetches a generated type; --core inspects a native contract and installed variants. Source code is inert data."},
+    {"id":"posttrain get","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain get","summary":"Inspect legacy direct posttraining config, compatible base models and preparation status."},
+    {"id":"posttrain config","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain config --json '<patch>'","summary":"Legacy direct posttraining: configure base_model (run:merged), dataset ref, objective (continued/sft), update (full/lora), training hyperparameters and worker. Does not change pretraining."},
+    {"id":"posttrain prepare","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain prepare","summary":"Legacy direct posttraining: schedule data preparation with the frozen base tokenizer and SFT masks if selected."},
+    {"id":"posttrain cancel","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain cancel","summary":"Legacy direct posttraining: cancel the selected preparation; training stop uses the shared job controls."},
+    {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Legacy direct posttraining: verify base, matching prepared data and compatible idle worker."},
+    {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Legacy direct posttraining: fine-tune a new child using the saved configuration and prepared data; never overwrite the base."},
+    {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id> | --definition <id> | --core <operation>]","summary":"Inspect the standard shared workflow, revision, generated node library and code; --summary lists nodes and edges, --node fetches one operation; --definition fetches a generated type; --core inspects a native contract and installed variants. Source code is inert data."},
     {"id":"graph list","mode":"read","topic":"graph","aliases":(),"usage":"tns graph list [--previews]","summary":"List saved workflows, their individual revisions and the active shared workflow ID; --previews also returns top-level thumbnail geometry."},
     {"id":"graph new","mode":"write","topic":"graph","aliases":(),"usage":"tns graph new <name>","summary":"Create and open an independent empty workflow, preserving all saved graphs."},
     {"id":"graph open","mode":"write","topic":"graph","aliases":(),"usage":"tns graph open <id>","summary":"Open a saved workflow by its ID; the user and agent share the active selection."},
     {"id":"graph delete","mode":"write","topic":"graph","aliases":(),"usage":"tns graph delete <id> --revision <sha> --confirm","summary":"Delete only the named saved workflow after confirming its exact revision from tns graph list. Running workflows cannot be removed. Historical runs, models and datasets remain intact."},
     {"id":"graph save-as","mode":"write","topic":"graph","aliases":(),"usage":"tns graph save-as <name>","summary":"Clone the saved active workflow into a new independent workflow."},
     {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Acquire Dataset or Original Dataset Library outputs RawDataset into Prepare Dataset; connect both PreparedDataset tokens and matching Tokenizer outputs to trainer/model. Or use Prepared Dataset Library with exact preparation ID and result SHA-256 from tns corpus preparation --library. Do not instantiate legacy:true nodes in new workflows. Single/coordinator and explicit FlexOlmo worker assignments are supported; remote artifact operations remain unavailable."},
-    {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including acquisition, explicit data preparation, training, saved models, merge, download preparation and inference. Returns one durable graph event after all operations; no arbitrary Python execution."},
+    {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including acquisition, explicit data preparation, training, saved models, merge, download preparation and inference. Returns an exact durable graph event ID to monitor; no arbitrary Python execution."},
     {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status [--workflow <id>] [--event <id> | --history | --event <id> --node <key>] [--limit N] [--before N]","summary":"Read latest or exact graph receipt, paged workflow history, or exact training-node metrics. Also reports the active graph across workflows."},
     {"id":"graph stop","mode":"write","topic":"graph","aliases":(),"usage":"tns graph stop --workflow <id> --event <id>","summary":"Stop the exact active graph and cancel queued successors; an already executing worker/model operation may still finish."},
-    {"id":"graph mode","mode":"write","topic":"graph","aliases":(),"usage":"tns graph mode on|off","summary":"Enable or hide the experimental graph workspace. Saved graphs and classic training are retained."},
     {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: instantiate_core, define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace, group, edit_subgraph. No execution.","details":"instantiate_core: {op:instantiate_core,operation,id,x?,y?,params?}; consult graph get core_catalog for contracts and Torch variants; legacy:true nodes load old workflows only. For new training graphs connect Prepare Dataset or Prepared Dataset Library directly to the trainer tokens and model tokenizer ports. define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:2,name,nodes,edges,library}}. group: {op:group,ids:[node IDs],id,label} collapses selected nodes, preserves internal and external wires, exposes typed boundary nodes. edit_subgraph: {op:edit_subgraph,id,operations:[...]} applies the same operations inside a subgraph. Call graph get to inspect types, graph and revision first. Python code is stored, never run."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
     {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
@@ -251,7 +250,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. An explicit --workers pool pins eligible participants; omission selects automatically. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--budget-mode up_to|exact] [--allow-partial]",
-     "summary":"Activate a verified prepared corpus; token budget is separate from original-file byte target."},
+     "summary":"Legacy direct-training corpus selection; graph workflows use exact library references instead."},
     {"id":"corpus resume","mode":"write","external":True,"topic":"corpus","aliases":(),"usage":"tns corpus resume <build_id>",
      "summary":"Resume an original-file acquisition using the pinned plan and worker-local raw caches; old repacking plans require a fresh build."},
     {"id":"corpus cancel","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus cancel <build_id>",
@@ -259,7 +258,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     # Architecture Studio: all operations use the coordinator's /api/arch resolver.
     {"id":"arch list","mode":"read","topic":"arch","aliases":(),
      "usage":"tns arch list",
-     "summary":"List reference Qwen3/FlexOlmo and legacy profiles, saved definitions, registry components and active specification."},
+     "summary":"List reference architecture profiles and definitions for legacy direct training."},
     {"id":"arch inspect","mode":"read","topic":"arch",
      "aliases":tuple("arch "+a for a,t in _ARCH_ALIASES.items() if t=="inspect"),
      "usage":"tns arch inspect [<id> | --spec '<JSON>']",
@@ -275,7 +274,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "details":"Inspect/export first, edit the full specification, then submit it inline."},
     {"id":"arch use","mode":"write","topic":"arch","aliases":(),
      "usage":"tns arch use <id> | --spec '<JSON>'",
-     "summary":"Activate a validated trainable architecture; use qwen3-dense-20m or flexolmo-coordinated as references. No automatic training."},
+     "summary":"Activate a validated legacy direct-training architecture; use qwen3-dense-20m or flexolmo-coordinated as references. No automatic training."},
     # --- WRITE commands (approval-gated in Ask mode, executed directly in Auto mode) ---
     {
         "id": "start",
@@ -283,7 +282,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns start [--preset <name>] [--type <dense|export|trunk|expert|baseline|merge>] [--node <name>] [--slot <n> | --all] [--steps <n>] [--new-run] [--resume [<run_id>]]",
-        "summary": "Start training (default: trunk; use dense/export for dense architectures). Supports --slot <n> or --all for experts; trunk/dense and legacy baseline starts create a fresh run when artifacts exist unless --resume is given.",
+        "summary": "Legacy direct-training stage (prefer graph run for new workflows); select dense/export for dense architectures. Supports --slot <n> or --all for experts; trunk/dense and legacy baseline starts create a fresh run when artifacts exist unless --resume is given.",
     },
     {
         "id": "pipeline",
@@ -291,7 +290,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "runs",
         "aliases": (),
         "usage": "tns pipeline [--preset <name>] [--steps <n>] [--new-run] [--resume [<run_id>]] [--no-merge]",
-        "summary": "Run the selected plan: dense fit/export, coordinated FlexOlmo reference -> independent specialists -> assembly, or legacy trunk/expert.",
+        "summary": "Legacy direct-training pipeline (prefer graph run): dense fit/export, coordinated FlexOlmo reference -> independent specialists -> assembly, or legacy trunk/expert.",
         "details": "Distributes experts automatically across enabled workers (1-worker sequential or multi-worker parallel). Cancel anytime with 'tns stop'.",
     },
     {
@@ -308,7 +307,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "config",
         "aliases": (),
         "usage": "tns config set [<key>=<value> ...] [--preset <name>] [--json '<json>']",
-        "summary": "Update validated training/hardware config keys or apply a preset.",
+        "summary": "Update validated global hardware settings or legacy direct-training configuration/presets. Graph training parameters belong to nodes.",
         "details": "Shorthand keys: n_layers, d_model, n_heads, n_kv_heads, ctx_len, arch_type, lr, batch_size, steps, experts, corpus.source, device, precision, or full dotted keys.",
     },
     {
@@ -326,7 +325,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "corpus",
         "aliases": (),
         "usage": "tns corpus use <upload:id|sample:id|file:relative.txt|shards:relative|bundled>",
-        "summary": "Select a local dataset from the library for training. Prepared datasets use corpus activate.",
+        "summary": "Legacy direct-training dataset selection; graph workflows reference library datasets independently.",
         "details": "Only references from 'tns files list' are accepted; raw filesystem paths and traversal attempts are rejected.",
     },
     {
@@ -423,7 +422,7 @@ def build_tns_index() -> str:
     lines = ["=== TensorNets `tns` CLI Manual ===",
              "No shell; Ask mode approves writes.",
              "tns help <topic|command> for flags."]
-    for topic in TOPICS:
+    for topic in ("graph", *(t for t in TOPICS if t != "graph")):
         names = ", ".join(c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic)
         if topic=="graph":names=names.replace(", graph ",", ");names=names.removeprefix("graph ")
         lines.append(f"{topic}: {names}")
@@ -473,6 +472,7 @@ def build_tns_manual(topic: str = "") -> str:
         "No shell is used: never chain commands outside quotes (;, &&, ||, |, `, $()).",
         "Inside single or double quotes, characters like ; | < > & and newlines are allowed.",
         "Local READ commands execute immediately; WRITE and external/remote commands require approval in Ask mode.",
+        "The graph is the standard training workspace; legacy direct-training commands remain for explicit compatibility tasks.",
         "",
         "READ commands (local):",
     ]
@@ -699,8 +699,6 @@ def add_operator_arguments(p, cmd_id):
         if cmd_id=="graph delete":
             p.add_argument("--revision",required=True)
             p.add_argument("--confirm",action="store_true",required=True)
-    elif cmd_id=="graph mode":
-        p.add_argument("setting",choices=("on","off"))
     elif cmd_id in ("graph preflight","graph run"):
         p.add_argument("--revision",required=cmd_id=="graph run")
     elif cmd_id=="graph apply":
@@ -774,7 +772,6 @@ def operator_request(cmd_id, args):
             if args.get("confirm") is not True:raise TnsParseError("Explicit --confirm is required to delete a workflow")
             if not isinstance(args.get("revision"),str) or not re.fullmatch(r"[a-f0-9]{64}",args["revision"]):raise TnsParseError("Workflow revision must be a SHA-256")
             return "POST","/api/graph",{"action":"delete","id":args["id"],"revision":args["revision"],"confirm":True}
-        if action=="mode":return "POST","/api/graph",{"action":"mode","enabled":args["setting"]=="on"}
         if action=="apply":
             try:ops=json.loads(args["operations_json"])
             except (ValueError,TypeError) as ex:raise TnsParseError("Invalid graph operations JSON") from ex

@@ -124,11 +124,10 @@ def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     assert client.get("/api/graph").status_code == 403
     before = copy.deepcopy(server_state.settings)
     start = get()
-    assert not start["enabled"] and start["execution_supported"] and start["graph"] == nodetorch.empty() and start["catalog"] == {}
+    assert start["enabled"] and start["execution_supported"] and start["graph"] == nodetorch.empty() and start["catalog"] == {}
     assert not server_nodetorch.path().exists()
-    assert post(action="apply", revision=start["revision"], operations=[{"op":"rename","name":"blocked"}]).status_code == 409
+    assert post(action="preflight").status_code == 200
     call = lambda cmd: server_agent._agent_tool_tns({"command": cmd})
-    assert call("tns graph mode on")["enabled"]
     r = call("tns graph get")
     code = "import torch\nmodel = torch.nn.Linear(8, 2)\n"
     ops = [{"op":"put_node","node":node("custom", "python", code=code, params={"custom_hyperparameter":12345}, inputs={},outputs={"model":"Checkpoint"})},
@@ -148,14 +147,22 @@ def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     v = post(action="validate",graph=preview)
     assert v.status_code==200 and v.json["graph"]["name"]=="preview"
     assert get()["revision"]==rev
-    assert post(action="mode",enabled=False).json["enabled"] is False
-    assert get()["revision"] == rev and get()["graph"]["edges"]
-    assert json.loads(server_nodetorch.path().read_text())["enabled"] is False
+    # A formerly disabled workspace is readable without a destructive
+    # migration. The next ordinary edit removes its obsolete visibility flag.
+    doc = json.loads(server_nodetorch.path().read_text())
+    assert "enabled" not in doc
+    doc["enabled"] = False
+    server_nodetorch.path().write_text(json.dumps(doc))
+    original_disk = server_nodetorch.path().read_bytes()
+    assert get()["enabled"] is True and get()["revision"] == rev and get()["graph"]["edges"]
+    assert post(action="mode",enabled=False).status_code == 409
     assert post(action="mode",enabled=True).json["revision"] == rev
+    assert server_nodetorch.path().read_bytes() == original_disk
     assert post(action="apply",revision=rev,operations=[{"op":"remove_node","id":"custom"}]).json["edge_count"] == 0
     assert server_state.settings == before and not server_state.jobs and not server_state.active
     assert agent_tns.classify_tns_command("tns graph get")["mode"] == "read"
-    assert agent_tns.classify_tns_command("tns graph mode on")["mode"] == "write"
+    assert agent_tns.classify_tns_command("tns graph mode on")["valid"] is False
+    assert "enabled" not in json.loads(server_nodetorch.path().read_text())
     assert agent_tns.classify_tns_command("tns graph apply --revision "+rev+" --json '[]'")["valid"] is False
 
 
@@ -169,7 +176,9 @@ def test_shell_cli_and_http(workspace, monkeypatch, capsys):
     monkeypatch.setattr(config, "load", lambda: {**original, "network":{**original["network"],"port":http.server_port}})
     monkeypatch.setattr(config, "token", lambda: headers["X-Token"])
     try:
-        assert cli.main(["graph","mode","on"]) == 0
+        with pytest.raises(SystemExit) as removed:
+            cli.main(["graph","mode","on"])
+        assert removed.value.code == 2
         assert cli.main(["graph","get","--summary"]) == 0
         content = capsys.readouterr().out
         assert '"enabled": true' in content and '"node_count": 0' in content
@@ -202,16 +211,22 @@ def test_settings_graph_browser(workspace, tmp_path):
                 return route.fulfill(status=r.status_code,content_type=r.content_type,headers={k:v for k,v in r.headers.items() if k.lower()=="content-disposition"},body=r.get_data())
             page.route("http://tns.test/**",serve)
             page.goto("http://tns.test/")
-            expect(page.locator("#graph-nav")).to_be_hidden()
-            assert page.locator("nav button[data-page]:visible").count()==7
+            expect(page.locator("#graph-nav")).to_be_visible()
+            expect(page.locator("#page-graph")).to_be_visible()
+            expect(page.locator("#graph-status")).to_contain_text("Saved revision")
+            assert page.locator("#primary-navigation button[data-page]:visible").evaluate_all("(nodes)=>nodes.map(n=>n.dataset.page)")==["graph","network","data","settings"]
+            assert page.locator("#graph-mode-enabled").count()==0
             page.locator("nav [data-page=settings]").click()
             expect(page.locator("#page-settings")).to_be_visible()
             expect(page.locator("#agent-provider-list")).to_be_visible()
-            expect(page.locator("#graph-mode-enabled")).to_be_enabled()
-            page.locator("#graph-mode-enabled").check()
-            expect(page.locator("#graph-nav")).to_be_visible()
-            assert page.locator("nav button[data-page]:visible").count()==8
-            page.locator("#graph-nav").click()
+            expect(page.locator("#workspace-tools-card [data-page=overview]")).to_be_visible()
+            expect(page.locator("#workspace-tools-card [data-page=inference]")).to_be_visible()
+            expect(page.locator("#workspace-tools-card [data-page=training]")).to_be_hidden()
+            page.locator("#workspace-tools-card [data-page=overview]").click()
+            expect(page.locator("#page-overview")).to_be_visible()
+            expect(page.locator("#legacy-page-notice")).to_be_visible()
+            page.locator("#legacy-page-notice [data-page=graph]").click()
+            expect(page.locator("#legacy-page-notice")).to_be_hidden()
             expect(page.locator("#graph-library-toggle")).to_be_visible()
             expect(page.locator("#graph-palette")).to_be_hidden()
             expect(page.locator("#graph-inspector")).to_be_hidden()
@@ -367,14 +382,10 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.keyboard.press("Escape")
             page.screenshot(path=str(tmp_path/"graph.png"))
             page.locator("nav [data-page=settings]").click()
-            page.locator("#graph-mode-enabled").uncheck()
-            expect(page.locator("#graph-nav")).to_be_hidden()
+            expect(page.locator("#graph-nav")).to_be_visible()
             page.reload()
-            expect(page.locator("#graph-nav")).to_be_hidden()
-            page.locator("nav [data-page=settings]").click()
-            expect(page.locator("#graph-mode-enabled")).to_be_enabled()
-            page.locator("#graph-mode-enabled").check()
-            page.locator("#graph-nav").click()
+            expect(page.locator("#page-graph")).to_be_visible()
+            expect(page.locator("#graph-nav")).to_be_visible()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
             page.locator("#graph-workflows-toggle").click()
             expect(page.get_by_role("button",name="Open workflow Agent revision 2")).to_be_visible()
@@ -482,7 +493,7 @@ def test_named_workflows_new_schema_and_isolate_revisions(workspace):
     legacy.parent.mkdir(parents=True,exist_ok=True)
     legacy.write_text(json.dumps({"enabled":True,"graph":{"schema":1,"name":"Untouched","nodes":[node("old","model")],"edges":[]}}))
     old_bytes=legacy.read_bytes()
-    initial=get();assert initial["graph"]==nodetorch.empty() and not initial["enabled"]
+    initial=get();assert initial["graph"]==nodetorch.empty() and initial["enabled"]
     assert not server_nodetorch.path().exists()
     assert post(action="mode",enabled=True).status_code==200
     first=post(action="apply",revision=get()["revision"],operations=[{"op":"replace","graph":original}]).json

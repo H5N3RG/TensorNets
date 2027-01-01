@@ -1,4 +1,5 @@
 """One owner per data/training control, through the real coordinator API."""
+from ui_navigation import open_compatibility_tool
 import copy
 import json
 import os
@@ -114,7 +115,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
 
             page.route("http://tns.test/**", serve)
             page.goto("http://tns.test/")
-            assert page.locator("nav button[data-page]:visible").count() == 7
+            assert page.locator("nav button[data-page]:visible").count() == 4
             assert page.locator("#steps-override").count() == 1
             assert page.locator("#page-overview #merge, #page-network [data-training-stage], #steps-override-workers").count() == 0
             assert page.locator("#page-training #merge").count() == 1
@@ -152,7 +153,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("#data-library-delete").click()
             page.wait_for_function("document.querySelector('#data-library-message').textContent.includes('Dataset deleted')")
             assert not obsolete.exists() and (historical/"trunk.pt").exists()
-            page.locator('nav [data-page="overview"]').click()
+            open_compatibility_tool(page, 'overview')
             page.locator("#saved-runs summary").click()
             page.locator("#saved-run-select").select_option("historical-run")
             page.locator("#saved-run-delete").click()
@@ -194,7 +195,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             assert not any(x["id"]=="demo" for x in server_sources.inventory()["sources"])
 
 
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'training')
             page.wait_for_function("dataPanelState.loaded && !archStudio.busy")
             assert page.locator("#page-training #corpus-budget-m").count()==page.locator("#page-training #data-val-ratio").count()==1
             page.locator("#data-val-ratio").fill("0.12")
@@ -222,7 +223,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             page.locator("#prep-cancel").click()
             page.wait_for_function("document.getElementById('prep-status').textContent.includes('cancelled')")
             assert [p for path,p in requests if path=="/api/data/preprocessing" and p and p.get("action")=="prepare"][-1]["deduplicate"] is False
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'training')
             page.wait_for_function("dataPanelState.loaded && !archStudio.busy")
             page.locator("#data-dataset").select_option("file:chapter.txt")
             page.locator("#data-val-ratio").fill("0.15")
@@ -238,7 +239,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
             # Data drafts survive tab navigation and block launching jobs.
             page.locator("#data-val-ratio").fill("0.13")
             page.locator("nav [data-page=data]").click()
-            page.locator("nav [data-page=training]").click()
+            open_compatibility_tool(page, 'training')
             page.wait_for_function("document.getElementById('run-worker').value === 'test-worker' && !archStudio.busy")
             page.locator("#steps-override").fill("2")
             page.locator('[data-training-stage="trunk"]').click()
@@ -395,7 +396,7 @@ def test_data_patch_and_single_run_controls(tmp_path, monkeypatch):
                 preprocessing_worker.run(poll.json["preprocessing_job"],peer,call_data,lambda p,out,size:out.write(call_data(p)))
                 page.locator("#prep-refresh").click()
                 page.wait_for_function("document.getElementById('prep-status').textContent.includes('complete')")
-                page.locator("nav [data-page=training]").click()
+                open_compatibility_tool(page, 'training')
                 page.wait_for_function("document.getElementById('run-worker').value==='test-worker' && !archStudio.busy")
                 with page.expect_response("**/api/start") as submitted:
                     page.locator('[data-training-stage="trunk"]').click()

@@ -2,7 +2,7 @@
 window.NodeTorch=(()=>{
   const el=id=>document.getElementById(id);
   const copy=x=>JSON.parse(JSON.stringify(x));
-  let enabled=false,revision=null,graph=null,catalog={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
+  let revision=null,graph=null,catalog={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,panX=0,panY=0,gesture=null;
   let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
   const invalidFields=new Map(),workflowPreviews=new Map();
   let previewLoading=false,previewEpoch=0,workflowMenuTarget=null,compactInspector=false;
@@ -46,14 +46,6 @@ window.NodeTorch=(()=>{
     document.querySelector('.graph-editor').inert=value;
     el('graph-library-toggle').disabled=el('graph-workflows-toggle').disabled=value;
     for(const key of ['graph-import','graph-definition-generate','graph-add-workflow'])el(key).disabled=value
-  }
-  function mode(value){
-    enabled=value===true;el('graph-mode-enabled').checked=enabled;el('graph-mode-enabled').disabled=false;
-    el('graph-nav').hidden=!enabled;el('graph-open').hidden=!enabled;
-    el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=!(enabled&&openNow());
-    if(!enabled)closeLeftDrawers();
-    el('graph-mode-pill').textContent=enabled?'Enabled · Experimental':'Classic mode';
-    if(!enabled&&openNow())page('settings');
   }
   function mark(){
     executionErrors=[];dirty=true;updateWorkflowDraftBadge();paintExecution();
@@ -423,7 +415,7 @@ window.NodeTorch=(()=>{
   function accept(r){
     closeContext();closeWireMenu();
     const changed=workflowId!==r.workflow_id;
-    mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
+    revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null;watchedEvent=null;closeHistory()}
     restorePath();
     if(selected?.kind==='node'&&!nodeBy(selected.id))clearSelection();
@@ -472,24 +464,18 @@ window.NodeTorch=(()=>{
   async function refresh(force=false){
     if(busy||fetching||gesture||(!force&&Date.now()-lastCheck<(openNow()?3000:8000)))return;
     lastCheck=Date.now();
-    const epoch=modeEpoch,r=await api('/api/graph?view=status');if(busy||gesture||epoch!==modeEpoch)return;mode(r.enabled);if(updateWorkflows(r.workflows||workflows)){workflowMenu();loadWorkflowPreviews()}
+    const r=await api('/api/graph?view=status');if(busy||gesture)return;if(updateWorkflows(r.workflows||workflows)){workflowMenu();loadWorkflowPreviews()}
     if(openNow()&&r.revision!==revision){
       if(dirty){remoteRevision=r.revision;msg('Conflict: the agent or another browser saved a newer revision. Export your draft or reload.')}
       else await load();
     }
     if(openNow())await refreshRun();
   }
-  async function open(){el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=!enabled;if(!graph){await load();if(graph?.nodes.length)fit();await refreshRun()}else{await refresh(true);render();inspector()}}
-  async function setMode(){
-    const want=el('graph-mode-enabled').checked;modeEpoch++;el('graph-mode-enabled').disabled=true;busy=true;
-    try{const r=await api('/api/graph',{action:'mode',enabled:want});mode(r.enabled);el('graph-mode-status').textContent=want?'Graph workspace enabled.':'Graph workspace hidden; saved workflow retained.'}
-    catch(e){mode(enabled);el('graph-mode-status').textContent=e.message}
-    finally{busy=false}
-  }
+  async function open(){el('graph-library-toggle').hidden=el('graph-workflows-toggle').hidden=false;if(!graph){await load();if(graph?.nodes.length)fit();await refreshRun()}else{await refresh(true);render();inspector()}}
   function paletteOpen(){return el('graph-library-toggle').getAttribute('aria-expanded')==='true'}
   function workflowsOpen(){return el('graph-workflows-toggle').getAttribute('aria-expanded')==='true'}
   function leftDrawer(kind,open,restoreFocus=false){
-    open=!!open&&enabled&&openNow();
+    open=!!open&&openNow();
     const library=kind==='library',drawer=el(library?'graph-palette':'graph-workflow-drawer'),toggle=el(library?'graph-library-toggle':'graph-workflows-toggle'),editor=drawer.closest('.graph-editor');
     if(open){
       leftDrawer(library?'workflows':'library',false);
@@ -629,8 +615,10 @@ window.NodeTorch=(()=>{
     canvasSize();
   }
   function fit(){
-    if(!graph||gesture)return;closeContext();closeWireMenu();
-    const b=bounds(),viewport=el('graph-scroll'),w=b.right-b.left,h=b.bottom-b.top,padding=55;
+    if(!graph||gesture||!openNow())return;
+    const viewport=el('graph-scroll');if(!viewport.clientWidth||!viewport.clientHeight)return;
+    closeContext();closeWireMenu();
+    const b=bounds(),w=b.right-b.left,h=b.bottom-b.top,padding=55;
     const inspectorWidth=el('graph-inspector').hidden?0:el('graph-inspector').offsetWidth+25;
     const available=Math.max(viewport.clientWidth*.55,viewport.clientWidth-inspectorWidth);
     zoom=Math.max(.001,Math.min(1,(available-2*padding)/w,(viewport.clientHeight-2*padding)/h));
@@ -1412,7 +1400,7 @@ window.NodeTorch=(()=>{
 
   }
   async function save(){
-    if(!dirty||busy||gesture||!enabled||invalidFields.size)return;
+    if(!dirty||busy||gesture||invalidFields.size)return;
     if(remoteRevision){msg('Saved revision changed. Export the draft or reload; no overwrite.');return}
     busy=true;lockEditor(true);
     try{
@@ -1479,7 +1467,6 @@ window.NodeTorch=(()=>{
       if(!moved&&button===0&&ev.type==='pointerup'){clearSelection();render();inspector()}
     });
   });
-  el('graph-mode-enabled').onchange=setMode;
   el('graph-new-workflow').onclick=()=>switchWorkflow('new');
   el('graph-add-workflow').onclick=()=>showNewWorkflow(el('graph-new-form').hidden);
   el('graph-new-name').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();switchWorkflow('new')}};
@@ -1515,7 +1502,6 @@ window.NodeTorch=(()=>{
     try{
       if(f.size>2*1024**2)throw Error('Document too large');
       const d=JSON.parse(await f.text());
-      if(!enabled)throw Error('Enable Graph Mode first');
       const r=await api('/api/graph?view=full',{action:'save_as',name:d.name,graph:d});
       accept(r)
     }catch(err){msg(err.message);el('graph-workflow-status').textContent=err.message}
@@ -1525,9 +1511,8 @@ window.NodeTorch=(()=>{
   window.addEventListener('blur',()=>wireDrag?.cancel?.());
   if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(resize);observer.observe(viewport)};
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
-  refresh(true).catch(e=>{el('graph-mode-status').textContent=e.message});
+  if(openNow())open().catch(e=>msg(e.message));
   async function addDataset(recipe){
-    if(!enabled)throw Error('Enable Graph Mode in Settings first.');
     if(!recipe?.ref||recipe.ref==='current')throw Error('Select an exact library dataset.');
     page('graph');await open();
     if(!graph||busy||gesture)throw Error('Graph is busy; try again.');
@@ -1554,5 +1539,5 @@ window.NodeTorch=(()=>{
     }else msg('Original dataset added to the draft · Ctrl+S to save.');
     return n.id;
   }
-  return {enabled:()=>enabled,open,refresh,closeContext:leaveGraph,resize,addDataset};
+  return {open,refresh,closeContext:leaveGraph,resize,addDataset};
 })();

@@ -11,6 +11,7 @@ import job_events
 import server_state
 import server_training
 from test_harness_pipeline_wait import isolated  # pytest fixture
+from ui_navigation import open_compatibility_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 BROWSER = os.environ.get("TNS_UI_BROWSER")
@@ -184,6 +185,7 @@ def test_overview_browser_keeps_selection_during_live_transition(isolated, tmp_p
                 return route.fulfill(status=503,content_type="application/json",body='{"error":"unrelated endpoint"}')
             page.route("http://tns.test/**",serve)
             page.goto("http://tns.test/")
+            open_compatibility_tool(page, "overview")
             row=page.locator(f'[data-job-id="{eid}"]')
             row.wait_for()
             assert "Queued" in row.inner_text()

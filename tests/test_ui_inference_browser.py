@@ -1,4 +1,5 @@
 """One authoritative inference model selector, exercised against actual checkpoints."""
+from ui_navigation import open_compatibility_tool
 import json
 import os
 from pathlib import Path
@@ -89,7 +90,7 @@ def test_single_model_selector_actual_inference_and_remote_api(tmp_path, monkeyp
                 return route.fulfill(status=503, content_type="application/json", body='{"error":"unrelated UI endpoint offline"}')
             page.route("http://tns.test/**", serve)
             page.goto("http://tns.test/")
-            page.locator("nav [data-page=inference]").click()
+            open_compatibility_tool(page, 'inference')
             page.wait_for_function("document.querySelector('#infer-model').options.length >= 5")
             selector = page.locator("#infer-model")
             # Only one inference selector and run filter; import/adapter controls

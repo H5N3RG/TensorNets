@@ -30,16 +30,20 @@
   </g>
 </svg></div><div class="brand-label"><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div>
 <button type="button" id="sidebar-toggle" aria-label="Collapse navigation" aria-expanded="true" aria-controls="primary-navigation" title="Collapse navigation"><span aria-hidden="true">«</span></button></div>
-<nav id="primary-navigation" aria-label="Sidebar"><button data-page="overview" aria-label="Overview" title="Overview" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-label">Overview</span></button><button data-page="training" aria-label="Pretraining Configuration" title="Pretraining Configuration"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-label">Pretraining Configuration</span></button><button data-page="posttraining" aria-label="Posttraining Configuration" title="Posttraining Configuration"><span class="nav-icon" aria-hidden="true">◇</span><span class="nav-label">Posttraining Configuration</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="inference" aria-label="Inference" title="Inference"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Inference</span></button><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" hidden><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span><span class="pill small nav-label">Lab</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library" hidden><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows" hidden><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
+<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span></button></nav>
 <div class="sidebar-tools" role="group" aria-label="Workspace tools">
   <button id="agent-toggle" class="sidebar-command" type="button" aria-controls="agent-drawer" aria-expanded="false" aria-label="Agent" title="Agent"><span class="nav-icon" aria-hidden="true">⚡︎</span><span class="nav-label">Agent</span></button>
   <button id="log-toggle" class="sidebar-command" type="button" aria-controls="log-drawer" aria-expanded="false" aria-label="Log console" title="Log console"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">Log console</span></button>
 </div>
 <div class="pair-card"><div class="eyebrow">Instance</div><div id="role-summary" class="small">Loading roles …</div><div id="status" class="small muted sidebar-run-status">Connecting …</div><span id="server-pill" class="pill">Coordinator</span></div>
 <div class="foot"><div class="sidebar-connection"><span class="status-dot" id="connection-dot"></span><span id="connection-status" class="small nav-label">Connecting …</span></div><button id="open-wizard-btn" class="subtle sidebar-command" type="button" aria-label="Setup Wizard" title="Setup Wizard"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Setup Wizard</span></button><button id="login" class="subtle sidebar-command" type="button" aria-label="Change token" title="Change token"><span class="nav-icon" aria-hidden="true">⚿</span><span class="nav-label">Change token</span></button></div>
-</aside><main aria-labelledby="page-title"><h1 id="page-title" class="visually-hidden">Overview</h1><div class="workspace-body">
+</aside><main aria-labelledby="page-title"><h1 id="page-title" class="visually-hidden">Graph</h1><div class="workspace-body">
 <div id="role-mode-banner" class="role-mode-banner" hidden><div class="role-mode-text"><strong id="role-mode-title"></strong> <span id="role-mode-desc" class="small muted"></span></div><div class="role-mode-actions"><button type="button" class="subtle" id="role-mode-net-btn" data-page="network">Open Network</button></div></div>
-<section class="page" id="page-overview">
+<div id="legacy-page-notice" class="legacy-page-notice" hidden>
+  <div><strong id="legacy-page-title"></strong><p class="small muted" id="legacy-page-description"></p></div>
+  <div class="controls"><button type="button" class="subtle" data-page="settings">Workspace tools</button><button type="button" class="primary" data-page="graph">Return to Graph</button></div>
+</div>
+<section class="page" id="page-overview" hidden>
   <div class="overview-stack">
     <article class="card job-board" aria-labelledby="job-board-title">
       <div class="cardhead"><div><h2 id="job-board-title">Jobs</h2><p class="small muted" id="job-overview-meta">Connecting to coordinator…</p></div><div class="controls"><button id="job-clear-history" type="button" class="subtle danger-action" disabled>Clear finished history</button><button id="job-refresh" type="button" class="subtle">Refresh</button></div></div>
@@ -121,7 +125,8 @@
     <p id="node-connect-msg" class="status-text small" role="status"></p>
     <section class="net-subsection" id="network-worker-roster" hidden>
       <div class="net-subhead"><h3>Registered workers</h3><span id="worker-count" class="pill">0 workers</span></div>
-      <p class="small muted">Enable workers and assign expert slots when required. Start jobs in <button type="button" class="subtle" data-page="training">Training Configuration</button>.</p>
+      <p class="small muted">Enable worker resources here. Choose placement and specialist assignments in <button type="button" class="subtle" data-page="graph">Graph</button>.</p>
+      <label id="network-legacy-slot-label" class="small muted" hidden><input type="checkbox" id="network-legacy-slots"> Show classic expert slots</label>
       <div id="nodes" class="worker-list"></div>
     </section>
     <section class="net-subsection">
@@ -682,10 +687,19 @@
 </div>
 </section>
 <section class="page" id="page-settings" hidden>
-<article class="card graph-settings-card">
-  <div class="cardhead"><div><h2>Interface &amp; experimental features</h2><p class="small muted">Classic training and inference remain available and unchanged.</p></div><span class="pill" id="graph-mode-pill">Loading…</span></div>
-  <div class="graph-setting-row"><div><strong>Graph Mode</strong><p class="small muted">Open the experimental workflow canvas for native training pipelines and shared visual/agent editing. Run starts only validated native operations.</p></div><label class="infer-switch"><input id="graph-mode-enabled" type="checkbox" role="switch" aria-label="Enable Graph Mode" disabled><span aria-hidden="true"></span></label></div>
-  <div class="controls"><button id="graph-open" type="button" class="subtle" data-page="graph" hidden>Open Graph Workspace</button><span id="graph-mode-status" class="small muted" role="status"></span></div>
+<article class="card compatibility-card" id="workspace-tools-card">
+  <div class="cardhead"><div><h2>Workspace tools</h2><p class="small muted">Graph is the standard workspace for new pipelines. Jobs and model management remain accessible here while their graph-native controls are completed.</p></div><span class="pill good">Graph standard</span></div>
+  <div class="workspace-tool-list">
+    <button type="button" class="workspace-tool" data-page="overview"><span class="workspace-tool-icon" aria-hidden="true">▦</span><span><strong>Jobs &amp; saved runs</strong><span>Inspect all receipts, manage previous runs and clear history.</span></span><span aria-hidden="true">›</span></button>
+    <button type="button" class="workspace-tool" data-page="inference"><span class="workspace-tool-icon" aria-hidden="true">✦</span><span><strong>Models &amp; API</strong><span>Manage saved models and adapters, import external weights and configure the inference server.</span></span><span aria-hidden="true">›</span></button>
+  </div>
+  <details class="advanced" id="classic-training-tools"><summary>Classic pipeline editors</summary>
+    <p class="small muted">Compatibility tools for existing direct-training configurations. Build new pretraining and posttraining pipelines in Graph instead.</p>
+    <div class="controls">
+      <button type="button" class="subtle" data-page="training">Classic pretraining</button>
+      <button type="button" class="subtle" data-page="posttraining">Classic posttraining</button>
+    </div>
+  </details>
 </article>
 <h2 class="settings-section-heading">Agent configuration</h2>
 <div class="card-grid" data-grid-id="agent">
@@ -850,7 +864,7 @@
 </div>
 </div>
 </section>
-<section class="page" id="page-graph" hidden>
+<section class="page" id="page-graph">
   <div class="graph-editor">
     <aside id="graph-palette" class="graph-palette graph-library-drawer" aria-label="Node library" aria-hidden="true" inert>
       <div class="graph-library-head"><h3>Node library</h3><button type="button" id="graph-palette-close" class="subtle" aria-label="Close library">×</button></div>

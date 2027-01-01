@@ -47,7 +47,7 @@ def canonical(value):
     except (ValueError, TypeError, RecursionError, UnicodeError) as ex:
         raise ValueError("Invalid JSON document") from ex
     if len(raw) > MAX_BYTES:
-        raise ValueError("Workflow exceeds the experimental 2 MiB document limit")
+        raise ValueError("Workflow exceeds the 2 MiB document limit")
     return raw
 
 

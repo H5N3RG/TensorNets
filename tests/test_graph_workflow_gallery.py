@@ -75,7 +75,6 @@ def test_workflow_delete_cli_harness(workspace,monkeypatch,capsys):
     from werkzeug.serving import make_server
     _,hdr=workspace
     call=lambda cmd:server_agent._agent_tool_tns({"command":cmd})
-    call("tns graph mode on")
     first=call("tns graph new Delete-me")
     cmd=f"tns graph delete {first['workflow_id']} --revision {first['revision']}"
     assert agent_tns.classify_tns_command(cmd)["valid"] is False

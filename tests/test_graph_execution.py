@@ -52,7 +52,6 @@ def setup_graph(workspace,tmp_path,monkeypatch):
     state.nodes["graph-worker"]={"device":"cpu","protocol":14,"seen":time.time()+10000,"capabilities":{"backend":"cpu","protocol":14,"transformers_version":"5.27.1"}}
     library=server_data.root();library.mkdir(exist_ok=True,parents=True)
     (library/"graph.txt").write_text("Tiny reproducible graph training corpus. The sun rises. The birds sing. " * 420)
-    client.post("/api/graph",headers=hdr,json={"action":"mode","enabled":True})
     return client,hdr
 
 

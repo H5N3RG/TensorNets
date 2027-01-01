@@ -1,4 +1,5 @@
 """Real tiny CPU posttraining jobs through the coordinator and worker contracts."""
+from ui_navigation import open_compatibility_tool
 import copy
 import hashlib
 import json
@@ -250,7 +251,7 @@ def test_posttraining_browser(tmp_path,monkeypatch):
                 return r.fulfill(status=res.status_code,content_type=res.content_type,body=res.data)
             page.route("http://tns.test/**",route)
             page.goto("http://tns.test")
-            page.locator("nav [data-page=posttraining]").click()
+            open_compatibility_tool(page, 'posttraining')
             page.wait_for_function("document.querySelector('#post-base_model option[value=\"base:merged\"]')")
             page.locator("#post-base_model").select_option("base:merged")
             page.locator("#post-dataset").select_option("file:dialogues.jsonl")
