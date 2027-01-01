@@ -822,7 +822,7 @@
         <div class="controls"><button id="graph-import" type="button" class="subtle">Import JSON</button><input id="graph-import-file" type="file" accept=".json,application/json" hidden><button id="graph-export" type="button" class="subtle">Export JSON</button><button id="graph-reload" type="button" class="subtle">Reload</button><button id="graph-save" type="button" class="primary" disabled>Apply graph</button></div>
         <details class="graph-diagnostics"><summary>Validation <span id="graph-diag-count" class="pill">–</span></summary><div id="graph-diagnostic-list" class="small muted">Apply the graph to validate its structure.</div></details>
         <button id="graph-preflight" type="button" class="subtle">Validate execution</button>
-        <p class="small muted">Drag a port onto another port or onto empty canvas for compatible node suggestions. Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Native operations run through the worker scheduler. Custom Python source remains design-only.</p>
+        <p class="small muted">Drag a port onto another port or onto empty canvas for compatible node suggestions. Expand a node to edit parameters in place. Shift-click node headers to select several and group them. Open a subgraph to edit its inner nodes. Ctrl+S saves; F fits all nodes. Native operations run through the worker scheduler. Custom Python source remains design-only.</p>
       </details>
       <input id="graph-search" type="search" placeholder="Search generated nodes" aria-label="Search nodes">
       <div id="graph-palette-list"></div>
@@ -841,8 +841,8 @@
       <input id="graph-wire-search" type="search" placeholder="Search compatible nodes" aria-label="Search compatible nodes" autocomplete="off">
       <div id="graph-wire-options"></div>
     </div>
-    <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Selected node inspector">
-      <div class="graph-popover-head"><h3>Node editor</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close node editor">×</button></div><div id="graph-inspector-content"></div>
+    <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Selection actions">
+      <div class="graph-popover-head"><h3>Selection actions</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close selection actions">×</button></div><div id="graph-inspector-content"></div>
     </div>
     <div class="graph-zoom"><button id="graph-zoom-out" type="button" class="subtle" aria-label="Zoom out">−</button><span id="graph-zoom-label">100%</span><button id="graph-zoom-in" type="button" class="subtle" aria-label="Zoom in">+</button><button id="graph-zoom-fit" type="button" class="subtle">Fit</button></div>
     <div id="graph-breadcrumb" class="graph-breadcrumb" hidden aria-label="Subgraph navigation"></div>

@@ -75,15 +75,15 @@
       "operation": "torch-scheduler"
     },
     {
-      "id": "worker",
+      "id": "pool",
       "kind": "core",
-      "label": "Worker delegation",
+      "label": "Worker Pool",
       "x": 40,
       "y": 380,
       "params": {
-        "worker": "auto"
+        "workers": []
       },
-      "operation": "tns-worker"
+      "operation": "tns-worker-pool"
     },
     {
       "id": "train",
@@ -111,6 +111,17 @@
         "format": "safetensors"
       },
       "operation": "tns-export"
+    },
+    {
+      "id": "distribution",
+      "kind": "core",
+      "label": "Distribution Strategy",
+      "operation": "tns-distribution",
+      "x": 280,
+      "y": 380,
+      "params": {
+        "strategy": "single"
+      }
     }
   ],
   "edges": [
@@ -205,12 +216,12 @@
     {
       "id": "edge-8",
       "from": {
-        "node": "worker",
-        "port": "worker"
+        "node": "distribution",
+        "port": "execution"
       },
       "to": {
         "node": "train",
-        "port": "worker"
+        "port": "execution"
       }
     },
     {
@@ -222,6 +233,17 @@
       "to": {
         "node": "export",
         "port": "checkpoint"
+      }
+    },
+    {
+      "id": "edge-pool",
+      "from": {
+        "node": "pool",
+        "port": "pool"
+      },
+      "to": {
+        "node": "distribution",
+        "port": "pool"
       }
     }
   ],

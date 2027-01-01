@@ -23,7 +23,7 @@ from corpus_builder import atomic_json
 
 # Training recipe dependencies are local to the causal-LM trainer, never a
 # required global graph shape. Multiple trainer branches can share inputs.
-RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker"}
+RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker","tns-worker-pool","tns-distribution"}
 
 
 def _flatten(graph):
@@ -77,7 +77,47 @@ def _dataset(t,p):
     return ref
 
 
-def _compile_train(nodes, links, key):
+def _pool(params):
+    workers=params["workers"]
+    if not isinstance(workers,list) or len(workers)>256 or any(
+            not isinstance(w,str) or not w.strip() or len(w)>256 for w in workers):
+        raise ValueError("Worker Pool needs a list of worker names; empty means automatic")
+    if len(set(workers))!=len(workers):
+        raise ValueError("Worker Pool contains duplicate names")
+    if "auto" in workers:raise ValueError("Leave the Worker Pool empty for automatic selection")
+    return {"workers":workers.copy()}
+
+
+def _strategy(params,pool=None):
+    strategy=params["strategy"]
+    if strategy not in ("single","coordinator"):
+        raise ValueError("Unsupported distribution strategy; Single worker and Coordinator only are available")
+    if strategy=="coordinator" and pool is not None:
+        raise ValueError("Coordinator only does not accept a Worker Pool")
+    return {"strategy":strategy,"workers":(pool or {}).get("workers",[])}
+
+
+def _resolve_worker_locked(t, execution):
+    """Use the existing TNS capability/role/busy checks at preflight AND dispatch."""
+    available=training._available_enabled_workers_locked(t,min_protocol=ops.GRAPH_PROTOCOL)
+    if execution["strategy"]=="coordinator":wanted=["local"]
+    else:wanted=execution["workers"]
+    if wanted:
+        names=[state.local_worker_name if w=="local" else w for w in wanted]
+        available=[w for w in names if w in available]
+    if not available:
+        raise ValueError("No compatible, idle, enabled worker in the execution context (graph protocol 14)")
+    return available[0]
+
+
+ARTIFACT_COMPUTE = {"tns-export","tns-merge-models","tns-inference"}
+
+def _artifact_context(inputs):
+    if inputs.get("execution",{}).get("strategy","coordinator")!="coordinator":
+        raise ValueError("This operation runs on the Coordinator; remote execution is not implemented yet")
+
+
+def _compile_train(nodes, links, key, inputs):
     """Compile one trainer's upstream recipe and enforce object lineage."""
     roles={"tns-train":key}
     errors=[]
@@ -89,8 +129,7 @@ def _compile_train(nodes, links, key):
         return binding[0]
     try:
         for port,op,source_port in (("tokens","tns-tokenizer","tokens"),("model","tns-model","model"),
-                ("optimizer","torch-optimizer","optimizer"),("scheduler","torch-scheduler","scheduler"),
-                ("worker","tns-worker","worker")):
+                ("optimizer","torch-optimizer","optimizer"),("scheduler","torch-scheduler","scheduler")):
             roles[op]=dependency(key,port,op,source_port)
         roles["tns-dataset"]=dependency(roles["tns-tokenizer"],"dataset","tns-dataset","dataset")
         for op,port,parent,source_port in (("tns-model","tokenizer","tns-tokenizer","tokenizer"),
@@ -100,6 +139,26 @@ def _compile_train(nodes, links, key):
     except ValueError as ex:err(key,ex)
     if errors:return {"ready":False,"errors":errors}
     params=lambda op:nodes[roles[op]]["params"]
+    # New graphs use ExecutionContext; old Worker wires are still valid.
+    # An unconnected trainer uses the scheduler's automatic single-worker policy.
+    try:
+        if links[key].get("execution") and links[key].get("worker"):
+            raise ValueError("Connect either an Execution Context or a legacy Worker, not both")
+        if links[key].get("execution"):
+            context_key=dependency(key,"execution","tns-distribution","execution")
+            roles["tns-distribution"]=context_key
+            if links[context_key].get("pool"):
+                roles["tns-worker-pool"]=dependency(context_key,"pool","tns-worker-pool","pool")
+            execution=copy.deepcopy(inputs["execution"])
+        elif links[key].get("worker"):
+            roles["tns-worker"]=dependency(key,"worker","tns-worker","worker")
+            wanted=params("tns-worker")["worker"]
+            if not isinstance(wanted,str) or not wanted.strip():raise ValueError("Invalid Worker name")
+            execution={"strategy":"single","workers":[] if wanted=="auto" else [wanted]}
+        else:execution={"strategy":"single","workers":[]}
+    except ValueError as ex:
+        err(key,ex)
+        return {"ready":False,"errors":errors}
     t=config.operator_default_training()
     try:ref=_dataset(t,params("tns-dataset"))
     except Exception as ex:err(roles["tns-dataset"],ex)
@@ -147,15 +206,14 @@ def _compile_train(nodes, links, key):
             tok_hash=tokenizer.ByteTokenizer().sha256()
     except Exception as ex:err(roles["tns-tokenizer"],ex)
     with state.lock:
-        available=training._available_enabled_workers_locked(t,min_protocol=ops.GRAPH_PROTOCOL)
-        wanted=params("tns-worker")["worker"]
-        if wanted!="auto":available=[x for x in available if x==wanted or (wanted=="local" and x==state.local_worker_name)]
-        if not state.settings["roles"]["coordinator"]:err(roles["tns-worker"],"Coordinator role disabled")
-        if not available:err(roles["tns-worker"],"No compatible, idle, enabled worker (update to graph protocol 14)")
+        worker_key=roles.get("tns-distribution",roles.get("tns-worker",key))
+        if not state.settings["roles"]["coordinator"]:err(worker_key,"Coordinator role disabled")
+        try:worker=_resolve_worker_locked(t,execution)
+        except ValueError as ex:err(worker_key,ex)
         if state.active or state.jobs or state.preparing_jobs or state.merge_running or (state.pipeline or {}).get("status")=="running" or state.inference_lock.locked():
-            err(roles["tns-worker"],"Wait for current jobs and inference to finish")
+            err(worker_key,"Wait for current jobs and inference to finish")
     if errors:return {"ready":False,"errors":errors}
-    return {"ready":True,"errors":[],"training":t,"worker":available[0],"roles":roles,"dataset_ref":ref,
+    return {"ready":True,"errors":[],"training":t,"worker":worker,"execution_context":execution,"roles":roles,"dataset_ref":ref,
             "optimizer":optimizer,"scheduler":scheduler,"tokenizer_sha256":tok_hash}
 
 
@@ -178,8 +236,16 @@ def _plan_recipe(ctx,key,inputs):
     return {"outputs":{p:{"node":key,"type":t} for p,t in ops.CORE[ctx["nodes"][key]["operation"]]["outputs"].items()}}
 
 
+def _plan_pool(ctx,key,inputs):
+    return {"outputs":{"pool":_pool(_params(ctx,key))}}
+
+
+def _plan_distribution(ctx,key,inputs):
+    return {"outputs":{"execution":_strategy(_params(ctx,key),inputs.get("pool"))}}
+
+
 def _plan_train(ctx,key,inputs):
-    recipe=_compile_train(ctx["nodes"],ctx["links"],key)
+    recipe=_compile_train(ctx["nodes"],ctx["links"],key,inputs)
     if not recipe["ready"]:return recipe
     return {"recipe":recipe,"outputs":{"checkpoint":{"format":"checkpoint","dense":True,
         "arch_hash":config.arch_hash(recipe["training"]),"tokenizer_sha256":recipe["tokenizer_sha256"],
@@ -190,6 +256,7 @@ def _params(ctx,key):return ctx["nodes"][key]["params"]
 
 
 def _plan_save(ctx,key,inputs):
+    _artifact_context(inputs)
     fmt=_params(ctx,key)["format"]
     if fmt not in ("safetensors","checkpoint"):raise ValueError("Choose safetensors or checkpoint")
     return {"outputs":{"artifact":{**inputs["checkpoint"],"format":fmt}}}
@@ -201,6 +268,7 @@ def _plan_load(ctx,key,inputs):
 
 
 def _plan_merge(ctx,key,inputs):
+    _artifact_context(inputs)
     a,b=inputs["a"],inputs["b"]
     artifacts.validate_merge(a,b,_params(ctx,key)["weight_b"])
     if ctx["links"][key]["a"]==ctx["links"][key]["b"]:raise ValueError("Connect two different model artifacts")
@@ -209,6 +277,7 @@ def _plan_merge(ctx,key,inputs):
 
 
 def _plan_inference(ctx,key,inputs):
+    _artifact_context(inputs)
     artifacts.validate_inference(_params(ctx,key),inputs["artifact"].get("vocab_size"))
     return {"outputs":{"text":{"type":"Text"}}}
 
@@ -220,6 +289,8 @@ def _plan_download(ctx,key,inputs):return {"outputs":{}}
 # its planner and runner. The executor does not impose a list of mandatory nodes.
 PLANNERS={
     **dict.fromkeys(RECIPE_OPERATIONS,_plan_recipe),
+    "tns-worker-pool":_plan_pool,
+    "tns-distribution":_plan_distribution,
     "tns-train":_plan_train,
     "tns-export":_plan_save,
     "tns-load-model":_plan_load,
@@ -248,7 +319,7 @@ def compile_graph(graph):
         if k not in used and ops.CORE[op]["role"]!="exit":
             err(k,"Connect this operation to a valid workflow output")
         for p,v in links[k].items():
-            if v is None:err(k,"Required input is not connected: "+p)
+            if v is None and p not in ops.CORE[op].get("optional_inputs",[]):err(k,"Required input is not connected: "+p)
     if errors:return {"ready":False,"errors":errors}
     with state.lock:
         if not state.settings["roles"]["coordinator"]:err("","Coordinator role disabled")
@@ -260,8 +331,8 @@ def compile_graph(graph):
     ctx={"nodes":nodes,"links":links,"order":order}
     plans={}
     for k in order:
-        if any(v[0] not in plans for v in links[k].values()):continue
-        inputs={p:plans[src]["outputs"][port] for p,(src,port) in links[k].items()}
+        if any(v[0] not in plans for v in links[k].values() if v):continue
+        inputs={p:plans[v[0]]["outputs"][v[1]] for p,v in links[k].items() if v}
         try:
             plan=PLANNERS[nodes[k]["operation"]](ctx,k,inputs)
             if plan.get("ready") is False:errors.extend(plan["errors"])
@@ -275,7 +346,14 @@ def compile_graph(graph):
     formats=[n["params"]["format"] for n in nodes.values() if n["operation"]=="tns-export"]
     # Preserve the useful legacy summary fields, but execute the full DAG.
     first=recipes[0] if recipes else {}
-    return {"ready":True,"errors":[],**first,"format":formats[0] if formats else "artifact",
+    placements={}
+    for k in order:
+        if "recipe" in plans[k]:
+            r=plans[k]["recipe"]
+            placements[k]={"worker":r["worker"],"execution_context":r["execution_context"]}
+        elif nodes[k]["operation"] in ARTIFACT_COMPUTE:
+            placements[k]={"worker":"Coordinator","execution_context":{"strategy":"coordinator","workers":[]}}
+    return {"ready":True,"errors":[],**first,"placements":placements,"format":formats[0] if formats else "artifact",
         "worker":first.get("worker","Coordinator"),"train_count":len(recipes),
         "order":order,"nodes":nodes,"links":links,"plans":plans}
 
@@ -364,14 +442,19 @@ def _run_recipe(ex,key,inputs):
 
 def _run_train(ex,key,inputs):
     recipe=ex.plan["plans"][key]["recipe"]
+    # A reusable context stays a policy; actual worker selection is refreshed
+    # at each dispatch so a former preflight candidate is never blindly used.
+    with state.lock:
+        worker=_resolve_worker_locked(recipe["training"],recipe["execution_context"])
     context={"workflow_id":ex.wid,"revision":ex.revision,"roles":recipe["roles"],"dataset_ref":recipe["dataset_ref"],
              "optimizer":recipe["optimizer"],"scheduler":recipe["scheduler"],"format":"checkpoint",
-             "graph_event_id":ex.row["event_id"],"train_node":key}
+             "graph_event_id":ex.row["event_id"],"train_node":key,
+             "execution_context":recipe["execution_context"],"worker":worker}
     result=training.start_pipeline(steps=recipe["training"]["hyperparameters"]["steps"]["trunk"],new_run=True,
-        no_merge=True,training_override=recipe["training"],graph_context=context,workflow=ex.graph,worker=recipe["worker"])
+        no_merge=True,training_override=recipe["training"],graph_context=context,workflow=ex.graph,worker=worker)
     pipe=result["pipeline"]
-    ex.row.update(run_id=result["run_id"],worker=recipe["worker"],pipeline_id=pipe["id"],stage="trunk")
-    ex.row["node_results"][key].update(run_id=result["run_id"],event_id=pipe["event_id"],worker=recipe["worker"])
+    ex.row.update(run_id=result["run_id"],worker=worker,pipeline_id=pipe["id"],stage="trunk")
+    ex.row["node_results"][key].update(run_id=result["run_id"],event_id=pipe["event_id"],worker=worker,execution_context=recipe["execution_context"])
     ex.persist()
     if ex.stop_flag.is_set():
         training.stop_training_jobs()
@@ -473,8 +556,11 @@ class Execution:
             self.deferred=None
         else:
             self.row["stage"]=op;self.row["current_node"]=key
-            self.row["node_results"][key]["status"]="running";self.persist()
-            inputs={p:self.values[src][port] for p,(src,port) in self.plan["links"][key].items()}
+            self.row["node_results"][key]["status"]="running"
+            if op in ARTIFACT_COMPUTE:
+                self.row["node_results"][key].update(self.plan["placements"][key])
+            self.persist()
+            inputs={p:self.values[v[0]][v[1]] for p,v in self.plan["links"][key].items() if v}
             output=RUNNERS[op](self,key,inputs)
             if isinstance(output,PendingTraining):
                 self.deferred=output

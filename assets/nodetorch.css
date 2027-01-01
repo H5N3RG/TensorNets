@@ -130,3 +130,24 @@
 #graph-wire-options button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;background:transparent;border:0;border-radius:7px;padding:8px 9px;font-size:12px}
 #graph-wire-options button:hover,#graph-wire-options button:focus-visible{background:var(--accent-soft);outline:none}
 #graph-wire-options .graph-wire-detail{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+
+/* Each node owns its parameter editor. Expanding it does not reserve workspace
+   for a second inspector, and all cards remain movable on the same canvas. */
+.graph-node.expanded{width:350px}
+.graph-node-head{position:relative;padding-right:37px}
+.graph-node-toggle{position:absolute;top:7px;right:6px;min-width:24px;width:25px;height:25px;padding:0;line-height:1;font-size:15px;background:transparent;border:0;border-radius:6px;cursor:pointer}
+.graph-node-toggle:hover,.graph-node-toggle:focus-visible{background:var(--surface);outline:1px solid var(--accent)}
+.graph-inline-editor{padding:9px 11px 12px;border-top:1px solid var(--line);max-height:600px;overflow:auto;overscroll-behavior:contain;cursor:default;user-select:text;touch-action:pan-y;scrollbar-width:thin}
+.graph-inline-editor label{display:block;font-size:12px;font-weight:600;margin:7px 0 4px;overflow-wrap:anywhere}
+.graph-inline-editor input:not([type=checkbox]),.graph-inline-editor textarea,.graph-inline-editor select{width:100%;min-width:0;font:inherit;display:block;margin-top:3px}
+.graph-inline-editor input[type=checkbox]{margin-left:7px;width:auto}
+.graph-inline-editor textarea{font:12px monospace;min-height:80px;resize:vertical;white-space:pre}
+.graph-inline-editor textarea.graph-code{min-height:170px}
+.graph-inline-editor .graph-port-edit{min-height:72px}
+.graph-inline-editor button{font-size:12px;max-width:100%;white-space:normal;margin-top:5px}
+.graph-inline-editor [aria-invalid=true]{border-color:var(--error);outline:1px solid var(--error)}
+.graph-node .graph-port.optional:not(.connected)::before{border-style:dashed}
+.graph-worker-list{display:grid;gap:4px}
+.graph-worker-row{display:flex;align-items:center;gap:4px;min-width:0}
+.graph-worker-row span,.graph-worker-row select{flex:1;min-width:0;overflow-wrap:anywhere}
+.graph-worker-row button{padding:5px 7px;flex-shrink:0;margin:0}

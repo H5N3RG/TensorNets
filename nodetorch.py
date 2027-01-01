@@ -182,6 +182,23 @@ def ports(node):
     return spec["inputs"], spec["outputs"]
 
 
+def optional_inputs(node):
+    """Derive optional ports from the operation contract, also across groups."""
+    if node["kind"]=="core":
+        return set(CORE[node["operation"]].get("optional_inputs",[]))
+    if node["kind"]=="subgraph":
+        child=node["graph"]
+        nodes={n["id"]:n for n in child["nodes"]}
+        boundary=next(n for n in nodes.values() if n["kind"]=="boundary_in")
+        optional=set()
+        for port in boundary["ports"]:
+            targets=[e["to"] for e in child["edges"] if e["from"]=={"node":boundary["id"],"port":port}]
+            if targets and all(t["port"] in optional_inputs(nodes[t["node"]]) for t in targets):
+                optional.add(port)
+        return optional
+    return set()
+
+
 def _node(raw, depth=0):
     if not isinstance(raw, dict):
         raise ValueError("Node must be an object")
@@ -327,7 +344,7 @@ def diagnostics(graph):
     issues = []
     for node in graph["nodes"]:
         for port in ports(node)[0]:
-            if (node["id"], port) not in connected:
+            if (node["id"], port) not in connected and port not in optional_inputs(node):
                 issues.append({"node": node["id"], "message": f"Input {port} is not connected"})
         if node["kind"] == "subgraph":
             for issue in diagnostics(node["graph"]):

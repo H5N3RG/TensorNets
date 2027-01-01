@@ -755,7 +755,7 @@ The active workflow is shared with the agent.
 
 The internal node core uses a **shared, revisioned intermediate representation (IR)**. Native operations have an executable typed contract; custom Python source remains inert.
 The canvas starts blank, with an in-canvas plus button, zoom strip, and transient popovers rather than permanent cards. The plus opens the generated node library and workflow actions. Generated definitions have a compact delete control independent of the label width; removing a definition retains existing instances. Generate definitions from Python functions using static AST inspection (annotations become ports; literal defaults become parameters), or ask the agent to create them. The library includes native TNS operations and separate user/agent-generated Python definitions; subgraph interfaces are generated from grouped connections. Add, drag and label generated nodes, connect typed output/input ports,
-edit JSON parameters, right-click a node for its context menu (edit, rename, center, duplicate, group, disconnect or delete), drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
+expand a node to edit its parameters and Python source directly on the canvas, collapse it to recover space, right-click a node for its context menu (edit, rename, center, duplicate, group, disconnect or delete), drag the empty canvas (or middle-drag anywhere) freely in both axes, zoom around the pointer and fit all nodes (F). An overview map and Locate graph appear only when some nodes leave the viewport. The camera does not modify saved node coordinates, and nodes can be placed on either side of the origin. A demo graph has only its generated nodes; the library grows as more definitions are generated, and the same type can be instantiated repeatedly. Create Python operation nodes with
 custom typed ports and source, import/export a workflow JSON, and explicitly Apply
 to save. Import validates into a draft without replacing the saved workflow. Python code
 is inert text, never executed. Cycles, incompatible ports, input fan-in and
@@ -769,8 +769,8 @@ rejected rather than silently altering execution order. Save/export the entire
 workflow, including nested graphs.
 
 **Executable training graph:** Create a Dataset library node, Prepared tokens / tokenizer,
-Causal LM architecture, Optimizer, Learning rate scheduler, Worker delegation,
-Causal LM training and Save Model. The optimizer and scheduler variant lists
+Causal LM architecture, Optimizer, Learning rate scheduler,
+Causal LM training and Save Model. Optionally connect Worker Pool and Distribution Strategy nodes. The optimizer and scheduler variant lists
 are discovered from the installed public PyTorch classes, with incompatible
 closure/sparse/callback-based implementations excluded. Parameters are derived
 from their signatures. Connect the typed ports (or import `samples/graph-dense.json` as an example workflow
@@ -795,6 +795,25 @@ a checkpoint or evaluated Safetensors. The existing worker and Overview job stat
 run directory, progress logs, event receipt and inference Model Manager are used.
 The run pins the workflow, optimizer, scheduler and training configuration;
 classic training configuration is not rewritten. Update workers to protocol 14.
+
+**Execution placement:** Connect a **Worker Pool** (`tns-worker-pool`) to
+**Distribution Strategy** (`tns-distribution`), then connect its typed
+`ExecutionContext` output to a trainer. An empty pool means automatically
+select eligible workers; a list of worker names (or `local`) sets preference
+order. Single worker resolves the first compatible, online, enabled, idle
+worker, using the existing TNS scheduler at preflight and again at dispatch.
+The context may be shared across trainer branches. With no context the
+trainer uses automatic single-worker placement. Coordinator only selects its
+enabled local worker for training; Save Model, Merge Models and Inference
+Playground execute in the coordinator process and accept a coordinator-only
+context (or no context). The original Worker delegation node and existing
+saved workflows remain valid; a trainer cannot connect both placement inputs.
+Requested and resolved placement are recorded in the run and node receipt.
+No network or model settings are silently changed.
+DDP, FSDP, pipeline parallelism, DiLoCo/FlexOlmo and remote artifact operations
+require separate native execution adapters; they are not simulated by distributing
+independent jobs. This change uses protocol 14 unchanged and does not add
+parallel execution of graph branches.
 The executor follows the graph's typed dependency order, rather than requiring
 one globally fixed training recipe. Each trainer independently compiles its
 upstream recipe, and independent trainer branches execute sequentially through
@@ -808,7 +827,7 @@ training). Linear merge requires matching dense architecture, tensor layout
 and tokenizer; it publishes a separate immutable Safetensors run, not an
 overwrite or a guarantee of merge quality. Download prepares an authenticated
 ZIP with the original checkpoint/Safetensors, matching tokenizer and architecture
-metadata. Inference displays generated text on the node; open its inspector
+metadata. Inference displays generated text on the node; expand it
 to try another prompt against the saved artifact without retraining.
 The graph receives one final durable completion event (all connected branches
 must finish); progress and node-specific results are visible in Graph and
@@ -819,6 +838,13 @@ without deleting previously committed model artifacts.
 Custom arbitrary Python execution, posttraining and FlexOlmo orchestration
 remain future runtime adapters; invalid or unsupported graphs stay editable
 but do not run. The older UX remains fully available.
+
+**Planned graph-first navigation:** Graph directly below the TensorNets logo,
+Training Data and Network as redesigned resource-management workspaces,
+Settings, Agent and Log console. Pretraining, Posttraining, Overview and
+Inference are to leave the standalone navigation only after their actual
+operations, monitoring and model management are available in the graph.
+This is a migration target, not a feature removal in the current release.
 
 The GUI and agent both use the same authenticated `/api/graph` revisioned
 transaction. Clean views refresh when another client saves; a dirty view must
