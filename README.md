@@ -1,6 +1,10 @@
 # TensorNets
 
+<img align="right" src="assets/tensornets.svg" alt="TensorNets logo" width="120" height="120" />
+
 **A graph-first workspace for building, training, evaluating and serving models with PyTorch and Transformers.** TensorNets combines a shared visual workflow editor, a training engine, reusable data and model libraries, a network of independently configurable workers, and an integrated agent harness. It runs locally and can coordinate remote workers over trusted connections.
+
+<br clear="right" />
 
 The current working scope is causal language models, including supervised fine-tuning, continued pretraining, LoRA and independently trained FlexOlmo experts. The graph and library design is intended to accommodate other model families in future releases; it is not yet a general-purpose diffusion or multimodal training engine.
 
