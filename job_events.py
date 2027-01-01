@@ -233,6 +233,27 @@ def record_graph_snapshot(row, *, migrate=False):
     finally:conn.close()
 
 
+# Archive-only import. Old workflow definitions are never loaded; their job
+# receipts are user data, so keep the old journal intact and import missing
+# snapshots into the same durable history store. No current graph write uses it.
+_archive_imports=set()
+_archive_lock=threading.Lock()
+
+
+def import_graph_history(path):
+    p=Path(path)
+    if not p.is_file():return
+    st=p.stat();fingerprint=(str(p),st.st_mtime_ns,st.st_size)
+    with _archive_lock:
+        if fingerprint in _archive_imports:return
+        rows=json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(rows,dict):return
+        for wid,row in rows.items():
+            if isinstance(row,dict) and row.get("event_id"):
+                record_graph_snapshot({"workflow_id":wid,**row},migrate=True)
+        _archive_imports.add(fingerprint)
+
+
 def graph_snapshot(workflow_id,event_id=None):
     """Exact historical row, or most recently started execution for a workflow."""
     if not (_root()/"agent_job_events.sqlite3").is_file():return None

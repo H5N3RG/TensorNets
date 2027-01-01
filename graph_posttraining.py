@@ -20,7 +20,6 @@ def _dataset(ctx,key):
     if link[1]!='dataset' or ctx['nodes'][link[0]]['operation']!='tns-dataset':
         raise ValueError('Connect a Dataset library node')
     p=ctx['nodes'][link[0]]['params']
-    if p['ref']=='current':raise ValueError('Posttraining needs an exact library dataset reference')
     return dict(dataset=p['ref'],token_budget=p['token_budget'],val_ratio=p['validation_fraction'],seed=p['seed'],allow_partial=p['allow_partial'])
 
 
@@ -29,9 +28,8 @@ def _execution(inputs):
 
 
 def _worker(t,d,execution):
-    wanted=['local'] if execution['strategy']=='coordinator' else execution['workers']
     with state.lock:
-        names=[state.local_worker_name if w=='local' else w for w in wanted] if wanted else sorted(state.settings['workers'])
+        names=ops.context_workers(execution,sorted(state.settings['workers']),state.local_worker_name)
         reasons=[]
         for name in names:
             if state.nodes.get(name,{}).get('protocol',0)<ops.GRAPH_POSTTRAIN_PROTOCOL:
@@ -130,6 +128,7 @@ def run_data(ex,key,inputs):
     if _dataset_identity(d)!=p['outputs']['prepared']['source_identity']:raise ValueError('Posttraining source changed after graph preflight')
     _,_,_,t,tok=post.training_for(d);seq=post.sequence_length(t,d)
     d['worker']=_worker(t,d,p['placement']['execution_context'])
+    ex.row['worker']=d['worker'];ex.row['node_results'][key]['worker']=d['worker'];ex.persist()
     spec,_,_=prep.snapshot(t,d['objective'],seq)
     product=prep.lookup(t,require=False,spec=spec)
     if product is None or product.get('deduplicate_requested'):

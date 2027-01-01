@@ -25,9 +25,9 @@ def test_preview_only_geometry_and_delete_cas(workspace):
     post(action="mode",enabled=True)
     source=nodetorch.empty()
     source.update(name="Preview source",nodes=[
-        node("feed","dataset",label="Data title"),
-        node("custom","python",code="secret_source_text = 12345",params={"not_previewed":"secret_params"},inputs={"data":"dataset"},outputs={})
-    ],edges=[edge("link","feed","data","custom","data")])
+        node("feed","core",operation="tns-dataset",label="Data title"),
+        node("custom","python",code="secret_source_text = 12345",params={"not_previewed":"secret_params"},inputs={"data":"DatasetRef"},outputs={})
+    ],edges=[edge("link","feed","dataset","custom","data")])
     source["nodes"][0].update(x=-200,y=321)
     rev=save_graph(client,hdr,source)
     orig=get();wid=orig["workflow_id"]
@@ -37,7 +37,7 @@ def test_preview_only_geometry_and_delete_cas(workspace):
     assert all("revision" in row and "preview" not in row for row in status["workflows"])
     rows={r["id"]:r for r in get("workflows")["workflows"]}
     assert rows[wid]["revision"]==rev
-    assert rows[wid]["preview"]=={"nodes":[{"id":"feed","kind":"dataset","x":-200,"y":321,"label":"Data title"},
+    assert rows[wid]["preview"]=={"nodes":[{"id":"feed","kind":"core","x":-200,"y":321,"label":"Data title"},
         {"id":"custom","kind":"python","x":20,"y":20,"label":"Python operation"}],
         "edges":[{"from":"feed","to":"custom"}]}
     assert rows[newer["workflow_id"]]["preview"]=={"nodes":[],"edges":[]}

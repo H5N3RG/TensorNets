@@ -110,7 +110,7 @@ def test_modular_zip_nested_preserves_pinned_and_library_source(tmp_path):
 
 def test_large_workflow_becomes_zip(tmp_path):
     g=nodetorch.empty()
-    g["nodes"]=[node("n"+str(i),"dataset",x=i*80,y=20) for i in range(workflow_export.SINGLE_FILE_NODES+1)]
+    g["nodes"]=[node("n"+str(i),"core",operation="tns-dataset",x=i*80,y=20) for i in range(workflow_export.SINGLE_FILE_NODES+1)]
     p,z=_write_bundle(tmp_path,g)
     assert z is not None and "torch_runtime.py" in z.namelist()
     assert _script(p).returncode!=0  # legacy nodes are design-only, never fake successful jobs
@@ -119,7 +119,7 @@ def test_large_workflow_becomes_zip(tmp_path):
 def test_saved_and_draft_export_api_read_only(workspace):
     client,hdr=workspace
     client.post("/api/graph",headers=hdr,json={"action":"mode","enabled":True})
-    g=nodetorch.validate({**nodetorch.empty(),"name":"../Sicher \r\n name: ü","nodes":[node("data","dataset")]})[0]
+    g=nodetorch.validate({**nodetorch.empty(),"name":"../Sicher \r\n name: ü","nodes":[node("data","core",operation="tns-dataset")]})[0]
     rev=save_graph(client,hdr,g)
     wid=client.get("/api/graph?view=status",headers=hdr).json["workflow_id"]
     next_graph=client.post("/api/graph",headers=hdr,json={"action":"new","name":"Other"}).json
@@ -156,7 +156,7 @@ def test_card_rename_and_copy_exact_saved_workflow(workspace):
     client,hdr=workspace
     def post(**d):return client.post("/api/graph?view=full",headers=hdr,json=d)
     enabled=post(action="mode",enabled=True).json
-    g=nodetorch.validate({**nodetorch.empty(),"name":"First","nodes":[node("n","dataset")]})[0]
+    g=nodetorch.validate({**nodetorch.empty(),"name":"First","nodes":[node("n","core",operation="tns-dataset")]})[0]
     rev=save_graph(client,hdr,g)
     initial=enabled["workflow_id"]
     active=post(action="new",name="Other").json
@@ -186,7 +186,7 @@ def test_qwen3_nested_export_load_merge_and_inference(tmp_path):
     g=graph("safetensors")
     next(n for n in g["nodes"] if n["operation"]=="tns-model")["params"]["architecture"]="qwen3"
     add_native(g,"train2","tns-train",{"steps":3,"batch_size":2,"eval_rounds":2,"eval_batch_size":2})
-    add_native(g,"save2","tns-export")
+    add_native(g,"save2","tns-save-model")
     add_native(g,"merge","tns-merge-models",{"weight_b":.25})
     add_native(g,"infer","tns-inference",{"prompt":"The sun","max_tokens":3,"temperature":0.0})
     add_native(g,"download","tns-download-model")

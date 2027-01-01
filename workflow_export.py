@@ -131,9 +131,7 @@ class Lowerer:
             raise ValueError(f"{k}: unsupported source operation for {p}")
         return self.vars[src[0]]
     def placement(self,k):
-        legacy=self.links[k].get("worker");context=self.links[k].get("execution")
-        if legacy and context:raise ValueError(f"{k}: choose only one placement input")
-        if legacy and self.nodes[legacy[0]].get("operation")!="tns-worker":raise ValueError(f"{k}: invalid Worker connection")
+        context=self.links[k].get("execution")
         if context:
             op=self.nodes[context[0]]
             if op.get("operation")!="tns-distribution" or op["params"]["strategy"] not in ("single","coordinator"):
@@ -188,12 +186,12 @@ class Lowerer:
                     self.emit(f"    {v}, {v}_tokenizer = prepare_tokens({self.vars[d]}, {p['type']!r}, {p['vocab_size']!r}, args.tokenizer.get({k!r}), {dp['token_budget']!r}, {dp['validation_fraction']!r}, {dp['seed']!r}, scratch, {v!r})")
                 elif op in ("tns-model","torch-optimizer","torch-scheduler"):
                     self.emit("    # Constructor is expanded directly into its trainer below.")
-                elif op in ("tns-worker","tns-worker-pool","tns-distribution"):
+                elif op in ("tns-worker-pool","tns-distribution"):
                     if op=="tns-distribution" and p["strategy"] not in ("single","coordinator"):
                         raise ValueError("Unsupported distribution strategy; portable export is process-local")
                     self.emit("    # TNS worker placement is replaced by this process's --device; no remote dispatch.")
                 elif op=="tns-train":self.train(k)
-                elif op=="tns-export":
+                elif op=="tns-save-model":
                     self.placement(k)
                     src=self.source(k,"checkpoint",{"tns-train"})
                     self.emit(f"    {v} = save_model({src}_model, {src}_spec, {src}_tokenizer, {src}_metrics, {src}_optimizer, {src}_scheduler, args.output / {v!r}, {p['format']!r})")
@@ -205,14 +203,14 @@ class Lowerer:
                     self.emit(f"    {v} = load_model(require(args.model, {k!r}, '--model'), device)")
                 elif op=="tns-merge-models":
                     self.placement(k)
-                    a=self.source(k,"a",{"tns-export","tns-load-model","tns-merge-models"});b=self.source(k,"b",{"tns-export","tns-load-model","tns-merge-models"})
+                    a=self.source(k,"a",{"tns-save-model","tns-load-model","tns-merge-models"});b=self.source(k,"b",{"tns-save-model","tns-load-model","tns-merge-models"})
                     self.emit(f"    {v} = merge_models({a}, {b}, {p['weight_b']!r}, args.output / {v!r}, device)")
                 elif op=="tns-inference":
                     self.placement(k)
-                    src=self.source(k,"artifact",{"tns-export","tns-load-model","tns-merge-models"})
+                    src=self.source(k,"artifact",{"tns-save-model","tns-load-model","tns-merge-models"})
                     self.emit(f"    {v} = inference({src}, **{_literal(p)})")
                 elif op=="tns-download-model":
-                    src=self.source(k,"artifact",{"tns-export","tns-load-model","tns-merge-models"})
+                    src=self.source(k,"artifact",{"tns-save-model","tns-load-model","tns-merge-models"})
                     self.emit(f"    {v} = package_model({src}, args.output / {v!r})")
                 else:raise ValueError("No portable implementation")
             except (ValueError,TypeError,KeyError) as ex:self.errors.append(f"{k}: {ex}")

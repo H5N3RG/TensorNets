@@ -16,21 +16,19 @@ MAX_WORKSPACE_BYTES = 64 * 1024**2
 
 
 def path():
-    return Path(state.ROOT) / ".tensornets" / "nodetorch.json"
+    return Path(state.ROOT) / ".tensornets" / f"nodetorch-v{nodetorch.SCHEMA}.json"
 
 
 def _read():
     p = path()
     if not p.exists():
-        return {"enabled": False, "active": "default", "workflows": {"default": nodetorch.empty()}}
+        wid=f"default-v{nodetorch.SCHEMA}"
+        return {"enabled": False, "active": wid, "workflows": {wid: nodetorch.empty()}}
     if p.stat().st_size > MAX_WORKSPACE_BYTES:
         raise ValueError("Graph workspace exceeds storage limit")
     doc = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or type(doc.get("enabled")) is not bool:
         raise ValueError("Invalid graph workspace")
-    if set(doc) == {"enabled", "graph"}:
-        # Migrate the original singleton losslessly on the next write.
-        doc = {"enabled": doc["enabled"], "active": "default", "workflows": {"default": nodetorch.validate(doc["graph"])[0]}}
     if set(doc) != {"enabled", "active", "workflows"} or not isinstance(doc["workflows"], dict) or doc["active"] not in doc["workflows"]:
         raise ValueError("Invalid named graph workspace")
     return doc
@@ -45,8 +43,7 @@ def _list(doc, *, previews=False):
     """Stable per-workflow CAS revisions; geometry only on the explicit gallery view."""
     rows=[]
     for wid,g in doc["workflows"].items():
-        # A workflow saved under an older core contract may need normalization
-        # (e.g. newly added default parameters). Use the same hash as open/delete.
+        # Normalize current contracts before deriving the CAS revision.
         g=nodetorch.validate(g)[0]
         row={"id":wid,"name":g["name"],"node_count":len(g["nodes"]),
              "edge_count":len(g["edges"]),"revision":_revision(wid,g)}
@@ -56,16 +53,6 @@ def _list(doc, *, previews=False):
                 "edges":[{"from":e["from"]["node"],"to":e["to"]["node"]} for e in g["edges"]]}
         rows.append(row)
     return rows
-
-
-def _legacy(graph):
-    result = {}
-    for n in graph["nodes"]:
-        if n["kind"] in nodetorch.LEGACY_CATALOG and n["kind"] != "python":
-            result[n["kind"]] = nodetorch.LEGACY_CATALOG[n["kind"]]
-        elif n["kind"] == "subgraph":
-            result.update(_legacy(n["graph"]))
-    return result
 
 
 def response(doc, graph, *, view="full", node=None, definition=None, core_operation=None):
@@ -97,7 +84,7 @@ def response(doc, graph, *, view="full", node=None, definition=None, core_operat
     if view != "full":
         raise ValueError("Invalid graph view")
     return {**info, "graph": graph, "catalog": nodetorch.library_catalog(graph),"core_catalog":nodetorch_ops.catalog(),
-            "legacy_ports": _legacy(graph), "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
+            "order": nodetorch.validate(graph)[1], "diagnostics": nodetorch.diagnostics(graph)}
 
 
 def _delete(d, view):

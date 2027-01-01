@@ -13,17 +13,16 @@ GRAPH_RESUME_PROTOCOL = 15
 GRAPH_POSTTRAIN_PROTOCOL = 16
 CORE = {
     "tns-dataset": dict(label="Dataset library",category="Data",role="init",inputs={},outputs={"dataset":"DatasetRef"},params={"ref":"","token_budget":80000000,"validation_fraction":0.05,"seed":0,"allow_partial":False}),
-    "tns-tokenizer": dict(label="Prepared tokens / tokenizer",category="Data",role="operation",inputs={"dataset":"DatasetRef"},outputs={"tokens":"TokenDataset","tokenizer":"Tokenizer"},params={"type":"byte","vocab_size":256,"tokenizer_path":""}),
+    "tns-tokenizer": dict(label="Prepared tokens / tokenizer",category="Data",role="operation",inputs={"dataset":"DatasetRef"},outputs={"tokens":"TokenDataset","tokenizer":"Tokenizer"},params={"type":"byte","vocab_size":256}),
     "tns-model": dict(label="Causal LM architecture",category="Model",role="operation",inputs={"tokenizer":"Tokenizer"},outputs={"model":"Model"},params={"architecture":"qwen3","d_model":128,"n_layers":2,"n_heads":4,"n_kv_heads":2,"ctx_len":128,"ffn_mult":4,"grad_checkpointing":False}),
     "torch-optimizer": dict(label="Optimizer",category="Torch",role="operation",inputs={"model":"Model"},outputs={"optimizer":"Optimizer"},params={"implementation":"AdamW","options":{"lr":0.0003}}),
     "torch-scheduler": dict(label="Learning rate scheduler",category="Torch",role="operation",inputs={"optimizer":"Optimizer"},outputs={"scheduler":"Scheduler"},params={"implementation":"None","options":{}}),
     "tns-worker-pool": dict(label="Worker Pool",category="Network",role="init",inputs={},outputs={"pool":"WorkerPool"},params={"workers":[]}),
     "tns-distribution": dict(label="Distribution Strategy",category="Network",role="operation",inputs={"pool":"WorkerPool"},optional_inputs=["pool"],outputs={"execution":"ExecutionContext"},params={"strategy":"single"},choices={"strategy":[{"value":"single","label":"Single worker"},{"value":"coordinator","label":"Coordinator only"}]}),
-    "tns-worker": dict(label="Worker delegation",category="Network",role="init",inputs={},outputs={"worker":"Worker"},params={"worker":"auto"}),
-    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","worker":"Worker","execution":"ExecutionContext","resume":"TrainingCheckpoint"},optional_inputs=["worker","execution","resume"],outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
+    "tns-train": dict(label="Causal LM training",category="Training",role="operation",inputs={"tokens":"TokenDataset","model":"Model","optimizer":"Optimizer","scheduler":"Scheduler","execution":"ExecutionContext","resume":"TrainingCheckpoint"},optional_inputs=["execution","resume"],outputs={"checkpoint":"Checkpoint"},params={"steps":200,"batch_size":4,"grad_accum_steps":1,"grad_clip":1.0,"eval_rounds":10,"eval_batch_size":4}),
     # A terminal-capable operation is not necessarily a sink: saving creates a
     # reusable model artifact with a pinned architecture and tokenizer.
-    "tns-export": dict(label="Save Model",category="Model",role="exit",inputs={"checkpoint":"Checkpoint","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"format":"safetensors"}),
+    "tns-save-model": dict(label="Save Model",category="Model",role="exit",inputs={"checkpoint":"Checkpoint","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"artifact":"ModelArtifact"},params={"format":"safetensors"}),
     "tns-load-training-checkpoint": dict(label="Load Training Checkpoint",category="Training",role="init",inputs={},outputs={"checkpoint":"TrainingCheckpoint"},params={"model_ref":""}),
     "tns-posttrain-data": dict(label="Prepare Posttraining Data",category="Data",role="exit",inputs={"base":"ModelArtifact","dataset":"DatasetRef","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"prepared":"PosttrainingData","model":"Model"},params={"objective":"sft","sequence_length":0},choices={"objective":[{"value":"sft","label":"Supervised fine-tuning"},{"value":"continued","label":"Continued pretraining"}]}),
     "tns-posttrain-update": dict(label="Weight Update Strategy",category="Training",role="init",inputs={},outputs={"update":"WeightUpdate"},params={"update":"full","rank":8,"alpha":16,"dropout":0.0,"target_modules":["q_proj","v_proj"]},choices={"update":[{"value":"full","label":"Full weights"},{"value":"lora","label":"LoRA (PEFT)"}]}),
@@ -37,6 +36,15 @@ CORE = {
     "tns-download-model": dict(label="Download Model",category="Output",role="exit",inputs={"artifact":"ModelArtifact"},outputs={},params={}),
     "tns-inference": dict(label="Inference Playground",category="Inference",role="exit",inputs={"artifact":"ModelArtifact","execution":"ExecutionContext"},optional_inputs=["execution"],outputs={"text":"Text"},params={"prompt":"The sun rises", "max_tokens":64,"temperature":0.8,"top_k":40,"top_p":1.0,"seed":42}),
 }
+
+def context_workers(execution,available,local_name):
+    """One placement order for all native compute operations."""
+    available=list(available)
+    wanted=["local"] if execution["strategy"]=="coordinator" else execution["workers"]
+    if not wanted:return available
+    names=[local_name if name=="local" else name for name in wanted]
+    return [name for name in names if name in available]
+
 
 # Exceptions are capability constraints, not a menu of optimizer names. These
 # need closures, sparse parameters, arbitrary callbacks, metrics, or nested

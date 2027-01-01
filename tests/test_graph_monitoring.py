@@ -62,7 +62,7 @@ def test_legacy_latest_only_migrates_losslessly(workspace,tmp_path,monkeypatch):
     wid=active["workflow_id"];eid=job_events.begin("graph",workflow_id=wid)
     old={"workflow_id":wid,"event_id":eid,"revision":active["revision"],"run_id":None,
          "format":"checkpoint","node_results":{"a":{"operation":"tns-train","status":"failed"}}}
-    p=runtime._runs_path();p.parent.mkdir(parents=True,exist_ok=True)
+    p=state.ROOT/".tensornets"/"graph-runs.json";p.parent.mkdir(parents=True,exist_ok=True)
     p.write_text(json.dumps({wid:old}),encoding="utf-8")
     before=p.read_bytes()
     job_events.finish(eid,"failed",message="test")

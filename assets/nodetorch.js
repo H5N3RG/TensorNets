@@ -2,7 +2,7 @@
 window.NodeTorch=(()=>{
   const el=id=>document.getElementById(id);
   const copy=x=>JSON.parse(JSON.stringify(x));
-  let enabled=false,revision=null,graph=null,catalog={},legacy={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
+  let enabled=false,revision=null,graph=null,catalog={},selected=null,pending=null,dirty=false,busy=false,fetching=false,lastCheck=0,remoteRevision=null,zoom=1,modeEpoch=0,panX=0,panY=0,gesture=null;
   let rootGraph=null,workflowId=null,workflows=[],trail=[],multi=new Set(),mapFrame=0,libraryOwners={},coreCatalog={},executionErrors=[],runInfo=null;
   const invalidFields=new Map(),workflowPreviews=new Map();
   let previewLoading=false,previewEpoch=0,workflowMenuTarget=null,compactInspector=false;
@@ -10,7 +10,7 @@ window.NodeTorch=(()=>{
   const metricCache=new Map(),metricPending=new Set();
   // Presentation-only state: never modifies a saved graph or interferes with
   // revision checks. Include the workflow + nested path to avoid ID collisions.
-  const expandedKey='tns.graph.expanded.v1';
+  const expandedKey='tns.graph.expanded.v2';
   let expandedNodes=new Set();
   try{const values=JSON.parse(localStorage.getItem(expandedKey)||'[]');if(Array.isArray(values))expandedNodes=new Set(values.filter(x=>typeof x==='string'))}catch{}
   const viewKey=n=>[workflowId,...trail.map(x=>x.id),n.id].join('/');
@@ -74,7 +74,7 @@ window.NodeTorch=(()=>{
     if(n.kind==='subgraph'){const boundary=n.graph.nodes.find(x=>x.kind===(dir==='in'?'boundary_in':'boundary_out'));return boundary?.ports||{}}
     if(n.kind==='boundary_in')return dir==='out'?n.ports:{};
     if(n.kind==='boundary_out')return dir==='in'?n.ports:{};
-    return n.kind==='python'?(n[dir==='in'?'inputs':'outputs']||{}):(legacy[n.kind]?.[dir==='in'?'inputs':'outputs']||{})
+    return n.kind==='python'?(n[dir==='in'?'inputs':'outputs']||{}):{}
   }
   function optionalInput(n,port){
     if(n.kind==='core')return !!coreCatalog[n.operation]?.optional_inputs?.includes(port);
@@ -410,7 +410,7 @@ window.NodeTorch=(()=>{
   function accept(r){
     closeContext();closeWireMenu();
     const changed=workflowId!==r.workflow_id;
-    mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};legacy=r.legacy_ports||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
+    mode(r.enabled);revision=r.revision;workflowId=r.workflow_id;updateWorkflows(r.workflows||[]);rootGraph=copy(r.graph);coreCatalog=r.core_catalog||coreCatalog;catalog=r.catalog||{};dirty=false;remoteRevision=null;pending=null;invalidFields.clear();
     if(changed){trail=[];clearSelection();panX=panY=0;zoom=1;executionErrors=[];runInfo=null;watchedEvent=null;closeHistory()}
     restorePath();
     if(selected?.kind==='node'&&!nodeBy(selected.id))clearSelection();
@@ -971,7 +971,7 @@ window.NodeTorch=(()=>{
       const expanded=isExpanded(n);
       const box=make('article',null,'graph-node '+n.kind+(expanded?' expanded':'')+((selected?.kind==='node'&&selected.id===n.id)||multi.has(n.id)?' selected':''));
       box.id='graph-node-'+n.id;box.dataset.node=n.id;box.style.left=n.x+'px';box.style.top=n.y+'px';
-      const h=make('div',null,'graph-node-head');h.append(make('span',n.kind==='subgraph'?'Subgraph · '+(n.graph.nodes.length-2)+' nodes':n.kind.startsWith('boundary_')?'Interface':n.kind==='core'?coreCatalog[n.operation]?.category||'Core':catalog[n.definition_id]?.category||legacy[n.kind]?.category||'Python','graph-node-kind'),make('strong',''));
+      const h=make('div',null,'graph-node-head');h.append(make('span',n.kind==='subgraph'?'Subgraph · '+(n.graph.nodes.length-2)+' nodes':n.kind.startsWith('boundary_')?'Interface':n.kind==='core'?coreCatalog[n.operation]?.category||'Core':catalog[n.definition_id]?.category||'Python','graph-node-kind'),make('strong',''));
       const toggle=button(expanded?'▴':'▾',()=>toggleExpanded(n),'graph-node-toggle');
       toggle.title=expanded?'Collapse node':'Expand node';toggle.setAttribute('aria-expanded',String(expanded));
       toggle.setAttribute('aria-controls','graph-fields-'+n.id);toggle.onpointerdown=e=>e.stopPropagation();
@@ -1040,7 +1040,7 @@ window.NodeTorch=(()=>{
     busy=true;lockEditor(true);
     try{
       const r=await api('/api/graph',{action:'transform',graph:rootGraph,operations:[op]});
-      rootGraph=copy(r.graph);legacy=r.legacy_ports||legacy;restorePath();palette();multi.clear();selected={kind:'node',id:groupId};pending=null;mark();render();inspector();breadcrumb()
+      rootGraph=copy(r.graph);restorePath();palette();multi.clear();selected={kind:'node',id:groupId};pending=null;mark();render();inspector();breadcrumb()
     }catch(e){msg(e.message)}
     finally{busy=false;lockEditor(false)}
   }
@@ -1083,7 +1083,7 @@ window.NodeTorch=(()=>{
     for(const [k,v] of Object.entries(p)){
       if(n.operation==='tns-posttrain-update'&&p.update==='full'&&['rank','alpha','dropout','target_modules'].includes(k))continue;
       if(k==='ref'){
-        const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'},{value:'current',label:'Currently configured dataset'}]);
+        const i=field('Dataset',v,x=>{p[k]=x;mark()},[{value:'',label:'Select dataset'}]);
         api('/api/data/library').then(r=>{if(!i.isConnected)return;for(const f of r.files||[]){if([...i.options].some(o=>o.value===f.ref))continue;const o=make('option',f.filename||f.ref);o.value=f.ref;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else if(k==='adapter_run'){
         const i=field('Saved LoRA adapter',v,x=>{p[k]=x;mark()},[{value:'',label:'Select adapter'}]);
@@ -1099,9 +1099,6 @@ window.NodeTorch=(()=>{
         const label=make('label','LoRA target modules');const i=make('textarea');i.setAttribute('aria-label','LoRA target modules');i.rows=3;i.value=v.join('\n');i.onchange=()=>{p[k]=i.value.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);mark()};label.append(i);box.append(label);
       }else if(k==='workers'&&Array.isArray(v)){
         workerPoolField(box,n,p,k);
-      }else if(k==='worker'){
-        const i=field('Worker',v,x=>{p[k]=x;mark()},['auto','local']);
-        api('/api/state?include_curves=0').then(r=>{if(!i.isConnected)return;for(const name of Object.keys(r.nodes||{})){if([...i.options].some(o=>o.value===name))continue;const o=make('option',name);o.value=name;i.append(o)}i.value=p[k]}).catch(()=>{});
       }else{
         const opts=spec.choices?.[k]||(k==='type'?['byte','bpe']:k==='architecture'?['qwen3','modern']:k==='format'?['safetensors','checkpoint']:null);
         field(k,v,x=>{p[k]=x;mark();if(k==='update'&&n.operation==='tns-posttrain-update'){render();inspector()}},opts)
@@ -1177,16 +1174,15 @@ window.NodeTorch=(()=>{
       eln.classList.toggle('invalid',errors.length>0||failures.length>0);
       eln.querySelector('.graph-node-error')?.remove();
       if(errors.length||failures.length)eln.append(make('div',errors[0]?.message||failures[0][1].message||'Execution stopped','graph-node-error'));
-      const roles=visible?Object.entries(runInfo.roles||{}).filter(([,v])=>v===key||v.startsWith(key+'/')).map(([k])=>k):[];
-      const running=runInfo?.status==='pending'&&(entries.length?entries.some(([,v])=>v.status==='running'):roles.includes('tns-train')&&runInfo.stage==='trunk');
-      const done=entries.length?entries.every(([,v])=>v.status==='completed'):roles.length&&runInfo.status==='completed';
+      const running=runInfo?.status==='pending'&&entries.some(([,v])=>v.status==='running');
+      const done=entries.length>0&&entries.every(([,v])=>v.status==='completed');
       eln.classList.toggle('executing',!!running);eln.classList.toggle('done',!!done);
       eln.querySelector('.graph-node-progress')?.remove();
       if(running){
         const p=runInfo.progress,training=['trunk','tns-posttrain'].includes(runInfo.stage);
         const worker=result?.worker||(training?runInfo.worker:null),location=worker?' · '+worker:'';
         eln.append(make('div',(training&&p?.total?'Step '+p.step+'/'+p.total+' · loss '+Number(p.loss).toFixed(3):
-          training?'Queued / running':runInfo.stage==='tns-export'?'Saving model…':'Running…')+location,'graph-node-progress'));
+          training?'Queued / running':runInfo.stage==='tns-save-model'?'Saving model…':'Running…')+location,'graph-node-progress'));
       }else if(result?.status==='completed'){
         const progress=make('div',null,'graph-node-progress');
         if(result.worker)progress.append(make('div','Executed on '+result.worker,'small muted'));
@@ -1204,7 +1200,7 @@ window.NodeTorch=(()=>{
           progress.append(make('span',artifact.filename+' · '+artifact.model_ref));
         }
         if(progress.childNodes.length)eln.append(progress);
-      }else if(!entries.length&&roles.includes('tns-export')&&runInfo.status==='completed'&&runInfo.artifact)eln.append(make('div',runInfo.artifact,'graph-node-progress'));
+      }
       eln.querySelector('.graph-node-metrics')?.remove();
       if(['tns-train','tns-posttrain'].includes(result?.operation)){
         const report=metricCache.get(runInfo.event_id+'/'+key)?.data;
@@ -1213,7 +1209,7 @@ window.NodeTorch=(()=>{
     }
   }
   async function refreshRun(){
-    const expected=workflowId,event=watchedEvent;const query=new URLSearchParams({view:'run',workflow:expected||'default'});if(event)query.set('event_id',event);const r=await api('/api/graph?'+query);if(expected!==workflowId||event!==watchedEvent)return;
+    const expected=workflowId,event=watchedEvent;const query=new URLSearchParams({view:'run'});if(expected)query.set('workflow',expected);if(event)query.set('event_id',event);const r=await api('/api/graph?'+query);if(expected!==workflowId||event!==watchedEvent)return;
     activeGraph=r.active;updateLiveBadge();
     const old=runInfo;runInfo=r.run;
     if(JSON.stringify(old)!==JSON.stringify(runInfo)&&!gesture){
@@ -1242,7 +1238,7 @@ window.NodeTorch=(()=>{
       if(!run){renderPreflight(p);msg('Ready: '+(p.order?.length||0)+' operations · '+p.worker);paintExecution();drawEdges();return}
       closePreflight();
       const result=await api('/api/graph',{action:'run',revision});runInfo=result.run;activeGraph={workflow_id:workflowId,event_id:result.event_id,worker:runInfo.worker};updateLiveBadge();
-      msg('Run '+(runInfo.run_id||'workflow')+' · queued on '+runInfo.worker);paintExecution()
+      msg('Run '+(runInfo.run_id||'workflow')+(runInfo.worker?' · '+runInfo.worker:' · started'));paintExecution()
     }catch(e){openPreflight();renderPreflight({ready:false,errors:[{message:e.message}]});msg(e.message)}
     finally{busy=false;lockEditor(false);el('graph-run').disabled=!!activeGraph||runInfo?.status==='pending'}
   }
@@ -1263,7 +1259,7 @@ window.NodeTorch=(()=>{
   function nodeFields(box,n){
     if(n.kind.startsWith('boundary_')){box.append(make('p','Subgraph interface. Its typed ports correspond to the parent node. Connect the ports to inner operations.','small muted'));return}
     if(n.kind==='subgraph')box.append(button('Open subgraph',()=>openSubgraph(n),'primary'));
-    box.append(make('p',n.kind==='subgraph'?'Nested workflow':n.kind==='core'?coreCatalog[n.operation]?.label:catalog[n.definition_id]?.label||legacy[n.kind]?.label||'Python operation','small muted'));
+    box.append(make('p',n.kind==='subgraph'?'Nested workflow':n.kind==='core'?coreCatalog[n.operation]?.label:catalog[n.definition_id]?.label||'Python operation','small muted'));
     function editJson(title,key,{ports=false}={}){
       const token=trail.map(x=>x.id).join('/')+'/'+n.id+':'+key,raw=invalidFields.get(token)??JSON.stringify(n[key],null,2);
       const field=input(title,raw,()=>{},{area:true,cls:ports?'graph-port-edit':''});

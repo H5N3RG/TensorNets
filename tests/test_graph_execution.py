@@ -28,15 +28,14 @@ def graph(format="safetensors"):
         ("model","tns-model",{"architecture":"modern","d_model":32,"n_layers":1,"n_heads":2,"n_kv_heads":1,"ctx_len":32,"ffn_mult":2}),
         ("opt","torch-optimizer",{"implementation":"SGD","options":{"lr":0.01,"momentum":0.9}}),
         ("sched","torch-scheduler",{"implementation":"StepLR","options":{"step_size":1,"gamma":0.5}}),
-        ("worker","tns-worker",{"worker":"graph-worker"}),
         ("train","tns-train",{"steps":2,"batch_size":2,"eval_rounds":2,"eval_batch_size":2}),
-        ("out","tns-export",{"format":format}),
+        ("out","tns-save-model",{"format":format}),
     ]
     g["nodes"]=[{"id":nid,"kind":"core","operation":operation,"params":params,"x":i*250,"y":100} for i,(nid,operation,params) in enumerate(specs)]
     g["edges"]=[edge("e"+str(i),*item) for i,item in enumerate([
         ("data","dataset","tokens","dataset"),("tokens","tokenizer","model","tokenizer"),("model","model","opt","model"),
         ("opt","optimizer","sched","optimizer"),("tokens","tokens","train","tokens"),("model","model","train","model"),
-        ("opt","optimizer","train","optimizer"),("sched","scheduler","train","scheduler"),("worker","worker","train","worker"),
+        ("opt","optimizer","train","optimizer"),("sched","scheduler","train","scheduler"),
         ("train","checkpoint","out","checkpoint")])]
     return nodetorch.validate(g)[0]
 
@@ -129,6 +128,11 @@ def test_dynamic_family_and_preflight_rejects_python(workspace,tmp_path,monkeypa
     artifact_example=json.loads((Path(__file__).resolve().parents[1]/"samples"/"graph-artifacts.json").read_text())
     assert runtime.compile_graph(artifact_example)["ready"]
     assert set(ops.CORE)==set(runtime.PLANNERS)==set(runtime.RUNNERS)
+    no_classic=graph();next(n for n in no_classic["nodes"] if n["id"]=="data")["params"]["ref"]="current"
+    assert not runtime.compile_graph(no_classic)["ready"]
+    report=runtime.public_plan(runtime.compile_graph(graph()))
+    assert report["ready"] and "training" not in report and "roles" not in report and "format" not in report
+    assert report["placements"]["train"]["worker"]=="graph-worker"
     g=graph();g["nodes"].append({"id":"danger","kind":"python","x":0,"y":0,"inputs":{},"outputs":{},"code":"raise RuntimeError('must never execute')"})
     report=runtime.compile_graph(g)
     assert not report["ready"] and any(e["node"]=="danger" for e in report["errors"])
@@ -145,7 +149,7 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
     g=graph()
     # Compact position grid so the actual ports are visible in the viewport.
     positions={"data":(40,40),"tokens":(285,40),"model":(530,40),"opt":(775,40),"sched":(1020,40),
-               "worker":(40,400),"train":(530,400),"out":(775,400)}
+               "train":(530,400),"out":(775,400)}
     for n in g["nodes"]:n["x"],n["y"]=positions[n["id"]]
     g["edges"]=[e for e in g["edges"] if not(e["to"]["node"]=="train" and e["to"]["port"]=="tokens")]
     r=client.get("/api/graph",headers=hdr).json
@@ -169,7 +173,7 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
                     return route.fulfill(status=r.status_code,content_type="application/json",body=r.get_data())
             page.route("http://tns.test/**",serve);page.goto("http://tns.test/")
             expect(page.locator("#graph-nav")).to_be_visible();page.locator("#graph-nav").click()
-            expect(page.locator(".graph-node.core")).to_have_count(8)
+            expect(page.locator(".graph-node.core")).to_have_count(7)
             page.locator("#graph-library-toggle").click()
             expect(page.locator("#graph-palette-list button[data-core]")).to_have_count(len(ops.CORE))
             expect(page.locator("#graph-palette-list button[data-core=tns-inference]")).to_be_visible()
@@ -200,7 +204,7 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
             page.locator("#graph-zoom-fit").click()
             page.locator('#graph-node-tokens [data-direction=out][data-port=tokens]').click()
             page.locator('#graph-node-train [data-direction=in][data-port=tokens]').click()
-            expect(page.locator(".graph-edge")).to_have_count(10)
+            expect(page.locator(".graph-edge")).to_have_count(9)
             page.keyboard.press("Escape")
             page.locator("#graph-preflight").click()
             expect(page.locator("#graph-diag-count")).to_have_text("Ready")
@@ -208,7 +212,7 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
             assert client.get("/api/graph",headers=hdr).json["revision"]==before
             page.locator("#graph-preflight-close").click()
             page.locator("#graph-run").click()
-            expect(page.locator("#graph-status")).to_contain_text("queued on graph-worker",timeout=12000)
+            expect(page.locator("#graph-status")).to_contain_text("graph-worker",timeout=12000)
             assert state.jobs["graph-worker"]["graph_recipe"]["optimizer"]["implementation"]=="SGD"
             page.screenshot(path=str(tmp_path/"graph-execution.png"))
             assert not errors,errors
@@ -274,7 +278,7 @@ def test_native_dag_trains_two_models_merges_and_branches(workspace,tmp_path,mon
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
     g=graph()
     add_native(g,"train2","tns-train",{"steps":3,"batch_size":2,"eval_rounds":2,"eval_batch_size":2})
-    add_native(g,"save2","tns-export")
+    add_native(g,"save2","tns-save-model")
     add_native(g,"merge","tns-merge-models",{"weight_b":.25})
     add_native(g,"infer","tns-inference",{"prompt":"The sun","max_tokens":3,"temperature":0.0})
     add_native(g,"download","tns-download-model")

@@ -49,9 +49,9 @@ def edge(eid, a, ap, b, bp):
 def test_graph_schema_and_diagnostics(tmp_path):
     g = nodetorch.empty()
     code = "open(" + repr(str(tmp_path / "DO_NOT_RUN")) + ", 'w').write('bad')"
-    g["nodes"] = [node("src", "dataset"), node("prep", "tokenizer"),
-                  node("py", "python", inputs={"x": "token_dataset"}, outputs={"y": "metrics"}, code=code)]
-    g["edges"] = [edge("first", "src", "data", "prep", "data"), edge("second", "prep", "tokens", "py", "x")]
+    g["nodes"] = [node("src", "core", operation="tns-dataset"), node("prep", "core", operation="tns-tokenizer"),
+                  node("py", "python", inputs={"x": "TokenDataset"}, outputs={"y": "metrics"}, code=code)]
+    g["edges"] = [edge("first", "src", "dataset", "prep", "dataset"), edge("second", "prep", "tokens", "py", "x")]
     norm, order = nodetorch.validate(g)
     assert order == ["src", "prep", "py"]
     assert nodetorch.diagnostics(norm) == []
@@ -77,7 +77,7 @@ def test_graph_schema_and_diagnostics(tmp_path):
     bad = copy.deepcopy(norm);bad["nodes"][2]["code"] = "if:"
     norm2, _ = nodetorch.validate(bad)
     assert "Python syntax" in nodetorch.diagnostics(norm2)[0]["message"]
-    bad = copy.deepcopy(norm);bad["nodes"][0]["params"] = {"x": float("nan")}
+    bad = copy.deepcopy(norm);bad["nodes"][2]["params"] = {"x": float("nan")}
     with pytest.raises(ValueError, match="JSON"):
         nodetorch.validate(bad)
 
@@ -100,8 +100,14 @@ def test_programmatic_definitions_are_generated_and_instances_pinned(tmp_path):
     with pytest.raises(ValueError,match="entrypoint"):
         nodetorch.generate_definition({"id":"ambiguous","code":"def a(): pass\ndef b(): pass"})
     older={"schema":1,"name":"old","nodes":[node("old","model")],"edges":[]}
-    migrated,_=nodetorch.validate(older)
-    assert migrated["library"]==[] and migrated["nodes"][0]["kind"]=="model"
+    with pytest.raises(ValueError,match="Unsupported workflow schema"):nodetorch.validate(older)
+    with pytest.raises(ValueError,match="Unknown node kind"):nodetorch.validate({**nodetorch.empty(),"nodes":[node("old","model")]})
+    for operation in ("tns-worker","tns-export"):
+        with pytest.raises(ValueError,match="Unknown core operation"):nodetorch.validate({**nodetorch.empty(),"nodes":[node("old","core",operation=operation)]})
+    with pytest.raises(ValueError,match="Unknown core operation parameter"):
+        nodetorch.validate({**nodetorch.empty(),"nodes":[node("tokens","core",operation="tns-tokenizer",params={"tokenizer_path":"legacy"})]})
+    no_library=nodetorch.empty();no_library.pop("library")
+    with pytest.raises(ValueError,match="Unsupported workflow schema"):nodetorch.validate(no_library)
     signed = copy.deepcopy(g)
     signed["nodes"][0].update(x=-145.5, y=-73)
     normalized, _ = nodetorch.validate(signed)
@@ -125,9 +131,9 @@ def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     assert call("tns graph mode on")["enabled"]
     r = call("tns graph get")
     code = "import torch\nmodel = torch.nn.Linear(8, 2)\n"
-    ops = [{"op":"put_node","node":node("custom", "python", code=code, params={"custom_hyperparameter":12345}, inputs={},outputs={"model":"model"})},
-           {"op":"put_node","node":node("export", "export")},
-           {"op":"put_edge","edge":edge("conn","custom","model","export","model")}]
+    ops = [{"op":"put_node","node":node("custom", "python", code=code, params={"custom_hyperparameter":12345}, inputs={},outputs={"model":"Checkpoint"})},
+           {"op":"put_node","node":node("export", "core",operation="tns-save-model")},
+           {"op":"put_edge","edge":edge("conn","custom","model","export","checkpoint")}]
     saved = call("tns graph apply --revision "+r["revision"]+" --json "+shlex.quote(json.dumps(ops)))
     assert saved["node_count"] == 2 and saved["edge_count"] == 1
     assert call("tns graph get --node custom")["node"]["code"] == code
@@ -136,7 +142,7 @@ def test_authenticated_api_revision_and_agent(workspace, tmp_path):
     rev = get()["revision"]
     badview=client.post("/api/graph?view=invalid",headers=headers,json={"action":"apply","revision":rev,"operations":[{"op":"rename","name":"not saved"}]})
     assert badview.status_code==400 and get()["revision"]==rev
-    assert post(action="apply",revision=rev,operations=[{"op":"rename","name":"must not persist"},{"op":"put_edge","edge":edge("bad","no","p","export","model")}]).status_code == 400
+    assert post(action="apply",revision=rev,operations=[{"op":"rename","name":"must not persist"},{"op":"put_edge","edge":edge("bad","no","p","export","checkpoint")}]).status_code == 400
     assert get()["revision"] == rev and get()["graph"]["name"] == "Untitled workflow"
     preview = copy.deepcopy(get()["graph"]);preview["name"]="preview"
     v = post(action="validate",graph=preview)
@@ -465,34 +471,39 @@ def test_settings_graph_browser(workspace, tmp_path):
         finally:browser.close()
 
 
-def test_named_workflows_migrate_and_isolate_revisions(workspace):
+def test_named_workflows_new_schema_and_isolate_revisions(workspace):
     client, headers = workspace
     get = lambda: client.get("/api/graph", headers=headers).json
     def post(**d): return client.post("/api/graph?view=full", headers=headers, json=d)
     original = nodetorch.empty()
-    original["name"] = "Existing singleton"
-    original["nodes"] = [node("src", "dataset")]
-    server_nodetorch.path().parent.mkdir(parents=True, exist_ok=True)
-    server_nodetorch.path().write_text(json.dumps({"enabled": True,"graph":original}))
-    first = get()
-    assert first["workflow_id"] == "default" and first["graph"]["nodes"][0]["id"] == "src"
+    original["name"] = "Current schema"
+    original["nodes"] = [node("src", "core",operation="tns-dataset")]
+    legacy=server_nodetorch.path().with_name("nodetorch.json")
+    legacy.parent.mkdir(parents=True,exist_ok=True)
+    legacy.write_text(json.dumps({"enabled":True,"graph":{"schema":1,"name":"Untouched","nodes":[node("old","model")],"edges":[]}}))
+    old_bytes=legacy.read_bytes()
+    initial=get();assert initial["graph"]==nodetorch.empty() and not initial["enabled"]
+    assert not server_nodetorch.path().exists()
+    assert post(action="mode",enabled=True).status_code==200
+    first=post(action="apply",revision=get()["revision"],operations=[{"op":"replace","graph":original}]).json
+    assert first["workflow_id"]=="default-v2" and first["graph"]["nodes"][0]["id"]=="src" and legacy.read_bytes()==old_bytes
     call = lambda cmd: server_agent._agent_tool_tns({"command": cmd})
     new = call("tns graph new 'Fresh graph'")
     assert new["workflow_id"] != first["workflow_id"]
     assert get()["graph"] == {**nodetorch.empty(), "name": "Fresh graph"}
     assert post(action="apply",revision=first["revision"],operations=[{"op":"rename","name":"wrong"}]).status_code==409
     assert len(call("tns graph list")["workflows"])==2
-    call("tns graph open default")
+    call("tns graph open default-v2")
     assert get()["graph"]==first["graph"]
-    clone = call("tns graph save-as 'Existing singleton'")
+    clone = call("tns graph save-as 'Current schema'")
     assert clone["revision"]!=first["revision"] and get()["graph"]==first["graph"]
     assert post(action="apply",revision=first["revision"],operations=[{"op":"rename","name":"wrong"}]).status_code==409
     draft=copy.deepcopy(get()["graph"]);draft["nodes"]=[]
     copied=post(action="save_as",name="Draft copy",graph=draft).json
     assert copied["graph"]["nodes"]==[] and len(copied["workflows"])==4
-    assert post(action="open",id="default").json["graph"]==first["graph"]
+    assert post(action="open",id="default-v2").json["graph"]==first["graph"]
     assert post(action="open",id="does-not-exist").status_code==400
-    assert get()["workflow_id"]=="default"
+    assert get()["workflow_id"]=="default-v2"
 
 
 def test_subgraph_preserves_wires_and_nested_edits(workspace):

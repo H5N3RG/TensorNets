@@ -746,8 +746,11 @@ Settings → Interface & experimental features → **Graph Mode**
 reveals a separate Graph workspace. It is off by default; toggling it does not
 disable or alter pretraining, posttraining, inference, data or the Agent drawer.
 Agent configuration now lives in Settings. Saved workflows and the enabled flag
-persist in the instance's `.tensornets/nodetorch.json`; disabling hides the tab,
-not the workflows. The original single saved workflow is migrated without loss.
+persist in `.tensornets/nodetorch-v2.json`; disabling hides the tab, not the
+workflows. Schema 2 deliberately starts a clean graph workspace. Old schema-1
+workflow documents and the former `nodetorch.json` are not loaded or converted;
+the old file remains untouched, as do models, checkpoints, data and run history.
+Enable Graph Mode again after upgrading and use the updated examples or build new workflows.
 Use Graph → Workflows to open a vertical gallery of saved graphs, including
 miniature vector previews derived from the actual node coordinates and links.
 The plus creates a named empty workflow; the import icon creates an independent
@@ -856,9 +859,8 @@ The context may be shared across trainer branches. With no context the
 trainer uses automatic single-worker placement. Coordinator only selects its
 enabled local worker for training; Save Model, Merge Models and Inference
 Playground execute in the coordinator process and accept a coordinator-only
-context (or no context). The original Worker delegation node and existing
-saved workflows remain valid; a trainer cannot connect both placement inputs.
-Requested and resolved placement are recorded in the run and node receipt.
+context (or no context). Worker placement has one contract: Worker Pool → Distribution Strategy → ExecutionContext.
+Requested and resolved placement are recorded per node. Preflight returns the DAG order and per-node placements rather than a global first-trainer recipe.
 No network or model settings are silently changed.
 DDP, FSDP, pipeline parallelism, DiLoCo/FlexOlmo and remote artifact operations
 require separate native execution adapters; they are not simulated by distributing
@@ -867,8 +869,8 @@ parallel execution of graph branches.
 The executor follows the graph's typed dependency order, rather than requiring
 one globally fixed training recipe. Each trainer independently compiles its
 upstream recipe, and independent trainer branches execute sequentially through
-the shared worker scheduler. **Save Model** (the compatible operation ID
-`tns-export`) is an optional terminal with a `ModelArtifact` output. Connect
+the shared worker scheduler. **Save Model** (operation ID
+`tns-save-model`) is an optional terminal with a `ModelArtifact` output. Connect
 it to **Inference Playground**, **Download Model** or **Merge Models (linear)**.
 Import `samples/graph-artifacts.json` for a ready-to-run training → Save Model
 → inference/download fan-out example.
@@ -975,7 +977,7 @@ tns graph open <workflow-id-from-list>
 tns graph mode off
 ```
 
-The versioned workflow schema is `{schema:1,name,nodes,edges,library}`. The server generates node definitions from arbitrary Python source without executing it. Use instantiate_core to add a native operation from core_catalog. `define_python`, `instantiate`, and `remove_definition` manage reusable node definitions; instances pin their source and parameters independently. `put_node`, `remove_node`,
+Dataset selection uses an exact library reference, never the classic training configuration. Prepared datasets provide their pinned tokenizer; no classic tokenizer path is accepted. The versioned workflow schema is `{schema:2,name,nodes,edges,library}`. The server generates node definitions from arbitrary Python source without executing it. Use instantiate_core to add a native operation from core_catalog. `define_python`, `instantiate`, and `remove_definition` manage reusable node definitions; instances pin their source and parameters independently. `put_node`, `remove_node`,
 `put_edge`, `remove_edge`, `rename`, `replace`, `group` and `edit_subgraph` operate transactionally;
 `tns help graph apply` documents argument shapes. A Python node declares its
 input/output name-to-type mappings and code. Do not put credentials in the workflow;

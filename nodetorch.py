@@ -11,7 +11,7 @@ import math
 import re
 from nodetorch_ops import CORE
 
-SCHEMA = 1
+SCHEMA = 2
 MAX_BYTES = 2 * 1024**2
 MAX_NODES = 200
 MAX_EDGES = 500
@@ -20,26 +20,8 @@ BOUNDARIES = ("boundary_in", "boundary_out")
 IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 PORT = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
 
-LEGACY_CATALOG = {  # Decode existing v0 documents only; never offered as a node library.
-    "dataset": {"label": "Dataset", "category": "Data", "inputs": {}, "outputs": {"data": "dataset"},
-                "params": {"ref": ""}},
-    "tokenizer": {"label": "Tokenizer / preparation", "category": "Data", "inputs": {"data": "dataset"},
-                  "outputs": {"tokens": "token_dataset", "tokenizer": "tokenizer"},
-                  "params": {"type": "bpe", "vocab_size": 8192, "sequence_length": 256}},
-    "model": {"label": "Model architecture", "category": "Model", "inputs": {"tokenizer": "tokenizer"},
-              "outputs": {"model": "model"}, "params": {"architecture": "qwen3", "config": {}}},
-    "base_model": {"label": "Saved / imported model", "category": "Model", "inputs": {},
-                   "outputs": {"model": "model", "tokenizer": "tokenizer"}, "params": {"ref": ""}},
-    "trainer": {"label": "Training", "category": "Training", "inputs": {"model": "model", "tokens": "token_dataset"},
-                "outputs": {"model": "model", "metrics": "metrics"},
-                "params": {"objective": "pretraining", "update": "full", "steps": 100, "lr": 0.0003}},
-    "evaluation": {"label": "Evaluation", "category": "Training", "inputs": {"model": "model", "tokens": "token_dataset"},
-                   "outputs": {"model": "model", "metrics": "metrics"}, "params": {}},
-    "export": {"label": "Export", "category": "Output", "inputs": {"model": "model", "tokenizer": "tokenizer"},
-               "outputs": {"artifact": "artifact"}, "params": {"format": "safetensors"}},
-    "python": {"label": "Python operation", "category": "Custom", "inputs": {"input": "any"},
-               "outputs": {"output": "any"}, "params": {}, "code": "# Custom PyTorch / Transformers operation\n"},
-}
+PYTHON_DEFAULTS = {"label": "Python operation", "inputs": {"input": "any"},
+                   "outputs": {"output": "any"}, "params": {}, "code": "# Custom PyTorch / Transformers operation\n"}
 
 
 def empty():
@@ -178,8 +160,7 @@ def ports(node):
         child = node["graph"]["nodes"]
         return (next(n["ports"] for n in child if n["kind"] == "boundary_in"),
                 next(n["ports"] for n in child if n["kind"] == "boundary_out"))
-    spec = LEGACY_CATALOG[node["kind"]]
-    return spec["inputs"], spec["outputs"]
+    raise ValueError("Unknown node kind")
 
 
 def optional_inputs(node):
@@ -203,7 +184,7 @@ def _node(raw, depth=0):
     if not isinstance(raw, dict):
         raise ValueError("Node must be an object")
     kind = raw.get("kind")
-    if not isinstance(kind, str) or kind not in (*LEGACY_CATALOG, "core", "subgraph", *BOUNDARIES):
+    if not isinstance(kind, str) or kind not in ("python", "core", "subgraph", *BOUNDARIES):
         raise ValueError("Unknown node kind")
     keys = {"id", "kind", "label", "x", "y", "params"}
     if kind == "python":
@@ -218,7 +199,7 @@ def _node(raw, depth=0):
             raise ValueError("Interface nodes belong inside a subgraph")
     if set(raw) - keys:
         raise ValueError("Unknown node fields")
-    spec = LEGACY_CATALOG.get(kind, {"label": {"subgraph": "Subgraph", "boundary_in": "Inputs", "boundary_out": "Outputs"}.get(kind), "params": {}})
+    spec = PYTHON_DEFAULTS if kind=="python" else {"label": {"subgraph": "Subgraph", "boundary_in": "Inputs", "boundary_out": "Outputs"}.get(kind), "params": {}}
     if kind=="core":
         operation=raw.get("operation")
         if not isinstance(operation,str) or operation not in CORE:raise ValueError("Unknown core operation")
@@ -248,7 +229,6 @@ def _node(raw, depth=0):
                 raise ValueError("Invalid Python entrypoint")
             n["entrypoint"] = raw["entrypoint"]
     elif kind == "core":
-        if operation=="tns-export" and n["label"]=="Model output":n["label"]=spec["label"]
         n["operation"]=operation
         if set(params)-set(spec["params"]):raise ValueError("Unknown core operation parameter")
         n["params"]={**copy.deepcopy(spec["params"]),**params}
@@ -275,10 +255,10 @@ def validate(raw, *, depth=0):
     if depth > MAX_SUBGRAPH_DEPTH:
         raise ValueError("Subgraphs may be nested at most four levels")
     canonical(raw)
-    if not isinstance(raw, dict) or set(raw) not in ({"schema", "name", "nodes", "edges"}, {"schema", "name", "nodes", "edges", "library"}) or type(raw.get("schema")) is not int or raw["schema"] != SCHEMA:
+    if not isinstance(raw, dict) or set(raw) != {"schema", "name", "nodes", "edges", "library"} or type(raw.get("schema")) is not int or raw["schema"] != SCHEMA:
         raise ValueError("Unsupported workflow schema")
     name = short_text(raw["name"], "workflow name", 120)
-    definitions = raw.get("library", [])
+    definitions = raw["library"]
     if not isinstance(definitions, list) or len(definitions) > MAX_NODES:
         raise ValueError("Invalid generated definition library")
     library = [generate_definition(d) for d in definitions]

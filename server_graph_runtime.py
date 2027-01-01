@@ -24,7 +24,7 @@ from corpus_builder import atomic_json
 
 # Training recipe dependencies are local to the causal-LM trainer, never a
 # required global graph shape. Multiple trainer branches can share inputs.
-RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker","tns-worker-pool","tns-distribution","tns-load-training-checkpoint","tns-posttrain-update"}
+RECIPE_OPERATIONS = {"tns-dataset","tns-tokenizer","tns-model","torch-optimizer","torch-scheduler","tns-worker-pool","tns-distribution","tns-load-training-checkpoint","tns-posttrain-update"}
 
 
 def _flatten(graph):
@@ -61,9 +61,7 @@ def _dataset(t,p):
     import server_data,server_corpus
     ref=p["ref"]
     c=t["corpus"]
-    if ref=="current":
-        c.update(copy.deepcopy(state.settings["training"]["corpus"]))
-    elif isinstance(ref,str) and ref.startswith("prepared:"):
+    if isinstance(ref,str) and ref.startswith("prepared:"):
         jid=ref.split(":",1)[1]
         r=server_corpus.result(jid)
         if not r["tiles"] or (not r["complete"] and p["allow_partial"] is not True):
@@ -107,17 +105,13 @@ def _resolve_worker_locked(t, execution, resume=None):
         available=[w for w in available if core.device_type(state.nodes[w].get("device",""))==resume["device_type"]
                    and state.nodes[w].get("capabilities",{}).get("torch_version",resume["torch_version"])==resume["torch_version"]
                    and resume["precision"] in state.nodes[w].get("capabilities",{}).get("precision_supported",[resume["precision"]])]
-    if execution["strategy"]=="coordinator":wanted=["local"]
-    else:wanted=execution["workers"]
-    if wanted:
-        names=[state.local_worker_name if w=="local" else w for w in wanted]
-        available=[w for w in names if w in available]
+    available=ops.context_workers(execution,available,state.local_worker_name)
     if not available:
         raise ValueError(f"No compatible, idle, enabled worker in the execution context (graph protocol {protocol}"+("; matching Torch version, device and precision required)" if resume else ")"))
     return available[0]
 
 
-ARTIFACT_COMPUTE = {"tns-export","tns-merge-models","tns-inference","tns-compose-lora"}
+ARTIFACT_COMPUTE = {"tns-save-model","tns-merge-models","tns-inference","tns-compose-lora"}
 
 def _artifact_context(inputs):
     if inputs.get("execution",{}).get("strategy","coordinator")!="coordinator":
@@ -146,22 +140,14 @@ def _compile_train(nodes, links, key, inputs):
     except ValueError as ex:err(key,ex)
     if errors:return {"ready":False,"errors":errors}
     params=lambda op:nodes[roles[op]]["params"]
-    # New graphs use ExecutionContext; old Worker wires are still valid.
     # An unconnected trainer uses the scheduler's automatic single-worker policy.
     try:
-        if links[key].get("execution") and links[key].get("worker"):
-            raise ValueError("Connect either an Execution Context or a legacy Worker, not both")
         if links[key].get("execution"):
             context_key=dependency(key,"execution","tns-distribution","execution")
             roles["tns-distribution"]=context_key
             if links[context_key].get("pool"):
                 roles["tns-worker-pool"]=dependency(context_key,"pool","tns-worker-pool","pool")
             execution=copy.deepcopy(inputs["execution"])
-        elif links[key].get("worker"):
-            roles["tns-worker"]=dependency(key,"worker","tns-worker","worker")
-            wanted=params("tns-worker")["worker"]
-            if not isinstance(wanted,str) or not wanted.strip():raise ValueError("Invalid Worker name")
-            execution={"strategy":"single","workers":[] if wanted=="auto" else [wanted]}
         else:execution={"strategy":"single","workers":[]}
     except ValueError as ex:
         err(key,ex)
@@ -171,11 +157,8 @@ def _compile_train(nodes, links, key, inputs):
     except Exception as ex:err(roles["tns-dataset"],ex)
     try:
         p=params("tns-tokenizer")
-        path=p["tokenizer_path"]
-        # The graph cannot turn tokenizer selection into arbitrary host file access.
-        if path and path!=state.settings["training"]["tokenizer"]["path"]:
-            raise ValueError("Use the existing configured tokenizer path or an explicit prepared dataset")
-        t["tokenizer"].update(type=p["type"],vocab_size=p["vocab_size"],path=path)
+        # Prepared datasets supply their pinned tokenizer; no classic UI path.
+        t["tokenizer"].update(type=p["type"],vocab_size=p["vocab_size"],path="")
         m=dict(params("tns-model"));arch=m.pop("architecture")
         if arch not in ("modern","qwen3"):raise ValueError("Select Native Dense or Qwen3 Dense")
         t["model"].update(m,arch_type=arch,vocab_size=p["vocab_size"])
@@ -219,7 +202,7 @@ def _compile_train(nodes, links, key, inputs):
             tok_hash=tokenizer.ByteTokenizer().sha256()
     except Exception as ex:err(roles["tns-tokenizer"],ex)
     with state.lock:
-        worker_key=roles.get("tns-distribution",roles.get("tns-worker",key))
+        worker_key=roles.get("tns-distribution",key)
         if not state.settings["roles"]["coordinator"]:err(worker_key,"Coordinator role disabled")
         try:worker=_resolve_worker_locked(t,execution,resume)
         except ValueError as ex:err(worker_key,ex)
@@ -318,7 +301,7 @@ PLANNERS={
     "tns-load-adapter":postgraph.plan_load_adapter,
     "tns-compose-lora":postgraph.plan_compose,
     "tns-download-adapter":_plan_download,
-    "tns-export":_plan_save,
+    "tns-save-model":_plan_save,
     "tns-load-training-checkpoint":_plan_load_training_checkpoint,
     "tns-load-model":_plan_load,
     "tns-merge-models":_plan_merge,
@@ -341,7 +324,7 @@ def compile_graph(graph):
     for k,n in nodes.items():
         op=n.get("operation")
         if n["kind"]!="core" or op not in PLANNERS or op not in RUNNERS:
-            err(k,"This Python/legacy operation is design-only; no trusted executor is registered")
+            err(k,"This Python operation is design-only; no trusted executor is registered")
             continue
         if k not in used and ops.CORE[op]["role"]!="exit":
             err(k,"Connect this operation to a valid workflow output")
@@ -370,9 +353,6 @@ def compile_graph(graph):
         except (ValueError,TypeError,KeyError,OSError,RuntimeError) as ex:err(k,ex)
     if errors:return {"ready":False,"errors":errors}
     recipes=[p["recipe"] for p in plans.values() if "recipe" in p]
-    formats=[n["params"]["format"] for n in nodes.values() if n["operation"]=="tns-export"]
-    # Preserve the useful legacy summary fields, but execute the full DAG.
-    first=recipes[0] if recipes else {}
     placements={}
     for k in order:
         if "recipe" in plans[k]:
@@ -381,8 +361,8 @@ def compile_graph(graph):
         elif "placement" in plans[k]:placements[k]=plans[k]["placement"]
         elif nodes[k]["operation"] in ARTIFACT_COMPUTE:
             placements[k]={"worker":"Coordinator","execution_context":{"strategy":"coordinator","workers":[]}}
-    return {"ready":True,"errors":[],**first,"placements":placements,"format":formats[0] if formats else "artifact",
-        "worker":first.get("worker",next((p["placement"]["worker"] for p in plans.values() if "post_recipe" in p),"Coordinator")),"train_count":len(recipes)+sum("post_recipe" in p for p in plans.values()),
+    return {"ready":True,"errors":[],"placements":placements,
+        "train_count":len(recipes)+sum("post_recipe" in p for p in plans.values()),
         "order":order,"nodes":nodes,"links":links,"plans":plans}
 
 
@@ -414,62 +394,40 @@ def _active_for_root():
     with _journal_lock:return _active.get(_root_key())
 
 
-def _runs_path(root=None):
-    """Read-only path of the legacy latest-only graph journal."""
-    return Path(root or state.ROOT)/".tensornets"/"graph-runs.json"
+def _record(wid,row):
+    with _journal_lock:job_events.record_graph_snapshot({"workflow_id":wid,**row})
 
 
-_migrated_legacy=set()
-
-
-def _migrate_legacy(root=None):
-    p=_runs_path(root)
-    if not p.is_file():return
-    st=p.stat();fingerprint=(str(p),st.st_mtime_ns,st.st_size)
-    if fingerprint in _migrated_legacy:return
-    rows=json.loads(p.read_text(encoding="utf-8"))
-    for wid,row in rows.items():
-        if isinstance(row,dict) and row.get("event_id"):
-            job_events.record_graph_snapshot({"workflow_id":wid,**row},migrate=True)
-    _migrated_legacy.add(fingerprint)
-
-
-def _record(root,wid,row):
-    with _journal_lock:
-        _migrate_legacy(root)
-        job_events.record_graph_snapshot({"workflow_id":wid,**row})
+def _archived_history():
+    try:job_events.import_graph_history(Path(state.ROOT)/".tensornets"/"graph-runs.json")
+    except (OSError,ValueError,TypeError,KeyError):pass  # Historical data must not block current workflows.
 
 
 def latest(workflow_id,event_id=None):
     """Project the exact graph execution without borrowing newer job results."""
     try:
         with _journal_lock:
-            _migrate_legacy()
             row=job_events.graph_snapshot(workflow_id,event_id)
+            if row is None:
+                _archived_history()
+                row=job_events.graph_snapshot(workflow_id,event_id)
         if not row:return None
         receipt=job_events.get(row["event_id"])
         status=(receipt or {}).get("status","unknown")
-        live=training.pipeline_snapshot()
         with state.lock:
             job=state.active.get(row.get("worker")) or state.jobs.get(row.get("worker")) or {}
             progress=copy.deepcopy(job.get("progress")) if job.get("run_id")==row.get("run_id") and row.get("run_id") else None
         timing={"created_at":(receipt or {}).get("created_at"),"finished_at":(receipt or {}).get("finished_at")}
-        if "node_results" in row:
-            if status=="interrupted":
-                for item in row["node_results"].values():
-                    if item["status"] in ("queued","running"):item.update(status="interrupted",message="Coordinator restarted")
-            return {**row,**timing,"status":status,"progress":progress,
-                "message":(receipt or {}).get("message",row.get("message",""))}
-        # Pre-existing graph-run receipts remain readable after upgrading.
-        artifact=training.run_dir_for(row["run_id"])/("merged.safetensors" if row["format"]=="safetensors" else "trunk.pt")
-        return {**row,**timing,"status":status,"artifact":artifact.name if artifact.is_file() else None,"progress":progress,
-                "message":(receipt or {}).get("message",""),
-                "stage":(live or {}).get("stage") if (live or {}).get("id")==row["pipeline_id"] else None}
+        if status=="interrupted":
+            for item in row.get("node_results",{}).values():
+                if item["status"] in ("queued","running"):item.update(status="interrupted",message="Coordinator restarted")
+        return {**row,**timing,"status":status,"progress":progress,
+            "message":(receipt or {}).get("message",row.get("message",""))}
     except (OSError,ValueError,TypeError,KeyError):return None
 
 
 def history(workflow_id,limit=20,before=None):
-    with _journal_lock:_migrate_legacy()
+    with _journal_lock:_archived_history()
     rows,cursor=job_events.graph_history(workflow_id,limit=limit,before=before)
     return {"runs":rows,"next_cursor":cursor}
 
@@ -624,7 +582,7 @@ RUNNERS={
     "tns-load-adapter":postgraph.run_load_adapter,
     "tns-compose-lora":postgraph.run_compose,
     "tns-download-adapter":postgraph.run_download_adapter,
-    "tns-export":_run_save,
+    "tns-save-model":_run_save,
     "tns-load-training-checkpoint":_run_recipe,
     "tns-load-model":_run_load,
     "tns-merge-models":_run_merge,
@@ -637,8 +595,7 @@ class Execution:
     def __init__(self,graph,wid,revision,plan):
         self.root=_root_key();self.graph=graph;self.wid=wid;self.revision=revision;self.plan=plan
         self.values={};self.index=0;self.deferred=None;self.stop_flag=threading.Event()
-        self.row={"workflow_id":wid,"revision":revision,"run_id":None,"worker":plan["worker"],
-                  "format":plan["format"],"roles":plan.get("roles",{}),"stage":"preparing",
+        self.row={"workflow_id":wid,"revision":revision,"run_id":None,"worker":None,"stage":"preparing",
                   "artifact":None,"node_results":{k:{"status":"queued","operation":plan["nodes"][k]["operation"],"label":plan["nodes"][k]["label"]} for k in plan["order"]}}
         self.row["event_id"]=job_events.begin("graph",workflow_id=wid,job_id="graph-"+uuid.uuid4().hex,
                                              total_stages=len(plan["order"]),node="Coordinator")
@@ -646,7 +603,7 @@ class Execution:
 
     def persist(self):
         if self.root!=_root_key():raise GraphStopped("Workspace changed")
-        _record(self.root,self.wid,copy.deepcopy(self.row))
+        _record(self.wid,copy.deepcopy(self.row))
 
     def check_stop(self):
         if self.stop_flag.is_set() or self.root!=_root_key():raise GraphStopped("Graph stopped by user or workspace changed")
@@ -668,8 +625,10 @@ class Execution:
         else:
             self.row["stage"]=op;self.row["current_node"]=key
             self.row["node_results"][key]["status"]="running"
-            if op in ARTIFACT_COMPUTE:
-                self.row["node_results"][key].update(self.plan["placements"][key])
+            if key in self.plan["placements"]:
+                placement=self.plan["placements"][key]
+                self.row["node_results"][key].update(placement)
+                self.row["worker"]=placement["worker"]
             self.persist()
             inputs={p:self.values[v[0]][v[1]] for p,v in self.plan["links"][key].items() if v}
             output=RUNNERS[op](self,key,inputs)

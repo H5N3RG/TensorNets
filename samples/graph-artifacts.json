@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "name": "Train, save, infer and download",
   "nodes": [
     {
@@ -25,8 +25,7 @@
       "y": 40,
       "params": {
         "type": "byte",
-        "vocab_size": 256,
-        "tokenizer_path": ""
+        "vocab_size": 256
       },
       "operation": "tns-tokenizer"
     },
@@ -110,7 +109,7 @@
       "params": {
         "format": "safetensors"
       },
-      "operation": "tns-export"
+      "operation": "tns-save-model"
     },
     {
       "id": "playground",
