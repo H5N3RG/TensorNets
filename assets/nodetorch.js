@@ -41,6 +41,7 @@ window.NodeTorch=(()=>{
   function lockEditor(value){
     if(value){wireDrag?.cancel?.();closeContext();closeWireMenu()}
     document.querySelector('.graph-editor').inert=value;
+    el('graph-library-toggle').disabled=value;
     el('graph-name').disabled=value||!graph;
     for(const key of ['graph-import','graph-reload','graph-definition-generate'])el(key).disabled=value;
     el('graph-save').disabled=value||!dirty||!enabled||invalidFields.size>0
@@ -48,6 +49,8 @@ window.NodeTorch=(()=>{
   function mode(value){
     enabled=value===true;el('graph-mode-enabled').checked=enabled;el('graph-mode-enabled').disabled=false;
     el('graph-nav').hidden=!enabled;el('graph-open').hidden=!enabled;
+    el('graph-library-toggle').hidden=!(enabled&&openNow());
+    if(!enabled)setPalette(false);
     el('graph-mode-pill').textContent=enabled?'Enabled · Experimental':'Classic mode';
     if(!enabled&&openNow())page('settings');
   }
@@ -166,17 +169,34 @@ window.NodeTorch=(()=>{
     }
     if(openNow())await refreshRun();
   }
-  async function open(){if(!graph){await load();if(graph?.nodes.length)fit();await refreshRun()}else{await refresh(true);render();inspector()}}
+  async function open(){el('graph-library-toggle').hidden=!enabled;if(!graph){await load();if(graph?.nodes.length)fit();await refreshRun()}else{await refresh(true);render();inspector()}}
   async function setMode(){
     const want=el('graph-mode-enabled').checked;modeEpoch++;el('graph-mode-enabled').disabled=true;busy=true;
     try{const r=await api('/api/graph',{action:'mode',enabled:want});mode(r.enabled);el('graph-mode-status').textContent=want?'Graph workspace enabled.':'Graph workspace hidden; saved workflow retained.'}
     catch(e){mode(enabled);el('graph-mode-status').textContent=e.message}
     finally{busy=false}
   }
-  function setPalette(open){
-    if(open){closeContext();closeWireMenu()}
-    el('graph-palette').hidden=!open;el('graph-plus').setAttribute('aria-expanded',String(open));
-    if(open){palette();el('graph-search').focus()}
+  function paletteOpen(){return el('graph-library-toggle').getAttribute('aria-expanded')==='true'}
+  function setPalette(open,restoreFocus=false){
+    open=!!open&&enabled&&openNow();
+    const drawer=el('graph-palette'),toggle=el('graph-library-toggle'),editor=drawer.closest('.graph-editor');
+    if(open){wireDrag?.cancel?.();closeContext();closeWireMenu()}
+    if(!open&&drawer.contains(document.activeElement))document.activeElement.blur();
+    editor.classList.toggle('library-open',open);
+    drawer.inert=!open;drawer.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open));
+    if(open){
+      palette();
+      const focusSearch=()=>{if(paletteOpen()&&!toggle.disabled&&(document.activeElement===toggle||document.activeElement===document.body))el('graph-search').focus({preventScroll:true})};
+      requestAnimationFrame(focusSearch);
+      // Visibility/geometry changes are animated; retry only if focus has
+      // remained on the opener (never steal it from a control the user chose).
+      setTimeout(focusSearch,200)
+    }
+    else if(restoreFocus&&!toggle.hidden)toggle.focus({preventScroll:true});
+  }
+  function leaveGraph(){
+    wireDrag?.cancel?.();closeContext();closeWireMenu();setPalette(false);
+    el('graph-library-toggle').hidden=true
   }
   function newNode(kind,x,y,native=false){
     if(native){const spec=coreCatalog[kind];return {id:id('node'),kind:'core',operation:kind,label:spec.label,x,y,params:copy(spec.params)}}
@@ -206,21 +226,27 @@ window.NodeTorch=(()=>{
     graph.nodes.push(n);multi.clear();selected={kind:'node',id:n.id};pending=null;setPalette(false);mark();render();inspector();
   }
   function palette(){
-    const box=el('graph-palette-list');box.replaceChildren();let group=null;
+    const box=el('graph-palette-list');box.replaceChildren();
     const q=el('graph-search').value.trim().toLowerCase();
-    for(const [kind,spec] of Object.entries(coreCatalog)){
-      if(!(kind+' '+spec.label+' '+spec.category).toLowerCase().includes(q))continue;
-      if(group!=='Native · '+spec.category){group='Native · '+spec.category;box.append(make('div',group,'graph-palette-group'))}
-      const b=button(spec.label,()=>add(kind,true));b.dataset.core=kind;box.append(b)
+    const matches=lib=>Object.entries(lib).filter(([kind,spec])=>(kind+' '+spec.label+' '+spec.category).toLowerCase().includes(q));
+    const grouped=entries=>{
+      const groups=new Map();
+      for(const row of entries){const category=row[1].category;if(!groups.has(category))groups.set(category,[]);groups.get(category).push(row)}
+      return groups
+    };
+    for(const [category,rows] of grouped(matches(coreCatalog))){
+      box.append(make('div','Native · '+category,'graph-palette-group'));
+      for(const [kind,spec] of rows){const b=button(spec.label,()=>add(kind,true));b.dataset.core=kind;box.append(b)}
     }
-    group=null;
-    const definitions=Object.entries(catalog).filter(([kind,spec])=>(kind+' '+spec.label+' '+spec.category).toLowerCase().includes(q));
-    if(!definitions.length)box.append(make('p',Object.keys(catalog).length?'No matching nodes.':'No custom Python nodes yet. Generate one or ask the agent.','small muted'));
-    for(const [kind,spec] of definitions){
-      if(group!==spec.category){group=spec.category;box.append(make('div',group,'graph-palette-group'))}
-      const row=make('div',null,'graph-library-row'),b=button(spec.label,()=>add(kind));b.dataset.kind=kind;
-      const remove=button('×',()=>{if(!confirm('Remove this generated definition? existing node instances stay unchanged.'))return;const owner=libraryOwners[kind];owner.library=owner.library.filter(d=>d.id!==kind);refreshCatalog();mark();palette()});
-      remove.setAttribute('aria-label','Remove definition '+spec.label);row.append(b,remove);box.append(row)
+    const definitions=matches(catalog);
+    if(!definitions.length)box.append(make('p',Object.keys(catalog).length?'No matching custom nodes.':'No custom Python nodes yet. Generate one or ask the agent.','small muted'));
+    for(const [category,rows] of grouped(definitions)){
+      box.append(make('div',category,'graph-palette-group'));
+      for(const [kind,spec] of rows){
+        const row=make('div',null,'graph-library-row'),b=button(spec.label,()=>add(kind));b.dataset.kind=kind;
+        const remove=button('×',()=>{if(!confirm('Remove this generated definition? existing node instances stay unchanged.'))return;const owner=libraryOwners[kind];owner.library=owner.library.filter(d=>d.id!==kind);refreshCatalog();mark();palette()});
+        remove.setAttribute('aria-label','Remove definition '+spec.label);row.append(b,remove);box.append(row)
+      }
     }
   }
   async function generate(){
@@ -362,7 +388,7 @@ window.NodeTorch=(()=>{
     w.point={x:ev.clientX,y:ev.clientY};
     if(!w.dragged&&Math.hypot(w.point.x-w.start.x,w.point.y-w.start.y)<4)return;
     if(!w.dragged){
-      w.dragged=true;closeWireMenu();closeContext();setPalette(false);pending=null;multi.clear();selected=null;
+      w.dragged=true;closeWireMenu();closeContext();pending=null;multi.clear();selected=null;
       el('graph-inspector').hidden=true;
       el('graph-nodes').querySelectorAll('.graph-node.selected').forEach(box=>box.classList.remove('selected'));
       highlightWire(w.origin,w.dir);msg('Drop onto a compatible port or empty canvas')
@@ -416,7 +442,7 @@ window.NodeTorch=(()=>{
   }
   function placeWireMenu(){
     if(!wireMenu)return;
-    const menu=el('graph-wire-menu'),r=document.querySelector('.graph-editor').getBoundingClientRect();
+    const menu=el('graph-wire-menu'),r=document.querySelector('.graph-canvas').getBoundingClientRect();
     menu.style.left=Math.max(6,Math.min(wireMenu.point.x-r.left+8,r.width-menu.offsetWidth-6))+'px';
     menu.style.top=Math.max(6,Math.min(wireMenu.point.y-r.top+8,r.height-menu.offsetHeight-6))+'px'
   }
@@ -435,7 +461,7 @@ window.NodeTorch=(()=>{
   }
   function openWireMenu(origin,dir,point){
     const src=nodeBy(origin.node);if(!src)return;
-    closeContext();setPalette(false);
+    closeContext();
     wireMenu={origin,dir,point,world:worldPoint(point)};
     el('graph-wire-heading').textContent=(dir==='out'?'Connect to input · ':'Connect from output · ')+portMap(src,dir)[origin.port];
     el('graph-wire-search').value='';el('graph-wire-menu').hidden=false;
@@ -570,7 +596,7 @@ window.NodeTorch=(()=>{
   function contextMenu(e,n){
     e.preventDefault();e.stopPropagation();
     if(!graph||busy||gesture||!nodeBy(n.id))return;
-    closeContext();closeWireMenu();setPalette(false);contextNode=n.id;pending=null;
+    closeContext();closeWireMenu();contextNode=n.id;pending=null;
     // The menu itself is the current editor. Do not leave an unrelated
     // inspector or selected edge on screen; preserve an intentional multi-selection.
     if(!multi.has(n.id)||multi.size<2){multi.clear();selected=null}
@@ -602,7 +628,7 @@ window.NodeTorch=(()=>{
     action('Disconnect outputs',()=>disconnectNode(n,'out'),!hasOut);
     action('Disconnect all',()=>disconnectNode(n,'all'),!hasIn&&!hasOut);
     if(!boundary){sep();action('Delete node',()=>{if(n.kind!=='subgraph'||confirm('Delete this subgraph and all its inner nodes from the draft?'))removeNode(n)},false,true)}
-    const editor=document.querySelector('.graph-editor'),r=editor.getBoundingClientRect(),target=el('graph-node-'+n.id).getBoundingClientRect();
+    const editor=document.querySelector('.graph-canvas'),r=editor.getBoundingClientRect(),target=el('graph-node-'+n.id).getBoundingClientRect();
     const x=(e.type==='keydown'?target.left+20:e.clientX)-r.left,y=(e.type==='keydown'?target.top+20:e.clientY)-r.top;
     menu.style.left=Math.max(6,Math.min(x,editor.clientWidth-menu.offsetWidth-6))+'px';
     menu.style.top=Math.max(6,Math.min(y,editor.clientHeight-menu.offsetHeight-6))+'px';
@@ -1012,8 +1038,9 @@ window.NodeTorch=(()=>{
   el('graph-locate').onclick=fit;
   el('graph-minimap').onclick=e=>{const svg=el('graph-minimap'),ctm=svg.getScreenCTM();if(!ctm)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(ctm.inverse());panX=viewport.clientWidth/2-p.x*zoom;panY=viewport.clientHeight/2-p.y*zoom;canvasSize()};
   el('graph-save').onclick=save;
-  el('graph-plus').onclick=()=>setPalette(el('graph-palette').hidden);
-  el('graph-palette-close').onclick=()=>setPalette(false);
+  el('graph-library-toggle').onclick=()=>setPalette(!paletteOpen(),true);
+  el('graph-palette-close').onclick=()=>setPalette(false,true);
+  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&paletteOpen()&&e.target.closest('.graph-canvas,#graph-palette,#graph-library-toggle')&&!wireMenu&&!wireDrag&&!contextNode){e.preventDefault();e.stopPropagation();setPalette(false,true)}},true);
   el('graph-search').oninput=palette;
   el('graph-wire-search').oninput=renderWireOptions;
   el('graph-wire-close').onclick=closeWireMenu;
@@ -1052,5 +1079,5 @@ window.NodeTorch=(()=>{
   if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(resize);observer.observe(viewport)};
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
   refresh(true).catch(e=>{el('graph-mode-status').textContent=e.message});
-  return {enabled:()=>enabled,open,refresh,closeContext:()=>{wireDrag?.cancel?.();closeContext();closeWireMenu()},resize};
+  return {enabled:()=>enabled,open,refresh,closeContext:leaveGraph,resize};
 })();

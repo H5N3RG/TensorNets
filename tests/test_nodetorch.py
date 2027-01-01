@@ -205,7 +205,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-nav")).to_be_visible()
             assert page.locator("nav button[data-page]:visible").count()==8
             page.locator("#graph-nav").click()
-            expect(page.locator("#graph-plus")).to_be_visible()
+            expect(page.locator("#graph-library-toggle")).to_be_visible()
             expect(page.locator("#graph-palette")).to_be_hidden()
             expect(page.locator("#graph-inspector")).to_be_hidden()
             expect(page.locator(".graph-node")).to_have_count(0)
@@ -213,7 +213,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.screenshot(path=str(tmp_path/"graph-blank.png"))
             # Empty library; agent generates two actual types, with typed ports
             # and default parameters derived from their Python functions.
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             expect(page.locator("#graph-palette-list button[data-kind]")).to_have_count(0)
             current=client.get("/api/graph",headers=headers).json
             ops=[{"op":"define_python","definition":{"id":"make_model","code":"import torch\ndef make_model(width=8) -> Model:\n    return torch.nn.Linear(width, width)"}},
@@ -223,7 +223,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator('#graph-palette-list button[data-kind=make_model]').click()
             expect(page.locator(".graph-node")).to_have_count(1)
             expect(page.locator("#graph-palette")).to_be_hidden()
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             page.locator('#graph-palette-list button[data-kind=train]').click()
             expect(page.locator(".graph-node")).to_have_count(2)
             page.locator(".graph-node").first.locator('[data-direction=out][data-port=result]').click()
@@ -314,7 +314,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.mouse.move(head["x"]+50,head["y"]+20);page.mouse.down()
             page.mouse.move(head["x"]+85,head["y"]+50,steps=6);page.mouse.up()
             assert first.evaluate("n=>parseInt(n.style.left)")>old
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             page.locator("#graph-create-def").click()
             page.locator("#graph-definition-id").fill("export_model")
             page.locator("#graph-definition-code").fill("def export_model(model: Model, format='safetensors') -> Artifact:\n    return model")
@@ -322,7 +322,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator('#graph-palette-list button[data-kind=export_model]')).to_be_visible()
             page.locator('#graph-palette-list button[data-kind=export_model]').click()
             expect(page.locator(".graph-node")).to_have_count(3)
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             page.locator(".graph-actions > summary").click()
             page.locator("#graph-name").fill("User workflow")
             page.locator("#graph-save").click()
@@ -362,7 +362,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator("#graph-mode-enabled").check()
             page.locator("#graph-nav").click()
             expect(page.locator("#graph-status")).to_contain_text("Saved revision")
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             page.locator(".graph-actions > summary").click()
             expect(page.locator("#graph-name")).to_have_value("Agent revision 2")
             expect(page.locator(".graph-node")).to_have_count(3)
@@ -374,7 +374,7 @@ def test_settings_graph_browser(workspace, tmp_path):
             expect(page.locator("#graph-palette-list button[data-kind]")).to_have_count(11,timeout=12000)
             # Insert more than the former 3x4 placement pattern without overlaps.
             for i in range(15):
-                if not page.locator("#graph-palette").is_visible():page.locator("#graph-plus").click()
+                if page.locator("#graph-library-toggle").get_attribute("aria-expanded")!="true":page.locator("#graph-library-toggle").click()
                 page.locator('#graph-palette-list button[data-kind=make_model]').click()
             expect(page.locator(".graph-node")).to_have_count(18)
             coords=page.locator(".graph-node").evaluate_all("ns=>ns.map(n=>[n.offsetLeft,n.offsetTop])")
@@ -401,14 +401,14 @@ def test_settings_graph_browser(workspace, tmp_path):
             page.locator("#graph-locate").click()
             expect(page.locator("#graph-map")).to_be_hidden()
             # Create an independent workspace and reopen the saved graph.
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             if not page.locator(".graph-actions").evaluate("n=>n.open"):
                 page.locator(".graph-actions > summary").click()
             page.locator("#graph-new-name").fill("Independent workflow")
             page.locator("#graph-new-workflow").click()
             expect(page.locator(".graph-node")).to_have_count(0)
             expect(page.locator("#graph-status")).to_contain_text("Independent workflow")
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             page.locator("#graph-workflows").select_option(final["workflow_id"])
             page.locator("#graph-open-workflow").click()
             expect(page.locator(".graph-node")).to_have_count(18)
@@ -440,12 +440,12 @@ def test_settings_graph_browser(workspace, tmp_path):
             op={"op":"edit_subgraph","id":group["id"],"operations":[{"op":"define_python","definition":{"id":"local_operation","code":"def local_operation(v: Model) -> Model:\n    return v"}}]}
             server_agent._agent_tool_tns({"command":"tns graph apply --revision "+saved["revision"]+" --json "+shlex.quote(json.dumps([op]))})
             page.locator(".graph-node.subgraph .graph-node-open").click()
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             expect(page.locator('#graph-palette-list button[data-kind=local_operation]')).to_be_visible(timeout=12000)
             page.locator("#graph-palette-close").click()
             page.screenshot(path=str(tmp_path/"graph-subgraph.png"))
             page.locator("#graph-breadcrumb button").first.click()
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             page.locator("#graph-new-name").fill("Copy with subgraph")
             page.locator("#graph-save-as").click()
             expect(page.locator("#graph-status")).to_contain_text("Copy with subgraph")

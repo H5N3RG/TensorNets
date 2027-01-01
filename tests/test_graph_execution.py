@@ -170,7 +170,7 @@ def test_canvas_run_button_preflight_and_rewire(workspace,tmp_path,monkeypatch):
             page.route("http://tns.test/**",serve);page.goto("http://tns.test/")
             expect(page.locator("#graph-nav")).to_be_visible();page.locator("#graph-nav").click()
             expect(page.locator(".graph-node.core")).to_have_count(8)
-            page.locator("#graph-plus").click()
+            page.locator("#graph-library-toggle").click()
             expect(page.locator("#graph-palette-list button[data-core]")).to_have_count(len(ops.CORE))
             expect(page.locator("#graph-palette-list button[data-core=tns-inference]")).to_be_visible()
             expect(page.locator("#graph-node-out [data-direction=out][data-port=artifact]")).to_be_visible()

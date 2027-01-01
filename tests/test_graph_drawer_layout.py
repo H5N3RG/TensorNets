@@ -14,14 +14,14 @@ def test_generated_node_delete_stays_compact_at_narrow_drawer_widths():
     app=(ROOT/"assets/app.css").read_text()
     graph=(ROOT/"assets/nodetorch.css").read_text()
     html=f"""<style>{app}\n{graph}</style>
-    <div id="test-container" style="position:relative;width:400px;height:600px">
-      <div class="graph-popover graph-palette" id="graph-palette">
-        <div id="graph-palette-list">
+    <div id="test-container" class="graph-editor library-open" style="position:relative;width:400px;height:600px;min-height:0">
+      <aside class="graph-palette graph-library-drawer" id="graph-palette">
+        <div class="graph-library-body"><div id="graph-palette-list">
           <button data-core="native">Native operation</button>
           <div class="graph-library-row"><button data-kind="a">Train model</button><button aria-label="Remove definition Train model">×</button></div>
           <div class="graph-library-row"><button data-kind="b">AnExtremelyLongGeneratedNodeNameWithNoSpacesThatPreviouslyWouldOverflowItsRow</button><button aria-label="Remove definition Long name">×</button></div>
-        </div>
-      </div>
+        </div></div>
+      </aside>
     </div>"""
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=BROWSER,headless=True,args=["--no-sandbox","--disable-dev-shm-usage","--disable-gpu"])
