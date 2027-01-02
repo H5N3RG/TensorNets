@@ -89,6 +89,7 @@ def run(job,peer,call,download,dev,name,precision,upload):
         wrapper.train()
         params=[p for p in wrapper.parameters() if p.requires_grad]
         ntrain=sum(p.numel() for p in params)
+        stage_parameters=sum(p.numel() for p in wrapper.parameters())
         if not ntrain:raise ValueError("No trainable parameters")
         started=time.monotonic()
         def report(step,total,loss):
@@ -96,6 +97,8 @@ def run(job,peer,call,download,dev,name,precision,upload):
             elapsed=max(.001,time.monotonic()-started)
             call("/api/progress",{"name":name,"job":"posttrain","job_id":job["job_id"],"event_id":job["event_id"],
                 "step":step,"total":total,"loss":loss,"elapsed_s":round(elapsed,2),
+                "steps_processed":step,"tokens_processed":step*d["batch_size"]*ctx*d["grad_accum_steps"],
+                "stage_parameters":stage_parameters,
                 "tokens_s":round(step*d["batch_size"]*ctx*d["grad_accum_steps"]/elapsed,1),
                 "eta_s":round((total-step)*elapsed/step,1), **core.training_memory_allocated(dev)})
         eventlog.emit("training","train_start","Posttraining started",trainable_parameters=ntrain,base_validation_loss=before)

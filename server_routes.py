@@ -968,10 +968,10 @@ class H:
                         if d.get("job") != label:
                             return s.send({})
                         progress_run = pj.get("run_id")
-                        pj["progress"] = eventlog.safe_details({k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes") if k in d})
+                        pj["progress"] = eventlog.safe_details({k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes", "tokens_processed", "steps_processed", "stage_parameters") if k in d})
                 server_training.curve(d["job"], d["step"], d["loss"], run_id=progress_run,
                                       job_id=(pj or {}).get("job_id"), progress=d)
-                server_state.event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN", category="training", code="step", details={k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes") if k in d}, run_id=progress_run, job_id=(pj or {}).get("job_id"))
+                server_state.event(d["name"], f"{d['job']} · Step {d['step']}{'/' + str(d['total']) if d.get('total') else ''} · Loss {float(d['loss']):.5f}", "TRAIN", category="training", code="step", details={k:d[k] for k in ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes", "tokens_processed", "steps_processed", "stage_parameters") if k in d}, run_id=progress_run, job_id=(pj or {}).get("job_id"))
                 with server_state.lock:
                     if d["name"] in server_state.nodes:
                         server_state.nodes[d["name"]]["seen"] = time.time()

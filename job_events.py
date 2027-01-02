@@ -290,15 +290,20 @@ def graph_history(workflow_id,*,limit=20,before=None):
     finally:conn.close()
 
 
-def training_receipts_for_pipeline(run_id,pipeline_id):
-    """Exact durable training receipts for every stage of this pipeline."""
+def receipts_for_pipeline(run_id,pipeline_id):
+    """Exact durable training and evaluation receipts for this pipeline."""
     if not run_id or not pipeline_id or not (_root()/"agent_job_events.sqlite3").is_file():return []
     conn=_connect(_root())
     try:
-        rows=conn.execute("SELECT payload FROM receipts WHERE json_extract(payload,'$.kind')='training' AND json_extract(payload,'$.run_id')=? AND json_extract(payload,'$.pipeline_id')=? ORDER BY json_extract(payload,'$.created_at')",
+        rows=conn.execute("SELECT payload FROM receipts WHERE json_extract(payload,'$.kind') IN ('training','merge') AND json_extract(payload,'$.run_id')=? AND json_extract(payload,'$.pipeline_id')=? ORDER BY json_extract(payload,'$.created_at')",
                           (run_id,pipeline_id)).fetchall()
         return [json.loads(row[0]) for row in rows]
     finally:conn.close()
+
+
+def training_receipts_for_pipeline(run_id,pipeline_id):
+    """Exact durable training receipts for every stage of this pipeline."""
+    return [r for r in receipts_for_pipeline(run_id,pipeline_id) if r.get("kind")=="training"]
 
 
 def training_receipt_for_pipeline(run_id,pipeline_id):

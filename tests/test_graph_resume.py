@@ -75,6 +75,12 @@ def test_graph_continuation_matches_uninterrupted_cpu_training(workspace,tmp_pat
     child_meta,child_weights=core.inspect_checkpoint(child.read_bytes())
     assert job["run_id"]!=parent_job["run_id"] and parent.read_bytes()==before
     assert child_meta["step"]==5
+    import job_reports, job_events
+    report=job_reports.report_for(job_events.get(receipt["event_id"]))["training_reports"][0]
+    assert report["last_reported_step"]==5
+    assert report["steps_processed_this_execution"]==3
+    assert report["tokens_processed_this_execution"]==3*train["params"]["batch_size"]*job["training"]["model"]["ctx_len"]*train["params"].get("grad_accum_steps",1)
+
     assert child_meta["graph_state"]["scheduler_state_dict"]["last_epoch"]==5
     assert child_meta["optimizer_state_dict"]["param_groups"][0]["lr"]==.01*(.5**5)
     assert not (child.parent/"resume-source.pt").exists()

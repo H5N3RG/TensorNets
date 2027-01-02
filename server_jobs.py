@@ -16,7 +16,7 @@ def _pick(data, names):
     return {k: data[k] for k in names if k in data}
 
 
-_PROGRESS = ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes")
+_PROGRESS = ("step", "total", "loss", "tokens_s", "elapsed_s", "eta_s", "vram_allocated_bytes", "tokens_processed", "steps_processed", "stage_parameters")
 _CORPUS = ("stored_bytes", "text_mode", "clean_bytes", "target_bytes", "raw_bytes", "documents", "tiles", "files_done", "files_total")
 _RESULTS = ("before_loss","after_loss","trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "evaluated_experts")
 _FIELDS = ("event_id", "job_id", "type", "kind", "status", "created_at", "finished_at", "run_id",

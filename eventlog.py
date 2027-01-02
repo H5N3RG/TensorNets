@@ -37,7 +37,7 @@ def safe_details(details, extra_secrets=()):
             if not isinstance(k, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", k):
                 continue
             if re.search(r"(?:token|secret|password|credential|api_key)", k) and k not in (
-                "tokens", "train_tokens", "val_tokens", "tokens_s", "requested_tokens", "tokenizer"
+                "tokens", "train_tokens", "val_tokens", "tokens_s", "tokens_processed", "requested_tokens", "tokenizer"
             ):
                 continue
             if isinstance(v, str):

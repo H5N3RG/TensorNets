@@ -949,7 +949,11 @@ def _agent_tool_tns(args):
 
 
 def _current_wait_events():
-    """Explicit session tns wait enrolls only the current run, if none watched."""
+    """Explicit wait enrolls the active graph, otherwise only the current run."""
+    import server_graph_runtime
+    graph = server_graph_runtime.active_summary()
+    if graph and graph.get("event_id"):
+        return [graph["event_id"]]
     with server_state.lock:
         pipe = server_state.pipeline
         rid = server_state.active_run_id

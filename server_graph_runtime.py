@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import config
+import eventlog
 import nodetorch
 import nodetorch_ops as ops
 from tensornets.network import worker_pool
@@ -745,8 +746,11 @@ def _run_download(ex,key,inputs):
 
 
 def _run_inference(ex,key,inputs):
-    result=artifacts.generate(inputs["artifact"],ex.params(key))
-    ex.row["node_results"][key].update(input_artifact=inputs["artifact"],inference=result)
+    params=ex.params(key)
+    result=artifacts.generate(inputs["artifact"],params)
+    ex.row["node_results"][key].update(input_artifact=inputs["artifact"],inference=result,
+        prompt_excerpt=eventlog.clean_text(params["prompt"],300,(state.TOKEN,state.BROKER_TOKEN)),
+        temperature=params["temperature"])
     return {"text":result["continuation"]}
 
 

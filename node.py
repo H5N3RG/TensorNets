@@ -443,15 +443,19 @@ def run(job):
     batch_size = hp["batch_size"][t]
     eventlog.emit("training", "train_start", "Training loop starting", batch_size=batch_size, grad_accum=grad_accum, train_tokens=len(all_train), context=ctx_len, learning_rate=hp["lr"][t])
     first_step = None
+    stage_parameters = None
     def report(s, n, l):
-        nonlocal first_step
+        nonlocal first_step, stage_parameters
         if first_step is None:
             first_step = n - job["steps"]
+        if stage_parameters is None:
+            stage_parameters = sum(p.numel() for p in m.parameters())
         elapsed = max(.001, time.monotonic() - training_started)
         rate = max(0, s-first_step) / elapsed
         print(f"TRAIN {label} · Step {s}/{n} · Loss {l:.5f}", flush=True)
         return call("/api/progress", {"name": a.name, "job": label, "job_id": job.get("job_id"), "event_id": job.get("event_id"), "step": s, "total": n, "loss": l,
-                                      "elapsed_s": round(elapsed, 2), "tokens_s": round(rate*batch_size*ctx_len*grad_accum, 1),
+                                      "steps_processed": max(0, s-first_step), "tokens_processed": max(0, s-first_step)*batch_size*ctx_len*grad_accum,
+                                      "stage_parameters": stage_parameters, "elapsed_s": round(elapsed, 2), "tokens_s": round(rate*batch_size*ctx_len*grad_accum, 1),
                                       "eta_s": round((n-s)/rate, 1) if rate else None, **core.training_memory_allocated(dev)})
 
     resume_meta = None

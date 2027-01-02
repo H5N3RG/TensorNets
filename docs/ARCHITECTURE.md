@@ -305,7 +305,14 @@ roll back already completed side effects.
 
 The runtime records exact durable job receipts in `agent_job_events.sqlite3`
 and per-run logs/metrics. Agent completion wake subscribes to those terminal
-events, not arbitrary progress percentages. Active in-memory dispatch may be
+events, not arbitrary progress percentages. Graph submissions and explicit waits
+on an active graph subscribe to the outer graph event, so an inner training
+receipt cannot wake the Agent before export and inference finish. At wake,
+`job_reports.py` projects bounded summaries of the exact execution's retained
+worker metrics, measured validations and executed inference nodes. The
+original receipts stay compact. A missing measurement is null and a completed
+execution is not a quality verdict; these reports carry no write authorization.
+Active in-memory dispatch may be
 interrupted by coordinator restart: saved graphs, artifacts, and durable
 history persist but all running Python tasks are not magically resumed.
 

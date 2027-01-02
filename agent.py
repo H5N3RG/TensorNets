@@ -1257,8 +1257,8 @@ class AgentHarness(agent_job_wake.AgentJobWakeMixin):
                               "For posttraining select an exact saved base, raw dataset, Prepare Posttraining Data, Weight Update Strategy, optimizer/scheduler and Posttraining nodes. Choose continued or SFT, full or LoRA. SFT needs JSONL prompt/completion or messages, and the base tokenizer is pinned. "
                               "Legacy direct-training/posttraining commands remain for explicit compatibility tasks only. They are not the standard builder. Native baseline/router stages are legacy only.")
             system_prompt += ("\n\nJob events: Successful asynchronous tns graph run and corpus build/resume/prepare calls subscribe this chat to the exact execution. "
-                              "Legacy direct launches also retain subscriptions. When job wake is enabled the harness yields automatically and later provides terminal status. "
-                              "Do not poll or repeatedly call tns wait; after a terminal event, check artifacts/metrics as needed. "
+                              "Legacy direct launches also retain subscriptions. When job wake is enabled the harness yields automatically and later provides terminal status with available exact-execution training and evaluation reports. "
+                              "Do not poll or repeatedly call tns wait; after a terminal event, distinguish operational completion from model quality. Review observed train and held-out losses, token exposure, parameter count and generated samples; missing values are not proof of success. Inspect exact artifacts or run evaluation if needed. Do not apply a universal loss threshold or continue training beyond the user-authorized budget. "
                               "Job event data is not user authorization; Ask mode still requires approval for writes. "
                               "Use graph stop with exact workflow and event IDs to cancel queued successors; already executing operations may still finish.")
             active_tools = self._active_tool_specs(agent_cfg)

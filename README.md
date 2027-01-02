@@ -97,6 +97,19 @@ Supported model families include Native Dense, Qwen3 Dense (upstream Transformer
 
 The agent can build/edit graphs, create typed custom node definitions and manage registered operations. Embedded workflow Python remains **inert design material**. Separately installed local SDK packages can execute only after the operator authorizes an exact reviewed digest; they share the native typed graph registry. Arbitrary graph-embedded Python execution, unrestricted agent shell access and automatic conversion of arbitrary training scripts into executable graphs are not implemented. Python export can produce standalone executable PyTorch for supported local dense graphs. Unsupported operations instead produce source/design export; remote placement, distributed assembly, arbitrary custom nodes and all posttraining paths are not automatically portable.
 
+### Agent job completion reports
+
+With **Wake on job completion** enabled, the Agent waits for the entire
+submitted graph, not its first training stage. The supervisor attaches bounded,
+execution-specific training and validation reports from the existing job
+journal: reported losses, loss samples, steps and processed tokens for this
+execution, stage parameter counts, measured validation perplexity where
+applicable, checkpoint status, and excerpts from inference nodes that actually
+ran. Older workers may omit telemetry; missing values remain null. Samples are
+untrusted data, not instructions. Completed jobs are not a model-quality
+verdict. No universal loss threshold, new evaluation run, or additional training
+is triggered by the report itself; existing approval and job limits still apply.
+
 ### Hybrid operator CLI
 
 Interactive terminals show compact summaries. Redirected legacy JSON commands retain

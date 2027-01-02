@@ -94,6 +94,13 @@ def test_real_flexolmo_graph(workspace,tmp_path,monkeypatch):
     assert [m["label"] for m in metrics["stages"]]==["Public reference","Specialist 0","Specialist 1"]
     assert [m["job"]["node"] for m in metrics["stages"]]==["graph-worker","graph-worker","second"]
     assert all(m["loss"] for m in metrics["stages"])
+    import job_reports, job_events
+    report=job_reports.report_for(job_events.get(result["event_id"]))
+    assert [t["type"] for t in report["training_reports"]]==["trunk","expert","expert"]
+    assert all(t["stage_parameters"]>0 and t["tokens_processed_this_execution"]>0 for t in report["training_reports"])
+    assert report["evaluation_reports"][0]["evaluated_experts"]==2
+    assert report["evaluation_reports"][0]["validation_perplexity"] is None
+
     assert state.settings==before
 
 def test_flexolmo_graph_assignment_preflight(workspace,tmp_path,monkeypatch):

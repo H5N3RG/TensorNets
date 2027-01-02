@@ -102,6 +102,12 @@ def test_real_posttraining_graph(tmp_path,monkeypatch,objective,update):
         assert metrics['validation'][0]==pytest.approx([0,result['before_loss']])
         assert metrics['validation'][-1]==pytest.approx([job['steps'],result['after_loss']])
         assert metrics['memory']==[]
+        import job_reports
+        summary=job_reports.report_for(receipt)['training_reports'][0]
+        assert summary['validation_loss']==pytest.approx(result['after_loss'])
+        assert summary['tokens_processed_this_execution']>0
+        assert summary['stage_parameters']>=result['trainable_parameters']
+
         if update=='lora':
             assert result['trainable_parameters']<core.count_parameters(t)['total']
             composed=row['node_results']['compose']['outputs']['artifact']['run_id']
