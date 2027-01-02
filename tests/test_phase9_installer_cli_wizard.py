@@ -203,6 +203,7 @@ class SetupShRootlessInstallerTest(unittest.TestCase):
                     "--config-dir", str(cfg_dir),
                     "--no-install",
                     "--no-systemd",
+                    "--no-path",
                     "--non-interactive",
                 ],
                 cwd=ROOT,
@@ -763,7 +764,7 @@ class TnsUpdateTest(unittest.TestCase):
         env = {**os.environ, **GIT_ENV, "PYTHON": PY, "XDG_CONFIG_HOME": str(self.base / "xdg")}
         r = subprocess.run(
             ["bash", "setup.sh", "--prefix", str(prefix), "--bin-dir", str(bin_dir), "--config-dir", str(cfg_dir),
-             "--no-install", "--no-systemd", "--non-interactive"],
+             "--no-install", "--no-systemd", "--no-path", "--non-interactive"],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -948,7 +949,7 @@ class TnsUpdateTest(unittest.TestCase):
         env = {**os.environ, **GIT_ENV, "PYTHON": PY, "XDG_CONFIG_HOME": str(self.base / "xdg")}
         setup = subprocess.run(
             ["bash", "setup.sh", "--prefix", str(fresh), "--bin-dir", str(self.base / "fresh_bin"),
-             "--config-dir", str(self.base / "fresh_config"), "--no-install", "--no-systemd", "--non-interactive"],
+             "--config-dir", str(self.base / "fresh_config"), "--no-install", "--no-systemd", "--no-path", "--non-interactive"],
             cwd=self.src, env=env, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)

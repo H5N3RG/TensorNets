@@ -22,6 +22,7 @@ dev_mode=0
 non_interactive=0
 dry_run=0
 no_systemd=0
+no_path=0
 skip_wizard=0
 uninstall_mode=0
 installer_mode=0
@@ -63,6 +64,7 @@ Rootless Installer Options:
   --non-interactive     Run without interactive prompts (implies --skip-wizard)
   --dry-run             Run hardware audit and print exact install plan without modifying disk
   --no-systemd          Skip installing ~/.config/systemd/user/tensornets.service
+  --no-path             Do not modify user shell startup files
   --skip-wizard         Do not launch 'tns init' after installation
   --uninstall           Remove the tns CLI shim and user systemd service (use --prefix to also remove app dir)
   -h, --help            Show this help message
@@ -100,6 +102,7 @@ while (($#)); do
     --non-interactive) non_interactive=1; skip_wizard=1; shift;;
     --dry-run) dry_run=1; installer_mode=1; shift;;
     --no-systemd) no_systemd=1; installer_mode=1; shift;;
+    --no-path) no_path=1; shift;;
     --skip-wizard) skip_wizard=1; installer_mode=1; shift;;
     --uninstall) uninstall_mode=1; installer_mode=1; shift;;
     # Legacy flags
@@ -295,6 +298,8 @@ if ((dry_run)); then
   echo "  Install prefix   : $PREFIX"
   echo "  Config directory : $CONFIG_DIR"
   echo "  CLI shim         : $BIN_DIR/tns"
+  if ((no_path)); then path_plan="disabled (--no-path)"; else path_plan="configure user shell startup files when supported"; fi
+  echo "  Shell PATH       : $path_plan"
   echo "  Python venv      : $app_dir/.venv (runtime=$runtime_python, repair=$repair_venv, rollback=$rollback_venv, no_install=$no_install)"
   echo "  Selected backend : $selected_backend (requested: $backend, recommended: $recommended_backend)"
   echo "  Systemd user unit: $systemd_plan"
@@ -462,15 +467,83 @@ EOF
   fi
 fi
 
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *)
-    echo ""
-    echo "NOTE: $BIN_DIR is not currently in your PATH."
-    echo "Add this line to your ~/.bashrc or ~/.zshrc:"
-    echo "  export PATH=\"$BIN_DIR:\$PATH\""
-    ;;
-esac
+# A curl | bash child cannot change its parent shell's environment. Persist a
+# guarded PATH entry for subsequent shells, and print a command for this one.
+# Never source user startup files from the installer or overwrite their contents.
+"$PYTHON" - "$BIN_DIR" "$no_path" <<'PYTHON_PATH_SETUP' || echo "Warning: could not configure the shell PATH; use the full CLI path." >&2
+import os
+import shlex
+import sys
+from pathlib import Path
+
+bin_dir = str(Path(sys.argv[1]).absolute())
+shell = Path(os.environ.get("SHELL") or "bash").name
+home = Path.home()
+if ":" in bin_dir or "\n" in bin_dir or "\r" in bin_dir:
+    print("Warning: CLI directory cannot be added to PATH safely; use its full path.", file=sys.stderr)
+    sys.exit(0)
+
+quoted = shlex.quote(bin_dir)
+posix_command = f'export PATH={quoted}${{PATH:+:$PATH}}'
+if shell == "fish":
+    # fish single quotes support only backslash and escaped single quote.
+    quoted = "'" + bin_dir.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    command = f"set -gx PATH {quoted} $PATH"
+    body = f"if not contains -- {quoted} $PATH\n    {command}\nend"
+    files = [Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "fish/conf.d/tensornets-path.fish"]
+elif shell == "bash":
+    # Bash reads only the first existing login profile; interactive non-login
+    # shells read .bashrc. Guards prevent a duplicate entry if one sources the other.
+    login = next((home / name for name in (".bash_profile", ".bash_login", ".profile")
+                  if (home / name).is_file()), home / ".profile")
+    files = [home / ".bashrc", login]
+    command = posix_command
+elif shell == "zsh":
+    zdot = Path(os.environ.get("ZDOTDIR") or home)
+    files = [zdot / ".zshrc", zdot / ".zprofile"]
+    command = posix_command
+elif shell in ("sh", "dash", "ksh", "ash"):
+    files = [home / ".profile"]
+    command = posix_command
+else:
+    files = []
+    command = None
+
+if shell != "fish" and command:
+    body = f'case ":${{PATH-}}:" in\n    *:{quoted}:*) ;;\n    *) {command} ;;\nesac'
+
+configured = False
+if sys.argv[2] == "0":
+    if not files:
+        print(f"Note: automatic PATH configuration is not supported for {shell}.")
+    else:
+        block = ("# >>> TensorNets PATH >>>\n" + body + "\n# <<< TensorNets PATH <<<\n").encode("utf-8")
+        for file in files:
+            try:
+                current = file.read_bytes() if file.exists() else b""
+                if block in current:
+                    print(f"CLI PATH already configured: {file}")
+                    configured = True
+                    continue
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open("ab") as fh:
+                    if current:
+                        fh.write(b"\n" if current.endswith(b"\n") else b"\n\n")
+                    fh.write(block)
+                print(f"Configured CLI PATH: {file}")
+                configured = True
+            except OSError as exc:
+                print(f"Warning: could not configure PATH in {file}: {exc}", file=sys.stderr)
+else:
+    print("Shell PATH configuration skipped (--no-path).")
+
+if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
+    if command:
+        print("Open a new terminal to use tns, or run this in the current shell:"
+              if configured else "To use tns in the current shell, run:")
+        print(f"  {command}")
+    print(f"You can also run {shlex.quote(bin_dir + '/tns')} directly.")
+PYTHON_PATH_SETUP
 
 echo ""
 echo "TensorNets installation complete!"

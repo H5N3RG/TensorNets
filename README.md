@@ -19,6 +19,8 @@ Install on Linux in one command (review [install.sh](install.sh) first if you pr
 curl -fsSL https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh | bash
 ```
 
+The installer adds the CLI directory to supported user shell startup files (Bash, Zsh, Fish and POSIX shells), without duplicating entries. Open a new terminal after installation, or run the PATH command printed by the installer to use `tns` immediately in the current shell. Use `--no-path` to leave shell startup files unchanged.
+
 Then start TensorNets and check its status:
 
 ```bash
