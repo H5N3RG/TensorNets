@@ -290,8 +290,8 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Graph','custom-nodes':'Custom nodes'};
-const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',training:'Compatibility editor for existing direct training configurations. Create new training workflows in Graph.',posttraining:'Compatibility editor for direct posttraining. New workflows use the corresponding Graph nodes.'};
+const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Python workflows'};
+const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',training:'Compatibility editor for existing direct training configurations. Create new training programs in Python workflows.',posttraining:'Compatibility editor for direct posttraining. New workflows use ordinary Python.'};
 let userNavigated=false,initialRoleRouted=false;
 let settingsView='providers';
 function showSettingsView(view){
@@ -348,7 +348,6 @@ function page(p) {
 if(p==='training'){loadTraining().catch(e=>archStatus(e.message,true));loadDataPanel().catch(e=>$('data-save-status').textContent=e.message);}
 if(p==='data'){loadDatasetLibrary().catch(e=>$('data-library-message').textContent=e.message);loadCorpusBuilds().catch(()=>{});loadPreparation().catch(()=>{});}if(p==='settings'){showSettingsView(settingsView);$('settings-status').textContent='';loadAgentConfig().catch(e=>$('settings-status').textContent=e.message);window.NodeTorch?.refresh(true).catch(()=>{});}
   if(p==='graph')window.NodeTorch?.open().catch(e=>$('graph-status').textContent=e.message);
-  if(p==='custom-nodes')loadCustomNodes().catch(e=>customStatus(e.message));
   if(p==='inference'){renderGalleryLibrary();loadInferenceCatalog(false).catch(()=>{});loadModelImports().catch(e=>$('model-import-status').textContent=e.message);}
   if(p==='posttraining')loadPosttraining().catch(e=>$('post-status').textContent=e.message);
   requestAnimationFrame(refreshVisibleTileGrids)
@@ -1456,7 +1455,7 @@ function jobTitle(j){
   if(j.kind==='corpus')return 'Corpus acquisition';
   if(j.kind==='preprocessing')return j.type==='posttraining_data'?'Posttraining data preparation':'Data preparation';
   if(j.type==='posttrain')return 'Posttraining';
-  if(j.kind==='graph')return 'Graph workflow';
+  if(j.kind==='python')return 'Python workflow';
   if(j.kind==='pipeline')return j.experts_only?'Expert pipeline':'Training pipeline';
   if(j.kind==='merge')return j.dense?'Evaluate & export':'Evaluate & merge';
   if(j.type==='expert')return 'Expert '+j.slot;
@@ -3369,7 +3368,7 @@ $('data-library-list').onclick=async e=>{
   renderDatasetLibrary();$('data-library-detail').hidden=false;$('data-library-empty').hidden=true;
   $('data-library-title').textContent=datasetLabel(x);
   $('data-library-reference').value=x.ref;$('data-library-graph-badge').textContent=x.kind==='prepared'&&!x.complete?'Partial acquisition':'DatasetRef';
-  $('data-library-graph').disabled=false;$('data-library-graph').title='Add an exact Original Dataset Library source to the current graph';
+  $('data-library-graph').disabled=false;$('data-library-graph').title='Copy the exact dataset reference';
   $('data-library-prepare').disabled=x.kind==='shards';$('data-library-prepare').title=x.kind==='shards'?'This dataset already contains token shards':'';
   $('data-library-preview-empty').hidden=false;
   $('data-library-meta').textContent=[datasetMeta(x),x.ref,x.description,x.source].filter(Boolean).join(' · ');
@@ -3387,7 +3386,7 @@ $('data-library-prepare').onclick=()=>{
   $('prep-pipeline').value='library';$('prep-ref').value=librarySelected;prepModeChanged();showDataView('preparation');
 };
 $('data-library-graph').onclick=async()=>{
-  try{await window.NodeTorch.addDataset({ref:librarySelected})}catch(e){$('data-library-message').textContent=e.message}
+  try{await navigator.clipboard.writeText(librarySelected);$('data-library-message').textContent='Dataset reference copied.'}catch(e){$('data-library-message').textContent=e.message}
 };
 
 // ---- Training Configuration: dataset selection and preprocessing ----
@@ -4872,7 +4871,7 @@ async function loadPreparation(){
     const busy=['queued','running'].includes(r.status);$('prep-cancel').disabled=!busy;$('prep-start').disabled=busy||['already_tokenized','not_ready'].includes(r.status);
     const progress=$('prep-progress');progress.hidden=!r.shards_total;progress.max=Math.max(1,r.shards_total||1);progress.value=r.shards_done||0;
     $('prep-graph').disabled=!library||!['complete','already_tokenized'].includes(r.status);
-    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Graph: the Prepared Dataset Library node loads this exact verified preparation and its tokenizer. Context '+p.context_length+'.'+(p.specialist_count?' Match the FlexOlmo model with '+p.specialist_count+' specialists.':''):'Graph: select the same base model and objective in Prepare Posttraining Data. The original tokenizer is preserved.'}
+    if(library){const p=r.library_recipe||recipe;$('prep-graph-hint').textContent=p.objective==='pretraining'?'Python: use this exact verified preparation and tokenizer. Context '+p.context_length+'.'+(p.specialist_count?' Match the FlexOlmo model with '+p.specialist_count+' specialists.':''):'Use the same base model and objective in the native preparation service. The original tokenizer is preserved.'}
   }catch(e){if(gen!==prepGeneration)return;output.textContent=e.message;$('prep-start').disabled=library;$('prep-cancel').disabled=true;$('prep-graph').disabled=true}
 }
 $('prep-refresh').onclick=()=>{prepBaseLoaded=false;if($('prep-objective').value!=='pretraining')loadPrepBases().catch(()=>{});loadPreparation();loadPrepVariants()};
@@ -4891,7 +4890,7 @@ $('prep-cancel').onclick=async()=>{
   catch(e){$('prep-status').textContent=e.message}
 };
 $('prep-graph').onclick=async()=>{
-  try{await window.NodeTorch.addDataset({... (prepStatus?.library_recipe||prepRecipe()),preparation_id:prepStatus?.status==='complete'?prepStatus.id:null})}catch(e){$('prep-status').textContent=e.message}
+  try{await navigator.clipboard.writeText(prepStatus?.id||'');$('prep-status').textContent='Preparation ID copied.'}catch(e){$('prep-status').textContent=e.message}
 };
 setInterval(()=>{if(!$('page-data').hidden&&dataView==='preparation'){loadPreparation().catch(()=>{});loadPrepVariants().catch(()=>{})}},5000);
 
@@ -5021,7 +5020,7 @@ function boardView(name){
   if(name==='offers')loadBoardWorkflows();
 }
 document.querySelectorAll('[data-network-view]').forEach(x=>x.addEventListener('click',()=>boardView(x.dataset.networkView)));
-function boardReqHtml(rows){return (rows||[]).map(r=>'<p class="small"><b>'+esc(r.architecture)+'</b> · '+esc(Number(r.parameters).toLocaleString())+' parameters · Context '+esc(r.context)+' · Batch '+esc(r.batch_size)+' · Steps '+esc(r.steps)+' · Coordinator precision '+esc(r.precision)+(r.specialists?' · '+esc(r.specialists)+' specialists':'')+' · '+esc((r.weight_bytes_lower_bound/1024**3).toFixed(3))+' GiB full-model 16-bit weights (lower bound, not GPU fit)</p>').join('')}
+function boardReqHtml(rows){return (rows||[]).map(r=>'<p class="small muted">'+esc(r.kind)+' · '+esc(r.placement)+' · requirements '+esc(r.requirements)+'</p>').join('')}
 function boardButton(action,id,label,cls='subtle'){return '<button type="button" class="'+cls+'" data-board-action="'+esc(action)+'" data-board-id="'+esc(id)+'">'+esc(label)+'</button>'}
 function renderBoard(){
   const s=boardState||{},b=s.board||s.host||{},m=b.member||{},roles=m.roles||[],offers=b.offers||[],apps=b.applications||[];
@@ -5034,7 +5033,7 @@ function renderBoard(){
   $('board-local-capabilities').textContent='Local hardware report: '+[s.local_capabilities?.backend,s.local_capabilities?.ram_gb!=null?s.local_capabilities.ram_gb+' GiB RAM':'',s.local_capabilities?.vram_gb!=null?s.local_capabilities.vram_gb+' GiB VRAM':''].filter(Boolean).join(' · ');
   $('board-publish').disabled=!roles.includes('coordinator')||!!s.error;
   $('board-preview').disabled=!(s.local_allowed_roles||[]).includes('coordinator');
-  const q=$('board-offer-filter').value.toLowerCase(),visible=offers.filter(o=>[o.title,o.coordinator,...(o.requirements||[]).map(r=>r.architecture)].some(x=>String(x).toLowerCase().includes(q)));
+  const q=$('board-offer-filter').value.toLowerCase(),visible=offers.filter(o=>[o.title,o.coordinator,...(o.requirements||[]).map(r=>r.kind)].some(x=>String(x).toLowerCase().includes(q)));
   setHtmlIfChanged($('board-offers'),visible.length?visible.map(o=>{
     const mine=o.owner===m.id,applied=apps.some(a=>a.offer_id===o.id&&a.worker===m.id);
     return '<div class="board-entry"><h4>'+esc(o.title)+' <span class="pill '+(o.open?'good':'')+'">'+esc(o.open?'Open':o.status==='open'?'Unavailable':o.status)+'</span></h4><p>'+esc(o.coordinator)+' · '+esc(o.accepted)+' / '+esc(o.slots)+' accepted · until '+esc(new Date(o.expires_at*1000).toLocaleString())+'</p><p class="small muted">Revision '+esc(o.revision.slice(0,12))+'</p>'+boardReqHtml(o.requirements)+'<div class="controls">'+(mine&&o.status==='open'?boardButton('withdraw',o.id,'Withdraw offer','subtle danger-action'):!mine&&!applied&&o.open&&o.accepted<o.slots&&roles.includes('worker')?boardButton('apply',o.id,'Apply','primary'):'')+'</div></div>'
@@ -5066,7 +5065,7 @@ async function loadBoardWorkflows(){
   const selector=$('board-workflow');
   if(lastState?.roles&&!lastState.roles.coordinator){boardWorkflows=[];selector.replaceChildren();return}
   try{
-    const data=await api('/api/graph?view=status');boardWorkflows=data.workflows||[];
+    const data=await api('/api/workflows?view=list');boardWorkflows=data.projects||[];
     const previous=selector.value;
     setHtmlIfChanged(selector,boardWorkflows.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+' · '+esc(x.revision.slice(0,12))+'</option>').join(''));
     if(boardWorkflows.some(x=>x.id===previous))selector.value=previous;
@@ -5087,7 +5086,7 @@ $('board-publish-form').onsubmit=async e=>{
   e.preventDefault();try{
     const graph=selectedBoardGraph(),preview=await api('/api/network/board',{action:'preview',...graph});
     $('board-requirements').innerHTML=boardReqHtml(preview.requirements);
-    if(!confirm('Publish the selected saved graph’s workload metadata and public title? This does not start training.'))return;
+    if(!confirm('Publish the selected Python project revision and public title? This does not start training.'))return;
     await boardWrite({action:'publish',...graph,title:$('board-title').value,slots:Number($('board-slots').value),ttl_hours:Number($('board-hours').value)});
   }catch(e){$('board-message').textContent=e.message}
 };
@@ -5106,153 +5105,15 @@ $('page-network').addEventListener('click',e=>{
 setInterval(()=>{if(!$('page-network').hidden&&!document.hidden)loadBoard()},10000);
 
 
-// Local custom-node development. Metadata and editable source are inert;
-// operator approval is distinct from agent-accessible development actions.
-let customSelected=null,customDirty=false,customBusy=false;
-function customStatus(text){$('custom-status').textContent=text||''}
-function customAllowDiscard(){return !customDirty||confirm('Discard unsaved custom-node edits?')}
-function showCustomNode(row){
-  customSelected=row;customDirty=false;
-  $('custom-editor').hidden=!row;$('custom-empty').hidden=!!row;$('custom-preview').hidden=!row;
-  if(!row)return;
-  $('custom-title').textContent=row.package;
-  $('custom-trust-status').textContent=row.ready?'Trusted · ready':row.trusted?'Trusted · dependencies missing':row.review_declined?'Revoked':'Not trusted';
-  $('custom-validation').textContent=row.error||('SDK manifest valid · version '+row.manifest.version+(row.missing_dependencies?.length?' · missing: '+row.missing_dependencies.join(', '):''));
-  $('custom-contract-preview').textContent=row.manifest?JSON.stringify({role:row.manifest.role,inputs:row.manifest.inputs,outputs:row.manifest.outputs,parameters:row.manifest.parameters,dependencies:row.manifest.dependencies,planner:row.manifest.planner},null,2):'Invalid contract';
-  $('custom-test').disabled=!row.ready||row.graph_example;
-  $('custom-export').disabled=!!row.error;
-  $('custom-source').value=row.files[$('custom-file').value]||'';
-  $('custom-trust-command').value=row.error?'Fix validation errors first':'tns approve '+row.package;
-  $('custom-revoke-command').value='tns custom-node revoke '+row.package;
-  updateCustomApprovals();
-  $('custom-test-result').textContent=row.graph_example?'Run this example in Graph with real reference inputs.':'';
-}
-async function loadCustomNodes(){
-  if(customBusy)return;
-  const r=await api('/api/custom-nodes');
-  if(customSelected&&!customDirty&&!(r.packages||[]).some(x=>x.package===customSelected.package))showCustomNode(null);
-  const box=$('custom-list');box.replaceChildren();
-  for(const entry of r.packages||[]){
-    const b=document.createElement('button');b.type='button';b.className='custom-package-row';
-    b.textContent=entry.package+' · '+(entry.manifest?.version||'Draft')+' · '+(entry.ready?'Trusted':entry.error?'Invalid draft':'Not ready');
-    b.setAttribute('aria-pressed',String(customSelected?.package===entry.package));
-    b.addEventListener('click',async()=>{
-      if(customBusy||!customAllowDiscard())return;
-      try{showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(entry.package)));customStatus('');await loadCustomNodes()}catch(e){customStatus(e.message)}
-    });box.append(b);
-  }
-  if(!(r.packages||[]).length){const p=document.createElement('p');p.className='small muted';p.textContent='No local packages yet.';box.append(p)}
-}
-$('custom-file').addEventListener('change',()=>{
-  if(!customSelected)return;
-  if(!customAllowDiscard()){$('custom-file').value=$('custom-file').dataset.last||'node.py';return}
-  $('custom-file').dataset.last=$('custom-file').value;
-  $('custom-source').value=customSelected.files[$('custom-file').value]||'';customDirty=false;
-  $('custom-test').disabled=!customSelected.ready||customSelected.graph_example;
-  $('custom-export').disabled=!!customSelected.error;updateCustomApprovals();
-});
-$('custom-source').addEventListener('input',()=>{customDirty=true;$('custom-test').disabled=true;$('custom-export').disabled=true;updateCustomApprovals();customStatus('Unsaved draft')});
-async function customAction(fn){
-  if(customBusy)return;customBusy=true;
-  const controls=['custom-create','custom-save','custom-refresh','custom-test','custom-export','custom-approve','custom-revoke','custom-delete'];
-  controls.forEach(id=>$(id).disabled=true);
-  try{await fn()}catch(e){customStatus(e.message)}finally{
-    customBusy=false;controls.forEach(id=>$(id).disabled=false);
-    $('custom-test').disabled=customDirty||!customSelected?.ready||customSelected?.graph_example;
-    $('custom-export').disabled=customDirty||!customSelected||!!customSelected.error;
-    updateCustomApprovals();await loadCustomNodes().catch(e=>customStatus(e.message));window.refreshOperatorAttention?.();
-  }
-}
-$('custom-refresh').addEventListener('click',()=>{if(customAllowDiscard())customAction(async()=>{if(customSelected)showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(customSelected.package)));customStatus('Refreshed')})});
-$('custom-create').addEventListener('click',()=>{if(customAllowDiscard())customAction(async()=>{
-  showCustomNode(await api('/api/custom-nodes',{action:'scaffold',package:$('custom-package').value.trim(),role:$('custom-role').value}));
-  $('custom-package').value='';customStatus('Scaffold created. Review and approve the exact revision.')
-})});
-$('custom-save').addEventListener('click',()=>customAction(async()=>{
-  if(!customSelected)return;
-  showCustomNode(await api('/api/custom-nodes',{action:'save',package:customSelected.package,file:$('custom-file').value,content:$('custom-source').value,digest:customSelected.digest}));
-  customStatus(customSelected.error?'Draft saved; correct the validation error.':'Saved and validated. Review and approve changed code.')
-}));
-$('custom-test').addEventListener('click',()=>customAction(async()=>{
-  if(!customSelected?.ready)return;
-  $('custom-test-result').textContent='Running approved example…';
-  try{const result=await api('/api/custom-nodes',{action:'test',package:customSelected.package,digest:customSelected.digest});
-    $('custom-test-result').textContent=JSON.stringify(result.outputs,null,2);customStatus('Example passed')}catch(e){$('custom-test-result').textContent='Example failed';throw e}
-}));
-
-window.openCustomNodeDevelopment=row=>{if(customAllowDiscard()){page('custom-nodes');showCustomNode(row);loadCustomNodes().catch(e=>customStatus(e.message));customStatus('Native operation forked. Review and approve the package revision.')}};
-
-$('custom-export').addEventListener('click',()=>customAction(async()=>{
-  if(customDirty||!customSelected||customSelected.error)return;
-  const {package:pkg,digest}=customSelected,query=new URLSearchParams({export:'zip',package:pkg,digest});
-  const response=await fetch('/api/custom-nodes?'+query,{headers:{'X-Token':token}});
-  if(!response.ok){const error=await response.json();throw Error(error.error||'Export failed')}
-  const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');
-  a.href=url;a.download=pkg+'-'+digest.slice(0,12)+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
-  customStatus('Exported exact package revision; no trust or application state is included')
-}));
-
-function updateCustomApprovals(){
-  $('custom-approve').disabled=customBusy||customDirty||!customSelected||!!customSelected.error||customSelected.trusted;
-  $('custom-revoke').disabled=customBusy||customDirty||!customSelected?.trusted;
-  $('custom-delete').disabled=customBusy||customDirty||!customSelected?.digest;
-}
-let pendingCustomReview=null;
-const customApprovalRoute='/api/operator/custom-node-approval';
-$('custom-approve').onclick=()=>customAction(async()=>{
-  if(!customSelected||customDirty)return;
-  const {package:pkg,digest}=customSelected;
-  const result=await api(customApprovalRoute,{action:'review',package:pkg,digest});
-  pendingCustomReview={package:pkg,digest,challenge:result.challenge};
-  const review=result.review||result;
-  $('custom-approval-files').textContent=pkg+' · '+(review.version||review.manifest?.version||'')+'\nSHA-256: '+digest+'\n\n'+JSON.stringify(review.review_files||[],null,2);
-  $('custom-approval-dialog').showModal();
-});
-$('custom-approval-cancel').onclick=()=>{$('custom-approval-dialog').close();pendingCustomReview=null};
-$('custom-approval-confirm').onclick=()=>customAction(async()=>{
-  if(!pendingCustomReview)return;
-  const review=pendingCustomReview;pendingCustomReview=null;$('custom-approval-dialog').close();
-  try{await api(customApprovalRoute,{action:'approve',...review,reviewed:true});customStatus('Package revision approved');}
-  finally{showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(review.package)));window.NodeTorch?.refresh(true).catch(()=>{})}
-});
-$('custom-revoke').onclick=()=>customAction(async()=>{
-  if(!customSelected?.trusted)return;
-  const {package:pkg,digest}=customSelected;
-  await api(customApprovalRoute,{action:'revoke',package:pkg,digest});
-  showCustomNode(await api('/api/custom-nodes?package='+encodeURIComponent(pkg)));customStatus('Approval revoked');window.NodeTorch?.refresh(true).catch(()=>{});
-});
-let pendingCustomDelete=null;
-$('custom-delete').onclick=()=>customAction(async()=>{
-  if(!customSelected?.digest||customDirty)return;
-  const {package:pkg,digest}=customSelected;
-  const result=await api(customApprovalRoute,{action:'delete-preview',package:pkg,digest});
-  pendingCustomDelete={package:pkg,digest,challenge:result.challenge};
-  $('custom-delete-summary').textContent='Permanently remove '+pkg+' and its local execution approval?';
-  const list=$('custom-delete-workflows');list.replaceChildren();
-  for(const workflow of result.workflows||[]){const li=document.createElement('li');li.textContent=workflow.name+' — '+workflow.nodes.map(n=>n.label+' ('+n.id+')').join(', ');list.append(li)}
-  if(!list.children.length){const li=document.createElement('li');li.textContent='No saved workflow references found.';list.append(li)}
-  $('custom-delete-blockers').textContent=(result.blockers||[]).join(' · ');
-  $('custom-delete-confirm').disabled=!!result.blockers?.length;
-  $('custom-delete-dialog').showModal();
-});
-$('custom-delete-cancel').onclick=()=>{$('custom-delete-dialog').close();pendingCustomDelete=null};
-$('custom-delete-confirm').onclick=()=>customAction(async()=>{
-  if(!pendingCustomDelete)return;
-  const reviewed=pendingCustomDelete;pendingCustomDelete=null;$('custom-delete-dialog').close();
-  await api(customApprovalRoute,{action:'delete',...reviewed,confirmed:true});
-  showCustomNode(null);customStatus('Deleted '+reviewed.package+'; saved workflows, data and models preserved.');
-  window.NodeTorch?.refresh(true).catch(()=>{});
-});
 let attentionState={tabs:{},counts:{}},attentionBusy=false;
 function attentionAction(row){
   if(row.tab==='agent'){setAgentDrawer(true);openAgentSession(row.target).catch(()=>{});return}
   page(row.tab);
-  if(row.tab==='custom-nodes'&&customAllowDiscard())api('/api/custom-nodes?package='+encodeURIComponent(row.target)).then(showCustomNode).catch(e=>customStatus(e.message));
-  else if(row.tab==='data'){showDataView(row.kind==='acquisition'?'jobs':'preparation');if(row.kind==='acquisition')api('/api/data/builder').then(r=>{renderCorpusBuilds(r.builds||[]);$('cb-jobs').value=row.target;renderCorpusBuilds(r.builds||[])}).catch(()=>{})}
+  if(row.tab==='data'){showDataView(row.kind==='acquisition'?'jobs':'preparation');if(row.kind==='acquisition')api('/api/data/builder').then(r=>{renderCorpusBuilds(r.builds||[]);$('cb-jobs').value=row.target;renderCorpusBuilds(r.builds||[])}).catch(()=>{})}
   else if(row.tab==='settings')showSettingsView('providers');
   else if(row.tab==='inference'){setGalleryView('library');const panel=$('model-import-panel');if(panel)panel.open=true;loadModelImports().then(()=>{$('model-import-folder').value=row.target}).catch(()=>{});}
   else if(row.tab==='network'){boardView('local');$('radar-pending-list')?.scrollIntoView({block:'center'})}
-  else if(row.tab==='graph'&&row.kind==='preflight')$('graph-preflight')?.click();
+  else if(row.tab==='graph'&&row.kind==='python-approval')window.NodeTorch?.review(row.target).catch(e=>$('graph-status').textContent=e.message);
 }
 function attentionList(box,rows){
   if(!box)return;box.hidden=!rows.length;

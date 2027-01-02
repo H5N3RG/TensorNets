@@ -223,15 +223,15 @@ def start(d=None, *, graph_recipe=None, graph_context=None, base_ref=None, expec
     if tok.sha256()!=product["tokenizer_hash"]:raise ValueError("Prepared tokenizer does not match base")
     if expected_preparation is not None and product["recipe_id"]!=expected_preparation:raise ValueError("Prepared data changed after the graph selected it")
     if base_ref is not None:
-        import server_graph_artifacts
-        server_graph_artifacts.inspect_artifact(base_ref)
+        import model_artifacts
+        model_artifacts.inspect_artifact(base_ref)
     with state.lock:
         if not state.settings["roles"]["coordinator"]:raise ValueError("Coordinator disabled")
         if persisted and load()!=d:raise ValueError("Posttraining configuration changed; retry")
         worker=select_worker(t,d)
         if graph_recipe:
-            import nodetorch_ops
-            if state.nodes[worker].get("protocol",0)<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:raise ValueError("Graph posttraining requires worker protocol 16")
+            import torch_optim
+            if state.nodes[worker].get("protocol",0)<torch_optim.GRAPH_POSTTRAIN_PROTOCOL:raise ValueError("Graph posttraining requires worker protocol 16")
         rid=time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())+"-pt-"+secrets.token_hex(4)
         child=st.run_dir_for(rid)
         child.mkdir(parents=True,exist_ok=False)
@@ -267,13 +267,13 @@ def start(d=None, *, graph_recipe=None, graph_context=None, base_ref=None, expec
               "tokenizer_sha256":tok.sha256(),"token_preparation_id":product["recipe_id"],
               "token_preparation_sha256":corpus_store.hash_file(child/"token-preparation.json")[0],"posttraining":lineage}
         if graph_context is not None:meta["graph_posttraining"]=graph_context
-        if base_ref is not None:server_graph_artifacts.inspect_artifact(base_ref)
+        if base_ref is not None:model_artifacts.inspect_artifact(base_ref)
         corpus_builder.atomic_json(child/"run.json",meta)
         with state.lock:
             if (persisted and load()!=d) or not state.settings["roles"]["coordinator"]:raise ValueError("Configuration changed; retry")
             state.preparing_jobs.pop(key,None)
             if worker_error(worker,t,d):raise ValueError("Selected worker no longer idle and compatible")
-            if graph_recipe and state.nodes[worker].get("protocol",0)<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:raise ValueError("Graph posttraining requires worker protocol 16")
+            if graph_recipe and state.nodes[worker].get("protocol",0)<torch_optim.GRAPH_POSTTRAIN_PROTOCOL:raise ValueError("Graph posttraining requires worker protocol 16")
             jid=f"j-{next(state._job_seq):06d}-{secrets.token_hex(6)}"
             eid=job_events.begin("training",type="posttrain",dense=True,run_id=rid,node=worker,job_id=jid,steps=d["steps"],objective=d["objective"],update=d["update"])
             state.jobs[worker]={"type":"posttrain","slot":None,"run_id":rid,"job_id":jid,"event_id":eid,"steps":d["steps"],

@@ -21,7 +21,7 @@ _CORPUS = ("stored_bytes", "text_mode", "clean_bytes", "target_bytes", "raw_byte
 _RESULTS = ("before_loss","after_loss","trunk_loss", "merged_loss", "baseline_loss", "accepted_experts", "evaluated_experts")
 _FIELDS = ("event_id", "job_id", "type", "kind", "status", "created_at", "finished_at", "run_id",
            "node", "slot", "steps", "dense", "resume", "pipeline_id", "corpus_id", "message",
-           "workflow_id", "total_stages", "completed_stages", "experts", "experts_only", "no_merge",
+           "workflow_id", "revision", "exit_code", "total_stages", "completed_stages", "experts", "experts_only", "no_merge",
            "checkpoint_committed", "preparation_id", "objective","update", *_PROGRESS, *_CORPUS, *_RESULTS)
 
 
@@ -45,8 +45,8 @@ def _live():
                                      "dispatched_experts": dict(pipe.get("dispatched_experts", {}))}
         if server_state.merge_running and server_state.merge_event_id:
             live[server_state.merge_event_id] = {"status": "running", "phase": server_state.result.get("status")}
-        import server_graph_runtime
-    live.update(server_graph_runtime.live_receipts())
+        import server_workflows
+    live.update(server_workflows.live_receipts())
     return live
 
 

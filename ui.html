@@ -30,7 +30,7 @@
   </g>
 </svg></div><div class="brand-label"><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div>
 <button type="button" id="sidebar-toggle" aria-label="Collapse navigation" aria-expanded="true" aria-controls="primary-navigation" title="Collapse navigation"><span aria-hidden="true">«</span></button></div>
-<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span><span class="nav-badge" data-attention-tab="graph" hidden>0</span></button><button id="graph-library-toggle" class="graph-library-toggle" type="button" aria-controls="graph-palette" aria-expanded="false" aria-label="Node library" title="Node library"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Node library</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="graph-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="graph-workflow-drawer" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" data-attention-tab="network" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span><span class="nav-badge" data-attention-tab="data" hidden>0</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span><span class="nav-badge" data-attention-tab="inference" hidden>0</span></button><button data-page="custom-nodes" aria-label="Custom nodes" title="Custom nodes"><span class="nav-icon" aria-hidden="true">⌘</span><span class="nav-label">Custom nodes</span><span class="nav-badge" data-attention-tab="custom-nodes" hidden>0</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span><span class="nav-badge" data-attention-tab="settings" hidden>0</span></button></nav>
+<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Python workflows" title="Python workflows" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Python workflows</span><span class="nav-badge" data-attention-tab="graph" hidden>0</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" data-attention-tab="network" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span><span class="nav-badge" data-attention-tab="data" hidden>0</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span><span class="nav-badge" data-attention-tab="inference" hidden>0</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span><span class="nav-badge" data-attention-tab="settings" hidden>0</span></button></nav>
 <div class="sidebar-tools" role="group" aria-label="Workspace tools">
   <button id="agent-toggle" class="sidebar-command" type="button" aria-controls="agent-drawer" aria-expanded="false" aria-label="Agent" title="Agent"><span class="nav-icon" aria-hidden="true">⚡︎</span><span class="nav-label">Agent</span><span class="nav-badge" data-attention-tab="agent" hidden>0</span></button>
   <button id="log-toggle" class="sidebar-command" type="button" aria-controls="log-drawer" aria-expanded="false" aria-label="Log console" title="Log console"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">Log console</span></button>
@@ -167,7 +167,7 @@
     <p id="node-connect-msg" class="status-text small" role="status"></p>
     <section class="net-subsection" id="network-worker-roster" hidden>
       <div class="net-subhead"><h3>Registered workers</h3><span id="worker-count" class="pill">0 workers</span></div>
-      <p class="small muted">Enable worker resources here. Choose placement and specialist assignments in <button type="button" class="subtle" data-page="graph">Graph</button>.</p>
+      <p class="small muted">Enable worker resources here. Native services use registered Workers; Python programs execute locally in <button type="button" class="subtle" data-page="graph">Python workflows</button>.</p>
       <label id="network-legacy-slot-label" class="small muted" hidden><input type="checkbox" id="network-legacy-slots"> Show classic expert slots</label>
       <div id="nodes" class="worker-list"></div>
     </section>
@@ -356,7 +356,7 @@
         <div class="dataset-pane-title"><h3 id="data-library-title"></h3><span id="data-library-graph-badge" class="pill"></span></div>
         <p id="data-library-meta" class="small muted"></p>
         <label class="field">DatasetRef <input id="data-library-reference" readonly aria-label="DatasetRef"></label>
-        <div class="controls dataset-inspector-actions"><button id="data-library-prepare" type="button" class="primary">Prepare dataset</button><button id="data-library-graph" type="button" class="subtle">Add to Graph</button><button id="data-library-delete" type="button" class="subtle danger-action" hidden>Delete dataset</button></div>
+        <div class="controls dataset-inspector-actions"><button id="data-library-prepare" type="button" class="primary">Prepare dataset</button><button id="data-library-graph" type="button" class="subtle">Copy dataset reference</button><button id="data-library-delete" type="button" class="subtle danger-action" hidden>Delete dataset</button></div>
         <p id="data-library-delete-note" class="small muted"></p>
         <h4>Source preview</h4><p id="data-library-preview-empty" class="small muted">No inline preview is available for this dataset format.</p>
         <pre id="data-library-preview" class="data-library-preview" hidden></pre>
@@ -407,7 +407,7 @@
           <label class="field" id="prep-tokenizer-field">Tokenizer<select id="prep-tokenizer-type"><option value="bpe">BPE</option><option value="byte">Byte</option></select></label>
           <label class="field" id="prep-vocab-field">Vocabulary size<input id="prep-vocab" type="number" min="256" max="1000000" value="8192"></label>
           <label class="field">Context length<input id="prep-context" type="number" min="8" max="32768" value="128"></label>
-          <label class="field" id="prep-specialist-field">FlexOlmo specialist count (0 for Dense)<input id="prep-specialists" type="number" min="0" max="64" step="1" value="0"><span class="small muted">For FlexOlmo, match the graph model’s specialist count. Preparation creates the reference-training data shard and each specialist’s data shard.</span></label>
+          <label class="field" id="prep-specialist-field">FlexOlmo specialist count (0 for Dense)<input id="prep-specialists" type="number" min="0" max="64" step="1" value="0"><span class="small muted">For FlexOlmo, match the desired model’s specialist count. Preparation creates the reference-training data shard and each specialist’s data shard.</span></label>
           <label class="field">Token budget<input id="prep-token-budget" type="number" min="1024" step="1" value="80000000"></label>
           <label class="field" id="prep-budget-mode-field">Budget behavior<select id="prep-budget-mode"><option value="up_to">Up to budget (use available valid tokens)</option><option value="exact">Require exact budget</option></select></label>
           <label class="field">Validation fraction<input id="prep-validation" type="number" min="0.01" max="0.95" step="0.01" value="0.05"></label>
@@ -420,12 +420,12 @@
         <div class="field"><label><input id="prep-pool-enabled" type="checkbox"> Use explicit Worker Pool</label><div id="prep-pool" class="dataset-worker-pool" role="group" aria-label="Preparation Worker Pool" hidden></div></div>
         <label><input id="prep-dedup" type="checkbox"> Optional exact document deduplication (skip if provider already filtered)</label>
       </div>
-      <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" id="prep-go-config" data-page="training" hidden>Pretraining Configuration</button><button id="prep-graph" type="button" class="subtle" hidden>Add recipe to Graph</button></div>
+      <div class="controls"><button id="prep-start" class="primary" type="button">Prepare token shards</button><button id="prep-cancel" type="button" disabled>Cancel preparation</button><button type="button" class="subtle" id="prep-go-config" data-page="training" hidden>Pretraining Configuration</button><button id="prep-graph" type="button" class="subtle" hidden>Copy preparation ID</button></div>
     </div>
     <div class="dataset-pane">
       <h3>Preparation status</h3><p class="small status-text" id="prep-status" role="status">Select a dataset and recipe.</p>
       <progress id="prep-progress" max="1" value="0" hidden></progress>
-      <p class="small muted" id="prep-graph-hint">A completed recipe can be loaded in Graph as one exact prepared dataset and tokenizer.</p>
+      <p class="small muted" id="prep-graph-hint">A completed recipe can be referenced by ordinary Python or the native training services.</p>
       <div class="dataset-section-divider"><h3>Saved recipes for this dataset</h3><div id="prep-variants" class="data-source-list" aria-label="Saved preparation recipes"><p class="small muted">No dataset selected.</p></div></div>
     </div>
   </div>
@@ -773,47 +773,7 @@
   </div>
 </div>
 </section>
-<section class="page" id="page-custom-nodes" hidden>
-<div class="dataset-workspace custom-node-workspace" aria-label="Custom node development">
-  <header class="dataset-workspace-header"><div><h2>Custom node development</h2><p class="small muted">Local Python extensions · SDK v2 · typed references and native services</p></div><button id="custom-refresh" type="button" class="subtle">Refresh</button></header>
-  <div class="dataset-workspace-status"><span id="custom-status" class="small status-text" role="status"></span></div>
-  <div class="dataset-view dataset-split">
-    <div class="dataset-pane dataset-index">
-      <div class="dataset-pane-title"><h3>Installed packages</h3></div>
-      <p class="small muted">Each package lives in <code>custom_nodes/</code> and survives normal updates.</p>
-      <div id="custom-list"></div>
-      <div class="dataset-section-divider"><h3>New package</h3>
-        <label class="field">Package ID<input id="custom-package" placeholder="my-custom-node"></label>
-        <label class="field">Role<select id="custom-role"><option value="init">Source</option><option value="operation" selected>Operation</option><option value="exit">Output</option></select></label>
-        <button id="custom-create" type="button" class="primary">Create scaffold</button>
-      </div>
-    </div>
-    <div class="dataset-pane">
-      <p id="custom-empty" class="muted">Select or create a package to edit its manifest, Python code and test fixture.</p>
-      <div id="custom-editor" hidden>
-        <div class="dataset-pane-title"><h3 id="custom-title"></h3><span class="pill" id="custom-trust-status"></span></div>
-        <div class="controls"><label class="field">File<select id="custom-file"><option>node.py</option><option>manifest.json</option><option>example.json</option></select></label></div>
-        <label class="field">Source<textarea id="custom-source" rows="18" spellcheck="false" aria-label="Custom node source"></textarea></label>
-        <div class="controls"><button id="custom-save" type="button" class="primary">Save and validate</button><button id="custom-test" type="button" disabled>Run example</button><button id="custom-export" type="button" disabled>Export source ZIP</button><button id="custom-delete" type="button" class="danger" title="Delete this local package">🗑 Delete package</button></div>
-      </div>
-    </div>
-    <div class="dataset-pane" id="custom-preview" hidden>
-      <h3>Contract &amp; validation</h3>
-      <p id="custom-validation" class="small muted"></p>
-      <pre id="custom-contract-preview" class="small"></pre>
-      <h3>Example result</h3>
-      <pre id="custom-test-result" class="small"></pre>
-      <div class="dataset-section-divider"><h3>Local trust</h3>
-          <p>Review the package locally before granting its exact digest permission to execute. Approved code has the same OS permissions as the TensorNets user; subprocess execution is not a security sandbox. Imported workflows cannot grant trust, and edits invalidate approval.</p>
-          <div class="controls"><button id="custom-approve" type="button" class="primary">Review &amp; approve</button><button id="custom-revoke" type="button">Revoke approval</button></div><label class="field">Quick terminal alternative<input id="custom-trust-command" readonly></label>
-          <label class="field">Terminal revoke<input id="custom-revoke-command" readonly></label>
-          <dialog id="custom-delete-dialog"><h3>Delete custom node package?</h3><p id="custom-delete-summary"></p><p>Models, training data and saved workflows will be preserved. Any affected pinned node will be unavailable until you replace or reinstall and approve it.</p><ul id="custom-delete-workflows"></ul><p id="custom-delete-blockers" class="status-text"></p><div class="controls"><button id="custom-delete-cancel" type="button">Cancel</button><button id="custom-delete-confirm" type="button" class="danger">Delete package</button></div></dialog><dialog id="custom-approval-dialog"><h3>Review package revision</h3><p>Only approve code you have reviewed and trust. It executes with the TensorNets user’s OS permissions, not in a security sandbox.</p><pre id="custom-approval-files"></pre><div class="controls"><button id="custom-approval-cancel" type="button">Cancel</button><button id="custom-approval-confirm" type="button" class="primary">Approve exact revision</button></div></dialog><p class="small muted">Install additional dependencies explicitly in your application environment. Reload after trust or dependency changes; trusted packages appear in the existing Graph Node library.</p>
-          <button type="button" class="subtle" data-page="graph">Return to Graph</button>
-      </div>
-    </div>
-  </div>
-</div>
-</section>
+
 <section class="page" id="page-settings" hidden>
 <div class="dataset-workspace settings-workspace" aria-label="Settings workspace">
   <header class="dataset-workspace-header">
@@ -983,12 +943,12 @@
   </div>
   <div class="dataset-view dataset-pane" data-settings-panel="workspace" hidden>
 <article id="workspace-tools-card">
-  <div class="cardhead"><div><h2>Workspace tools</h2><p class="small muted">Graph is the standard workspace for new pipelines. Manage historical jobs and retained direct-training compatibility tools.</p></div><span class="pill good">Graph standard</span></div>
+  <div class="cardhead"><div><h2>Workspace tools</h2><p class="small muted">Python workflows are the standard workspace for new training programs. Manage historical jobs and retained direct-training compatibility tools.</p></div><span class="pill good">Python standard</span></div>
   <div class="workspace-tool-list">
     <button type="button" class="workspace-tool" data-page="overview"><span class="workspace-tool-icon" aria-hidden="true">▦</span><span><strong>Jobs &amp; saved runs</strong><span>Inspect all receipts, manage previous runs and clear history.</span></span><span aria-hidden="true">›</span></button>
   </div>
   <details class="advanced" id="classic-training-tools"><summary>Classic pipeline editors</summary>
-    <p class="small muted">Compatibility tools for existing direct-training configurations. Build new pretraining and posttraining pipelines in Graph instead.</p>
+    <p class="small muted">Compatibility tools for existing direct-training configurations. Build new training programs in Python workflows instead.</p>
     <div class="controls">
       <button type="button" class="subtle" data-page="training">Classic pretraining</button>
       <button type="button" class="subtle" data-page="posttraining">Classic posttraining</button>
@@ -1000,82 +960,41 @@
 </div>
 </section>
 <section class="page" id="page-graph">
-  <div class="graph-editor">
-    <aside id="graph-palette" class="graph-palette graph-library-drawer" aria-label="Node library" aria-hidden="true" inert>
-      <div class="graph-library-head"><h3>Node library</h3><button type="button" id="graph-palette-close" class="subtle" aria-label="Close library">×</button></div>
-      <div class="graph-library-body">
-      <input id="graph-search" type="search" placeholder="Search nodes" aria-label="Search nodes">
-      <div id="graph-palette-list"></div>
-      <button id="graph-create-def" type="button" class="subtle">Generate from Python</button>
-      <div id="graph-definition-form" hidden>
-        <label>Definition ID<input id="graph-definition-id" type="text" placeholder="e.g. train_model"></label>
-        <label>Entrypoint (optional)<input id="graph-definition-entry" type="text" placeholder="Function name"></label>
-        <label>Python source<textarea id="graph-definition-code" rows="8" placeholder="def operation(model: Model, steps=100) -&gt; Model:&#10;    return model"></textarea></label>
-        <button id="graph-definition-generate" type="button" class="primary">Generate node type</button>
-        <p id="graph-definition-status" class="small muted" role="status"></p>
+  <div class="python-workspace">
+    <div class="python-toolbar">
+      <select id="python-project" aria-label="Python project"></select>
+      <button id="python-new" type="button" class="subtle">+ Project</button><button id="python-qwen" type="button" class="subtle">Qwen3 example</button>
+      <button id="python-clone" type="button" class="subtle">Duplicate</button>
+      <button id="python-export" type="button" class="subtle">Export source</button>
+      <button id="python-delete" type="button" class="subtle danger-action">Remove project</button>
+      <button id="python-editor-toggle" type="button" class="subtle">Code</button>
+      <button id="python-preflight" type="button" class="subtle">Preflight</button>
+      <button id="python-run" type="button" class="primary">▶ Run</button>
+      <button id="python-review" type="button" class="primary" hidden>Review execution</button>
+      <button id="python-stop" type="button" class="danger" hidden>Stop</button><button id="python-jobs" type="button" class="subtle">Jobs</button>
+    </div>
+    <div id="graph-status" class="small status-text" role="status">Loading Python projects…</div>
+    <div class="python-layout">
+      <div id="python-editor" class="python-editor">
+        <div class="python-filebar"><select id="python-file" aria-label="Python file"></select><button id="python-add-file" class="subtle" type="button">+ File</button><button type="button" id="python-import-source" class="subtle">Import .py</button><input id="python-import-file" type="file" accept=".py,text/x-python" hidden><button id="python-save" class="primary" type="button">Save</button></div>
+        <textarea id="python-source" spellcheck="false" aria-label="Python source" placeholder="import torch"></textarea>
+        <span class="small muted">Python is the source of truth. No node manifest or graph compilation.</span>
       </div>
-      </div>
-    </aside>
-    <aside id="graph-workflow-drawer" class="graph-library-drawer graph-workflow-drawer" aria-label="Workflows" aria-hidden="true" inert>
-      <div class="graph-library-head"><h3>Workflows</h3><div class="graph-workflow-head-actions"><button type="button" id="graph-add-workflow" class="subtle graph-workflow-add" aria-label="Add workflow" title="Add workflow" aria-expanded="false" aria-controls="graph-new-form">+</button><button type="button" id="graph-import" class="subtle" aria-label="Import workflow JSON" title="Import workflow JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button><button type="button" id="graph-workflows-close" class="subtle" aria-label="Close workflows">×</button></div></div>
-      <div class="graph-library-body">
-        <div id="graph-new-form" hidden>
-          <label>New workflow name<input id="graph-new-name" maxlength="120" type="text" placeholder="Name"></label>
-          <div class="controls"><button id="graph-new-workflow" type="button" class="primary">Create</button></div>
+      <div class="python-view">
+        <div class="python-tracebar">
+          <label>Execution <select id="python-execution" aria-label="Execution"></select></label>
+          <label>View <select id="python-mode" aria-label="Trace view"><option value="modules">Module hierarchy</option><option value="operators">Observed Torch operators</option></select></label>
+          <button id="python-zoom-out" class="subtle">−</button><button id="python-zoom-in" class="subtle">+</button><button id="python-fit" class="subtle">Fit</button>
+          <span id="python-live" class="pill">No execution</span>
         </div>
-        <input id="graph-import-file" type="file" accept=".json,application/json" hidden>
-        <p id="graph-workflow-status" class="small muted" role="status">Loading workflows…</p>
-        <div id="graph-workflow-list" aria-label="Saved workflows"></div>
+        <div id="python-canvas" class="python-canvas" tabindex="0" aria-label="Read-only execution visualization"><svg id="python-svg" xmlns="http://www.w3.org/2000/svg" aria-label="Observed execution"></svg><p id="python-empty" class="small muted">Run a Python project to see what PyTorch actually executes.</p></div>
+        <div id="python-detail" class="python-detail" hidden></div>
+        <div id="python-metrics" class="python-metrics" aria-label="Reported metrics"></div>
+        <div id="python-outputs" class="small muted"></div>
       </div>
-      <div id="graph-workflow-menu" class="graph-context-menu" role="menu" aria-label="Workflow actions" hidden></div>
-    </aside>
-    <div class="graph-canvas">
-    <div id="graph-scroll" class="graph-scroll" aria-label="Node canvas" tabindex="0">
-      <div id="graph-stage" class="graph-stage"><div id="graph-surface" class="graph-surface"><svg id="graph-edges" aria-label="Connections"></svg><div id="graph-nodes"></div></div></div>
-    </div>
-    <div class="graph-run-controls"><button id="graph-run" type="button" class="primary" aria-label="Run workflow">▶︎ Run</button><button id="graph-preflight" type="button" class="subtle" aria-label="Preflight" aria-controls="graph-preflight-report" aria-expanded="false" title="Validate without starting training">Preflight</button></div>
-    <div class="graph-top-tools">
-      <button id="graph-monitor-toggle" type="button" class="subtle graph-monitor-toggle" aria-label="Expand live training monitor" aria-controls="graph-monitor" aria-expanded="false"><span id="graph-monitor-preview">Loss · waiting</span></button>
-    <button id="graph-jobs-toggle" type="button" class="subtle graph-jobs-toggle" aria-controls="graph-jobs" aria-expanded="false">Jobs <span id="graph-jobs-badge" class="pill" hidden></span></button>
-    </div>
-    <aside id="graph-monitor" class="graph-popover graph-monitor" aria-label="Live training monitor" hidden>
-      <div class="graph-popover-head"><h3>Training monitor</h3><button type="button" id="graph-monitor-close" class="subtle" aria-label="Close training monitor">×</button></div>
-      <p id="graph-monitor-title" class="small muted" role="status">No recorded training yet.</p>
-      <label id="graph-monitor-node-field" class="small" hidden>Training node <select id="graph-monitor-node"></select></label>
-      <div id="graph-monitor-charts"></div>
-    </aside>
-    <aside id="graph-jobs" class="graph-popover graph-jobs" aria-label="Job manager" hidden>
-      <div class="graph-popover-head"><h3>Job manager</h3><button type="button" id="graph-jobs-close" class="subtle" aria-label="Close job manager">×</button></div>
-      <button id="graph-stop" type="button" class="subtle danger-action" aria-label="Abort active workflow" title="Stop further operations; a running worker job may finish" hidden>Abort active workflow</button>
-      <div id="graph-jobs-content" role="region" aria-label="Jobs"></div>
-      <div class="graph-history-toolbar"><button id="graph-jobs-latest" type="button" class="subtle">Latest</button><button id="graph-jobs-older" type="button" class="subtle" hidden>Older finished jobs</button></div>
-      <div id="graph-jobs-status" class="small muted" role="status"></div>
-    </aside>
-    <div id="graph-preflight-report" class="graph-popover graph-preflight-report" hidden aria-label="Preflight report" role="region">
-      <div class="graph-popover-head"><h3>Preflight</h3><button type="button" id="graph-preflight-close" class="subtle" aria-label="Close preflight">×</button></div>
-      <span id="graph-diag-count" class="pill">Not checked</span>
-      <div id="graph-diagnostic-list" class="small muted" role="status">Check the current saved workflow or draft without starting a job.</div>
-    </div>
-    <div id="graph-history" class="graph-popover graph-history" role="region" aria-label="Workflow run history" hidden>
-      <div class="graph-popover-head"><h3 id="graph-history-title">Run history</h3><button type="button" id="graph-history-close" class="subtle" aria-label="Close run history">×</button></div>
-      <div class="graph-history-toolbar"><button type="button" id="graph-history-latest" class="subtle">Latest</button><button type="button" id="graph-history-more" class="subtle" hidden>Older</button></div>
-      <div id="graph-history-list"></div><div id="graph-history-details" class="small"></div>
-    </div>
-    <div id="graph-context-menu" class="graph-context-menu" role="menu" aria-label="Node actions" hidden></div>
-    <div id="graph-wire-menu" class="graph-wire-menu graph-popover" role="dialog" hidden aria-labelledby="graph-wire-heading">
-      <div class="graph-popover-head"><h3 id="graph-wire-heading">Compatible nodes</h3><button type="button" class="subtle" id="graph-wire-close" aria-label="Cancel connection">×</button></div>
-      <input id="graph-wire-search" type="search" placeholder="Search compatible nodes" aria-label="Search compatible nodes" autocomplete="off">
-      <div id="graph-wire-options"></div>
-    </div>
-    <div id="graph-inspector" class="graph-inspector graph-popover" hidden aria-label="Node editor">
-      <div class="graph-popover-head"><h3 id="graph-inspector-title">Node editor</h3><button type="button" id="graph-inspector-close" class="subtle" aria-label="Close node editor">×</button></div><div id="graph-inspector-content"></div>
-    </div>
-    <div class="graph-zoom"><button id="graph-zoom-out" type="button" class="subtle" aria-label="Zoom out">−</button><span id="graph-zoom-label">100%</span><button id="graph-zoom-in" type="button" class="subtle" aria-label="Zoom in">+</button><button id="graph-zoom-fit" type="button" class="subtle">Fit</button></div>
-    <div id="graph-breadcrumb" class="graph-breadcrumb" hidden aria-label="Subgraph navigation"></div>
-    <div id="graph-map" class="graph-map" hidden aria-label="Canvas overview"><svg id="graph-minimap" role="img" aria-label="Graph and current viewport"></svg><button id="graph-locate" type="button" class="subtle">Locate graph</button></div>
-    <span id="graph-status" role="status" class="small muted">Loading workflow…</span>
     </div>
   </div>
+  <dialog id="python-jobs-dialog"><h3>Coordinator jobs</h3><div id="python-job-list"></div><button id="python-jobs-close" class="subtle">Close</button></dialog><dialog id="python-review-dialog"><h3>Review exact Python execution</h3><p>Only approve trusted code. It runs locally with your OS-user permissions, not inside a security sandbox.</p><p id="python-review-revision" class="small muted"></p><pre id="python-review-source"></pre><div class="controls"><button id="python-review-close" class="subtle">Later</button><button id="python-review-decline" class="danger">Decline</button><button id="python-review-confirm" class="primary">Approve and run</button></div></dialog>
 </section>
 
 </div></main></div>

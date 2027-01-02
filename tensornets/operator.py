@@ -32,52 +32,11 @@ def _table(title,rows,fields):
         print("  "+(_row(row,fields) or "entry") if isinstance(row,dict) else "  "+_value(row))
     if len(rows)>30:print(f"  … {len(rows)-30} more; use --json for all")
 
-def package_status(row):
-    if row.get("error"):return "Invalid draft"
-    if row.get("missing_dependencies"):return "Missing dependencies: "+", ".join(row["missing_dependencies"])
-    if row.get("ready"):return "Approved"
-    if row.get("review_declined"):return "Revoked"
-    return "Needs approval"
-
-def package_summary(row,*,detail=False,source=False):
-    manifest=row.get("manifest",{})
-    print(f"{row.get('package','?')}  {manifest.get('version','draft')}  [{package_status(row)}]")
-    if row.get("error"):print("  "+_value(row["error"],240));return
-    if detail:
-        print(f"  {manifest.get('label','')} · SDK {manifest.get('api_version','?')} · {manifest.get('role','')}")
-        print("  Inputs: "+(", ".join(f"{k}: {v}" for k,v in manifest.get("inputs",{}).items()) or "none"))
-        print("  Outputs: "+(", ".join(f"{k}: {v}" for k,v in manifest.get("outputs",{}).items()) or "none"))
-        print("  Parameters: "+(", ".join(manifest.get("parameters",{})) or "none"))
-        print("  Digest: "+row.get("digest",""))
-    if source:
-        for name,value in row.get("files",{}).items():
-            print(f"\n--- {name} ---\n{value}")
-    if not row.get("trusted") and not row.get("review_declined"):
-        print("  Next: tns approve "+row["package"])
-
-def review_summary(review):
-    package_summary(review,detail=True)
-    print("  Files in exact revision:")
-    for item in review.get("review_files",[]):print(f"    {item['path']} ({item['bytes']} B)")
-    print("Approved Python runs with your OS-user permissions. Review all package files before approving.",file=sys.stderr)
-
 def emit(value,args,group=None,action=None,*,always_json=False):
     if always_json or not light(args):
         print(json.dumps(value,ensure_ascii=False,indent=2));return
     group=group or getattr(args,"command","")
     action=action or getattr(args,"action","")
-    if group=="custom-node":
-        if action=="list":
-            rows=value if isinstance(value,list) else value.get("packages",[])
-            print(f"Custom nodes ({len(rows)})")
-            for row in rows:package_summary(row)
-            if not rows:print("  Create: tns cn scaffold <package>")
-        elif isinstance(value,dict) and ("manifest" in value or "files" in value or "error" in value):
-            package_summary(value,detail=action=="inspect",source=getattr(args,"source",False))
-        elif isinstance(value,dict):
-            print(_row(value,("package","passed","trusted","deleted","requested","exported","filename")) or "Done")
-            if "outputs" in value:print("  Outputs: "+_value(json.dumps(value["outputs"],ensure_ascii=False),300))
-        return
     if not isinstance(value,dict):
         if isinstance(value,list):_table(group or "Results",value,("id","name","status","message","ref","run_id"))
         else:print(_value(value))
@@ -87,18 +46,15 @@ def emit(value,args,group=None,action=None,*,always_json=False):
         for issue in (*value.get("errors",[]),*value.get("blockers",[]),*value.get("warnings",[])):
             print("  "+(_row(issue,("node","message","reason")) if isinstance(issue,dict) else _value(issue,250)))
         for key,row in value.get("placements",{}).items():print(f"  {key}: {_value(row.get('worker'))}")
-        if value.get("ready") and group=="graph" and action=="preflight":print("  Next: tns graph run")
-    if group=="graph" and ("workflow_id" in value or "workflows" in value):
-        print(_row(value,("name","workflow_id","node_count","edge_count")) or "Graph")
-        if action=="list":_table("Workflows",value.get("workflows",[]),("id","name","node_count","edge_count"))
-        elif action=="get":
-            if value.get("node"):_table("Node",[value["node"]],("id","label","operation","kind"))
-            if value.get("contract"):
-                c=value["contract"];print(_row(c,("label","role","custom_ready")))
-                print("  Inputs: "+", ".join(c.get("inputs",{})));print("  Outputs: "+", ".join(c.get("outputs",{})))
-            rows=value.get("nodes",value.get("graph",{}).get("nodes",[]));_table("Nodes",rows,("id","label","operation","kind"))
-            for issue in value.get("diagnostics",[]):print("  "+_row(issue,("node","message")))
-        print("  Full contracts and revisions: tns --json graph "+action)
+        if value.get("ready") and group=="workflow" and action=="preflight":print("  Next: tns workflow run")
+    if group=="workflow":
+        if "project" in value:
+            p=value["project"];print(_row(p,("id","name","revision")))
+            for n in p.get("files",{}):print("  "+n)
+        if "projects" in value:_table("Python projects",value["projects"],("id","name","revision"))
+        if "executions" in value:_table("Executions",value["executions"],("event_id","status","message"))
+        if "event_id" in value:print(_row(value,("event_id","phase","message")))
+        if "trace" in value and value["trace"]:print("Observed operations: "+str(value["trace"].get("total_observed_ops",0)))
         return
     fields=("id","run_id","workflow_id","event_id","ref","folder","name","label","title","status","phase","worker","node","type","format","created_at","message","tokenizer","base_run","base_available","bytes","stored_bytes","target_bytes","tokens","files_done","files_total")
     printed=False

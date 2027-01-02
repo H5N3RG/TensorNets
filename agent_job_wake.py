@@ -16,7 +16,7 @@ import job_reports
 
 MAX_AUTOMATIC_TURNS = 16
 MAX_WATCHES = 64
-LAUNCH_COMMANDS = {"start", "pipeline", "corpus build", "corpus resume", "corpus prepare","posttrain prepare","posttrain start","model import","model compose","graph run"}
+LAUNCH_COMMANDS = {"start", "pipeline", "corpus build", "corpus resume", "corpus prepare","posttrain prepare","posttrain start","model import","model compose","workflow run"}
 PERSIST_KEYS = ("wake_on_jobs", "wake_suspended", "job_watches", "wake_turns")
 
 
@@ -51,9 +51,8 @@ class AgentJobWakeMixin:
         if command not in LAUNCH_COMMANDS or not sess["wake_on_jobs"]:
             return result
         pipe = result.get("pipeline")
-        # A graph may return its already-started inner pipeline too. Wait
-        # for the entire graph, including export and inference, not the child.
-        eid = (result.get("event_id") if command == "graph run" else
+        # A Python request returns the durable execution event, even before approval.
+        eid = (result.get("event_id") if command == "workflow run" else
                pipe.get("event_id") if isinstance(pipe, dict) else result.get("event_id"))
         if not job_events.get(eid):
             return result

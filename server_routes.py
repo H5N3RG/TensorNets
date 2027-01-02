@@ -17,7 +17,7 @@ from flask import Response, request, send_file
 
 import config
 import core
-import nodetorch_ops
+import torch_optim
 import corpus_builder
 import inference
 import job_events
@@ -899,13 +899,13 @@ class H:
                     if can_take and name in server_state.jobs:
                         candidate = server_state.jobs[name]
                         reference_error=core.model_backends.worker_error(candidate.get("training") or config.default_training(),server_state.nodes[name])
-                        if candidate.get("graph_recipe") and candidate.get("type")=="posttrain" and proto<nodetorch_ops.GRAPH_POSTTRAIN_PROTOCOL:
+                        if candidate.get("graph_recipe") and candidate.get("type")=="posttrain" and proto<torch_optim.GRAPH_POSTTRAIN_PROTOCOL:
                             server_state.event(name,"Graph posttraining needs worker protocol 16","WARN")
-                        elif candidate.get("graph_recipe",{}).get("flexolmo") and proto<nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL:
+                        elif candidate.get("graph_recipe",{}).get("flexolmo") and proto<torch_optim.GRAPH_FLEXOLMO_PROTOCOL:
                             server_state.event(name,"Graph FlexOlmo needs worker protocol 17","WARN")
-                        elif candidate.get("graph_recipe",{}).get("resume") and proto<nodetorch_ops.GRAPH_RESUME_PROTOCOL:
+                        elif candidate.get("graph_recipe",{}).get("resume") and proto<torch_optim.GRAPH_RESUME_PROTOCOL:
                             server_state.event(name,"Graph continuation needs worker protocol 15","WARN")
-                        elif candidate.get("graph_recipe") and proto<nodetorch_ops.GRAPH_PROTOCOL:
+                        elif candidate.get("graph_recipe") and proto<torch_optim.GRAPH_PROTOCOL:
                             server_state.event(name,"Graph training needs worker protocol 14","WARN")
                         elif candidate.get("type")=="posttrain" and proto<13:
                             server_state.event(name,"Posttraining needs worker protocol 13","WARN")
@@ -1695,17 +1695,13 @@ def register_routes(app):
     import server_data
     import server_posttraining
     import server_model_import
-    import server_nodetorch
+    import server_workflows
     from tensornets import attention
-    from tensornets.extensions import custom_nodes
-    from tensornets.extensions import server as custom_node_server
-    custom_nodes.refresh(server_state.ROOT)
-    app.add_url_rule("/api/custom-nodes",endpoint="custom_nodes",methods=["GET","POST"],view_func=custom_node_server.api)
-    app.add_url_rule("/api/attention",endpoint="operator_attention",methods=["GET","POST"],view_func=attention.api)
-    app.add_url_rule("/api/operator/custom-node-approval",endpoint="custom_node_approval",methods=["POST"],view_func=custom_node_server.approval_api)
     from tensornets.network import server_board
+    app.add_url_rule("/api/attention",endpoint="operator_attention",methods=["GET","POST"],view_func=attention.api)
     app.add_url_rule("/api/network/board",endpoint="network_board",methods=["GET","POST"],view_func=server_board.api)
-    app.add_url_rule("/api/graph", endpoint="nodetorch_api", methods=["GET","POST"], view_func=server_nodetorch.api)
+    app.add_url_rule("/api/workflows",endpoint="python_workflows",methods=["GET","POST"],view_func=server_workflows.api)
+    app.add_url_rule("/api/operator/workflow-approval",endpoint="workflow_approval",methods=["GET","POST"],view_func=server_workflows.approval_api)
     app.add_url_rule("/api/inference/imports",endpoint="model_import_api",methods=["GET","POST"],view_func=server_model_import.api)
     app.add_url_rule("/api/inference/adapters",endpoint="adapter_api",methods=["GET","POST","DELETE"],view_func=server_model_import.adapter_api)
     app.add_url_rule('/api/posttraining',endpoint='posttraining_api',methods=['GET','POST'],view_func=server_posttraining.api)

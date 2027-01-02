@@ -63,12 +63,6 @@ def _connect(root):
     # The job board is a presentation of durable wake receipts. Removing an
     # entry must not strand an agent that is about to consume its terminal event.
     conn.execute("CREATE TABLE IF NOT EXISTS overview_hidden (id TEXT PRIMARY KEY)")
-    # Graph-specific node progress is stored alongside, not inside, the
-    # compact lifecycle receipt. This avoids rereading full graphs in the
-    # global job board and preserves an exact execution history.
-    conn.execute("CREATE TABLE IF NOT EXISTS graph_snapshots (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, payload TEXT NOT NULL)")
-    conn.execute("CREATE INDEX IF NOT EXISTS graph_snapshots_workflow ON graph_snapshots(workflow_id)")
-
     return conn
 
 
@@ -217,77 +211,6 @@ def remove_run_overview(run_id):
             return conn.executemany("INSERT OR IGNORE INTO overview_hidden VALUES (?)",ids).rowcount
     finally:
         conn.close()
-
-
-def record_graph_snapshot(row, *, migrate=False):
-    """Update a single graph execution, preserving previous executions."""
-    eid,wid=row.get("event_id"),row.get("workflow_id")
-    if not isinstance(eid,str) or not eid.startswith("evt-") or len(eid)!=36 or not isinstance(wid,str):
-        raise ValueError("Invalid graph execution identity")
-    conn=_connect(_root())
-    try:
-        with conn:
-            sql=("INSERT OR IGNORE INTO graph_snapshots VALUES (?,?,?)" if migrate else
-                 "INSERT INTO graph_snapshots VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE graph_snapshots.workflow_id=excluded.workflow_id")
-            conn.execute(sql,(eid,wid,json.dumps(row,ensure_ascii=False,allow_nan=False)))
-    finally:conn.close()
-
-
-# Archive-only import. Old workflow definitions are never loaded; their job
-# receipts are user data, so keep the old journal intact and import missing
-# snapshots into the same durable history store. No current graph write uses it.
-_archive_imports=set()
-_archive_lock=threading.Lock()
-
-
-def import_graph_history(path):
-    p=Path(path)
-    if not p.is_file():return
-    st=p.stat();fingerprint=(str(p),st.st_mtime_ns,st.st_size)
-    with _archive_lock:
-        if fingerprint in _archive_imports:return
-        rows=json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(rows,dict):return
-        for wid,row in rows.items():
-            if isinstance(row,dict) and row.get("event_id"):
-                record_graph_snapshot({"workflow_id":wid,**row},migrate=True)
-        _archive_imports.add(fingerprint)
-
-
-def graph_snapshot(workflow_id,event_id=None):
-    """Exact historical row, or most recently started execution for a workflow."""
-    if not (_root()/"agent_job_events.sqlite3").is_file():return None
-    conn=_connect(_root())
-    try:
-        q="SELECT g.payload FROM graph_snapshots g LEFT JOIN receipts r ON r.id=g.id WHERE g.workflow_id=?"
-        args=[workflow_id]
-        if event_id is not None:q+=" AND g.id=?";args.append(event_id)
-        row=conn.execute(q+" ORDER BY COALESCE(r.rowid,g.rowid) DESC LIMIT 1",args).fetchone()
-        return json.loads(row[0]) if row else None
-    finally:conn.close()
-
-
-def graph_history(workflow_id,*,limit=20,before=None):
-    """Bounded page of immutable execution summaries from the existing journal."""
-    if not 1<=limit<=100 or (before is not None and (type(before) is not int or before<1)):
-        raise ValueError("Invalid graph history page")
-    if not (_root()/"agent_job_events.sqlite3").is_file():return [],None
-    conn=_connect(_root())
-    try:
-        q="SELECT g.rowid,g.payload,r.payload FROM graph_snapshots g LEFT JOIN receipts r ON r.id=g.id WHERE g.workflow_id=?"
-        args=[workflow_id]
-        if before is not None:q+=" AND g.rowid<?";args.append(before)
-        rows=conn.execute(q+" ORDER BY g.rowid DESC LIMIT ?",(*args,limit+1)).fetchall()
-        results=[]
-        for cursor,payload,receipt in rows[:limit]:
-            d=json.loads(payload);r=json.loads(receipt) if receipt else {}
-            nodes=d.get("node_results",{})
-            results.append({"event_id":d["event_id"],"revision":d.get("revision"),"run_id":d.get("run_id"),
-                "workflow_id":d["workflow_id"],"status":r.get("status","unknown"),
-                "created_at":r.get("created_at"),"finished_at":r.get("finished_at"),"message":r.get("message",d.get("message","")),
-                "worker":d.get("worker"),"total_stages":len(nodes),"completed_stages":sum(v.get("status")=="completed" for v in nodes.values())})
-        return results,rows[limit-1][0] if len(rows)>limit else None
-    finally:conn.close()
 
 
 def receipts_for_pipeline(run_id,pipeline_id):

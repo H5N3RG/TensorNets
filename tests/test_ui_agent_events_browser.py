@@ -27,7 +27,7 @@ def test_waiting_agent_wakes_in_drawer_and_can_be_stopped():
                "messages":[{"role":"user","content":"Train and report on completion","tool_calls":[]},
                            {"role":"assistant","content":"","tool_calls":[
                                {"id":"tc-1","name":"tns","args":{"command":"tns status"},"mode":"read","status":"done","duration_ms":9,"result":{"ok":True}},
-                               {"id":"tc-2","name":"tns","args":{"command":"tns graph status"},"mode":"read","status":"done","duration_ms":7,"result":{"ready":True}}]}],
+                               {"id":"tc-2","name":"tns","args":{"command":"tns workflow status"},"mode":"read","status":"done","duration_ms":7,"result":{"ready":True}}]}],
                "pending_approval":None,
                "job_wake":{"enabled":True,"suspended":False,"auto_turns":0,
                             "pending":[{"event_id":"training-42","kind":"training","job_id":"j-42","run_id":"run-42",

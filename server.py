@@ -127,6 +127,8 @@ if __name__ == "__main__":
         server.run()
     finally:
         stop.set()
+        import server_workflows
+        server_workflows.shutdown()
         server_state.lan_radar.stop()
         server_state.radar_manager.stop_all_pollers()
         if thread is not None:

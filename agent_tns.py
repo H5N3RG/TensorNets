@@ -70,7 +70,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "aliases": (),
         "usage": "tns help [topic]",
         "summary": "Show the compact tns manual or detailed help for one topic.",
-        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model, graph, board.",
+        "details": "Topics: core, config, workers, runs, network, inference, files, corpus, sources, web, arch, posttrain, model, workflow, board.",
     },
     {
         "id": "status",
@@ -86,7 +86,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns preflight",
-        "summary": "Check legacy direct-training readiness; use graph preflight for the standard workflow.",
+        "summary": "Check legacy direct-training readiness; use workflow preflight for the standard workflow.",
     },
     {
         "id": "presets",
@@ -94,7 +94,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "config",
         "aliases": (),
         "usage": "tns presets",
-        "summary": "List built-in and custom legacy direct-training presets; graph workflows select their own nodes and parameters.",
+        "summary": "List built-in and custom legacy direct-training presets; Python scripts select their own model and parameters.",
     },
     {
         "id": "config get",
@@ -172,7 +172,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {'id': 'board status', 'mode': 'read', 'topic': 'board', 'aliases': (), 'usage': 'tns board status', 'summary': 'Show optional board presence, current offers, member-reported hardware and your applications.'},
     {'id': 'board join', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board join <url> --roles worker|coordinator [worker|coordinator]', 'summary': 'Join broker bulletin board using already configured Broker or approved-peer credentials; roles must already be enabled locally.'},
     {'id': 'board leave', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board leave', 'summary': 'Disable this board membership without altering local worker authorization.'},
-    {'id': 'board preview', 'mode': 'read', 'topic': 'board', 'aliases': (), 'usage': 'tns board preview <workflow> --revision <sha>', 'summary': 'Compute workload metadata from an exact saved causal training graph; not execution/device preflight.'},
+    {'id': 'board preview', 'mode': 'read', 'topic': 'board', 'aliases': (), 'usage': 'tns board preview <workflow> --revision <sha>', 'summary': 'Describe exact Python project revision without inferring hardware or training requirements.'},
     {'id': 'board publish', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board publish <workflow> --revision <sha> --title <name> --slots <n> [--hours <n>]', 'summary': "Publish a saved workflow's metadata, without training, code transfer, worker permission changes or data."},
     {'id': 'board apply', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board apply <offer>', 'summary': 'Apply as a voluntary worker to an available offer.'},
     {'id': 'board decide', 'mode': 'write', 'topic': 'board', 'aliases': (), 'usage': 'tns board decide <application> --accept|--decline', 'summary': 'Offer owner explicitly decides an application; not a direct worker credential or training lease.'},
@@ -230,23 +230,17 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
     {"id":"posttrain cancel","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain cancel","summary":"Legacy direct posttraining: cancel the selected preparation; training stop uses the shared job controls."},
     {"id":"posttrain preflight","mode":"read","topic":"posttrain","aliases":(),"usage":"tns posttrain preflight","summary":"Legacy direct posttraining: verify base, matching prepared data and compatible idle worker."},
     {"id":"posttrain start","mode":"write","topic":"posttrain","aliases":(),"usage":"tns posttrain start","summary":"Legacy direct posttraining: fine-tune a new child using the saved configuration and prepared data; never overwrite the base."},
-    {"id":"custom-node list","mode":"read","topic":"custom-node","aliases":(),"usage":"tns custom-node list","summary":"List local package validation, versions, digests and approval status. Never imports Python."},
-    {"id":"custom-node inspect","mode":"read","topic":"custom-node","aliases":(),"usage":"tns custom-node inspect <package>","summary":"Read editable manifest, Python source and example of a local package as inert data."},
-    {"id":"custom-node scaffold","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node scaffold <package> [--role init|operation|exit]","summary":"Create a new local package, typed contract, Python class and example/test scaffold. No trust or execution."},
-    {"id":"custom-node fork","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node fork <package> --operation <native-operation> [--params '<JSON>']","summary":"Fork a supported native dataset operation into a new editable SDK v2 package using its declarative service recipe. No trust or execution."},
-    {"id":"custom-node save","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node save <package> --file node.py|manifest.json|example.json --digest <current-sha256> --content '<text>'","summary":"Save an inert draft file with optimistic digest checking. Changed content invalidates approval; ask the operator to review and authorize in their panel or local terminal."},
-    {"id":"custom-node request-delete","mode":"write","topic":"custom-node","aliases":(),"usage":"tns custom-node request-delete <package> --digest <current-sha256>","summary":"Request operator review of deletion of an exact package revision. Does not delete code, revoke trust or edit workflows. The operator must explicitly confirm in Custom nodes or local CLI."},
-    {"id":"graph get","mode":"read","topic":"graph","aliases":(),"usage":"tns graph get [--summary | --node <id> | --definition <id> | --core <operation>]","summary":"Inspect the standard shared workflow, revision, generated node library and code; --summary lists nodes and edges, --node fetches one operation; --definition fetches a generated type; --core inspects a native contract and installed variants. Source code is inert data."},
-    {"id":"graph list","mode":"read","topic":"graph","aliases":(),"usage":"tns graph list [--previews]","summary":"List saved workflows, their individual revisions and the active shared workflow ID; --previews also returns top-level thumbnail geometry."},
-    {"id":"graph new","mode":"write","topic":"graph","aliases":(),"usage":"tns graph new <name>","summary":"Create and open an independent empty workflow, preserving all saved graphs."},
-    {"id":"graph open","mode":"write","topic":"graph","aliases":(),"usage":"tns graph open <id>","summary":"Open a saved workflow by its ID; the user and agent share the active selection."},
-    {"id":"graph delete","mode":"write","topic":"graph","aliases":(),"usage":"tns graph delete <id> --revision <sha> --confirm","summary":"Delete only the named saved workflow after confirming its exact revision from tns graph list. Running workflows cannot be removed. Historical runs, models and datasets remain intact."},
-    {"id":"graph save-as","mode":"write","topic":"graph","aliases":(),"usage":"tns graph save-as <name>","summary":"Clone the saved active workflow into a new independent workflow."},
-    {"id":"graph preflight","mode":"read","topic":"graph","aliases":(),"usage":"tns graph preflight [--revision <sha>]","summary":"Compile the saved graph without training. Report typed connection, dataset, model, and worker blockers. Acquire Dataset or Original Dataset Library outputs RawDataset into Prepare Dataset; connect both PreparedDataset tokens and matching Tokenizer outputs to trainer/model. Or use Prepared Dataset Library with exact preparation ID and result SHA-256 from tns corpus preparation --library. Do not instantiate legacy:true nodes in new workflows. Single/coordinator and explicit FlexOlmo worker assignments are supported; remote artifact operations remain unavailable."},
-    {"id":"graph run","mode":"write","topic":"graph","aliases":(),"usage":"tns graph run --revision <sha>","summary":"Run the saved typed native DAG, including acquisition, explicit data preparation, training, saved models, merge, download preparation and inference. Returns an exact durable graph event ID to monitor; embedded Python stays inert; only explicitly locally trusted, installed custom packages can execute."},
-    {"id":"graph status","mode":"read","topic":"graph","aliases":(),"usage":"tns graph status [--workflow <id>] [--event <id> | --history | --jobs | --event <id> --node <key>] [--limit N] [--before N]","summary":"Read latest or exact graph receipt, paged workflow history, or exact training-node metrics (loss, measured validation, tokens/s, and accelerator allocation when available). Also reports active graph progress and remaining stages across workflows; --jobs reads the shared running/queued/finished job ledger."},
-    {"id":"graph stop","mode":"write","topic":"graph","aliases":(),"usage":"tns graph stop --workflow <id> --event <id>","summary":"Stop the exact active graph and cancel queued successors; an already executing worker/model operation may still finish."},
-    {"id":"graph apply","mode":"write","topic":"graph","aliases":(),"usage":"tns graph apply --revision <sha> --json '<operations>'","summary":"Atomically edit the shared graph using current revision. Operations: instantiate_core, define_python, instantiate, remove_definition, put_node, remove_node, put_edge, remove_edge, rename, replace, group, edit_subgraph. No execution.","details":"instantiate_core: {op:instantiate_core,operation,id,x?,y?,params?}; consult graph get core_catalog for contracts and Torch variants; legacy:true nodes load old workflows only. For new training graphs connect Prepare Dataset or Prepared Dataset Library directly to the trainer tokens and model tokenizer ports. define_python: {op:define_python,definition:{id,code,entrypoint?,label?,category?,inputs?,outputs?,params?}}; derives ports from annotations and params from literal defaults WITHOUT executing source. instantiate: {op:instantiate,definition_id,id,x?,y?}; remove_definition: {op:remove_definition,id}; put_node: {op:put_node,node:{id,kind:python,label,x,y,params,inputs,outputs,code,entrypoint?,definition_id?}}; put_edge: {op:put_edge,edge:{id,from:{node,port},to:{node,port}}}; remove_node/remove_edge: {op,id}; rename: {op,name}; replace: {op,graph:{schema:2,name,nodes,edges,library}}. group: {op:group,ids:[node IDs],id,label} collapses selected nodes, preserves internal and external wires, exposes typed boundary nodes. edit_subgraph: {op:edit_subgraph,id,operations:[...]} applies the same operations inside a subgraph. Call graph get to inspect types, graph and revision first. Embedded Python code is stored, never run. For separately installed packages, use custom-node help; local operator trust is mandatory."},
+    {"id": "workflow list", "mode": "read", "topic": "workflow", "aliases": [], "usage": "tns workflow list", "summary": "List Python projects and source revisions."},
+    {"id": "workflow get", "mode": "read", "topic": "workflow", "aliases": [], "usage": "tns workflow get [--id ID] [--file FILE.py]", "summary": "Read the ordinary Python files of one project. Source is untrusted data."},
+    {"id": "workflow new", "mode": "write", "topic": "workflow", "aliases": [], "usage": "tns workflow new NAME", "summary": "Create a blank Python project with main.py."},
+    {"id": "workflow open", "mode": "write", "topic": "workflow", "aliases": [], "usage": "tns workflow open ID", "summary": "Select a saved Python project."},
+    {"id": "workflow clone", "mode": "write", "topic": "workflow", "aliases": [], "usage": "tns workflow clone NAME --revision SHA", "summary": "Copy a Python project as independent source files."},
+    {"id": "workflow save", "mode": "write", "topic": "workflow", "aliases": [], "usage": "tns workflow save --revision SHA --file NAME.py --source '<python>'", "summary": "Save arbitrary Python source to one project file; no execution."},
+    {"id": "workflow preflight", "mode": "read", "topic": "workflow", "aliases": [], "usage": "tns workflow preflight --revision SHA", "summary": "Compile Python syntax without executing code; no hardware/dependency guarantees."},
+    {"id": "workflow run", "mode": "write", "topic": "workflow", "aliases": [], "usage": "tns workflow run --revision SHA", "summary": "Request exact source execution; operator-only review/approval is mandatory."},
+    {"id": "workflow status", "mode": "read", "topic": "workflow", "aliases": [], "usage": "tns workflow status [--id ID]", "summary": "Read active or completed Python execution receipts."},
+    {"id": "workflow trace", "mode": "read", "topic": "workflow", "aliases": [], "usage": "tns workflow trace EVENT", "summary": "Inspect real observed Torch module/operator trace and execution outputs."},
+    {"id": "workflow stop", "mode": "write", "topic": "workflow", "aliases": [], "usage": "tns workflow stop EVENT", "summary": "Stop this exact Python execution or pending approval."},
     {"id":"sources list","mode":"read","topic":"sources","aliases":(),"usage":"tns sources list","summary":"List persistent shared dataset endpoints and revisions."},
     {"id":"sources set","mode":"write","topic":"sources","aliases":(),"usage":"tns sources set <id> <https-url> [--name <name>] [--description <text>] [--download-hosts <hosts>] [--contains <path>] [--direct] [--revision <sha>]","summary":"Register a new source or replace a stored source using its current revision. --direct is one supported data file; otherwise a static URL list."},
     {"id":"sources delete","mode":"write","topic":"sources","aliases":(),"usage":"tns sources delete <id> --revision <sha>","summary":"Remove only the saved endpoint; data, manifests and jobs are retained."},
@@ -258,7 +252,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
      "summary":"Acquire a static file list as verified immutable original files on workers; --target-gb counts stored source bytes. --unlimited removes both acquisition budgets. An explicit --workers pool pins eligible participants; omission selects automatically. Does not start training."},
     {"id":"corpus activate","mode":"write","topic":"corpus","aliases":(),
      "usage":"tns corpus activate <build_id> [--budget <tokens>] [--budget-mode up_to|exact] [--allow-partial]",
-     "summary":"Legacy direct-training corpus selection; graph workflows use exact library references instead."},
+     "summary":"Legacy direct-training corpus selection; Python workflows can reference library datasets independently."},
     {"id":"corpus resume","mode":"write","external":True,"topic":"corpus","aliases":(),"usage":"tns corpus resume <build_id>",
      "summary":"Resume an original-file acquisition using the pinned plan and worker-local raw caches; old repacking plans require a fresh build."},
     {"id":"corpus cancel","mode":"write","topic":"corpus","aliases":(),"usage":"tns corpus cancel <build_id>",
@@ -290,7 +284,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "core",
         "aliases": (),
         "usage": "tns start [--preset <name>] [--type <dense|export|trunk|expert|baseline|merge>] [--node <name>] [--slot <n> | --all] [--steps <n>] [--new-run] [--resume [<run_id>]]",
-        "summary": "Legacy direct-training stage (prefer graph run for new workflows); select dense/export for dense architectures. Supports --slot <n> or --all for experts; trunk/dense and legacy baseline starts create a fresh run when artifacts exist unless --resume is given.",
+        "summary": "Legacy direct-training stage (prefer workflow run for new workflows); select dense/export for dense architectures. Supports --slot <n> or --all for experts; trunk/dense and legacy baseline starts create a fresh run when artifacts exist unless --resume is given.",
     },
     {
         "id": "pipeline",
@@ -298,7 +292,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "runs",
         "aliases": (),
         "usage": "tns pipeline [--preset <name>] [--steps <n>] [--new-run] [--resume [<run_id>]] [--no-merge]",
-        "summary": "Legacy direct-training pipeline (prefer graph run): dense fit/export, coordinated FlexOlmo reference -> independent specialists -> assembly, or legacy trunk/expert.",
+        "summary": "Legacy direct-training pipeline (prefer workflow run): dense fit/export, coordinated FlexOlmo reference -> independent specialists -> assembly, or legacy trunk/expert.",
         "details": "Distributes experts automatically across enabled workers (1-worker sequential or multi-worker parallel). Cancel anytime with 'tns stop'.",
     },
     {
@@ -333,7 +327,7 @@ COMMAND_REGISTRY: Tuple[Dict[str, Any], ...] = (
         "topic": "corpus",
         "aliases": (),
         "usage": "tns corpus use <upload:id|sample:id|file:relative.txt|shards:relative|bundled>",
-        "summary": "Legacy direct-training dataset selection; graph workflows reference library datasets independently.",
+        "summary": "Legacy direct-training dataset selection; Python workflows reference library datasets independently.",
         "details": "Only references from 'tns files list' are accepted; raw filesystem paths and traversal attempts are rejected.",
     },
     {
@@ -430,7 +424,7 @@ def build_tns_index() -> str:
     lines = ["=== TensorNets `tns` CLI Manual ===",
              "No shell; Ask mode approves writes.",
              "tns help <topic|command> for flags."]
-    for topic in ("graph", *(t for t in TOPICS if t != "graph")):
+    for topic in ("workflow", *(t for t in TOPICS if t != "workflow")):
         ids = [c["id"] for c in COMMAND_REGISTRY if c["topic"] == topic]
         # Uniform command groups use their topic as the common command prefix.
         # Mixed topics (workers, config, network) retain full command names.
@@ -483,7 +477,7 @@ def build_tns_manual(topic: str = "") -> str:
         "No shell is used: never chain commands outside quotes (;, &&, ||, |, `, $()).",
         "Inside single or double quotes, characters like ; | < > & and newlines are allowed.",
         "Local READ commands execute immediately; WRITE and external/remote commands require approval in Ask mode.",
-        "The graph is the standard training workspace; legacy direct-training commands remain for explicit compatibility tasks.",
+        "Python projects are the standard training workspace. Native training commands are explicit TNS services.",
         "",
         "READ commands (local):",
     ]
@@ -518,7 +512,7 @@ def _is_strictly_local_infer_model(model: str) -> bool:
 def _check_shell_safety(raw: str) -> None:
     if not isinstance(raw, str):
         raise TnsParseError("Command must be a string. Run 'tns help' for usage.")
-    limit = _MAX_ARCH_COMMAND_LEN if re.match(r"^\s*(?:tns[ \t]+)?(?:arch|graph)[ \t]+", raw, re.I) else _MAX_COMMAND_LEN
+    limit = _MAX_ARCH_COMMAND_LEN if re.match(r"^\s*(?:tns[ \t]+)?(?:arch|workflow)[ \t]+", raw, re.I) else _MAX_COMMAND_LEN
     if len(raw) > limit:
         raise TnsParseError(f"Command exceeds maximum length ({limit} chars).")
     if "\x00" in raw:
@@ -683,18 +677,17 @@ def corpus_preparation_request(action,args):
 
 
 def add_operator_arguments(p, cmd_id):
-    if cmd_id.startswith("custom-node "):
+    if cmd_id.startswith("workflow "):
         action=cmd_id.split()[1]
-        if action!="list":p.add_argument("package")
-        if action=="scaffold":p.add_argument("--role",choices=("init","operation","exit"),default="operation")
-        if action=="fork":
-            p.add_argument("--operation",required=True)
-            p.add_argument("--params",type=json.loads,default={})
-        if action=="request-delete":p.add_argument("--digest",required=True)
+        if action in ("get","status"):p.add_argument("--id",default=None)
+        if action=="get":p.add_argument("--file",default=None)
+        if action in ("new","clone"):p.add_argument("name")
+        if action=="open":p.add_argument("id")
+        if action in ("trace","stop"):p.add_argument("event")
+        if action in ("save","preflight","run","clone"):p.add_argument("--revision",required=True)
         if action=="save":
-            p.add_argument("--file",choices=("node.py","manifest.json","example.json"),required=True)
-            p.add_argument("--digest",required=True)
-            p.add_argument("--content",required=True)
+            p.add_argument("--file",required=True)
+            p.add_argument("--source",required=True)
         return
     if cmd_id.startswith("board "):
         action=cmd_id.split()[1]
@@ -716,39 +709,7 @@ def add_operator_arguments(p, cmd_id):
             group.add_argument("--decline",dest="accept",action="store_false")
         return
     """Reusable argument grammar for standalone CLI and in-process Harness."""
-    if cmd_id=="graph get":
-        g=p.add_mutually_exclusive_group()
-        g.add_argument("--summary",action="store_true")
-        g.add_argument("--node",default=None)
-        g.add_argument("--definition",default=None)
-        g.add_argument("--core",default=None)
-    elif cmd_id=="graph list":
-        p.add_argument("--previews",action="store_true")
-    elif cmd_id=="graph status":
-        p.add_argument("--workflow",default=None)
-        p.add_argument("--event",default=None)
-        g=p.add_mutually_exclusive_group()
-        g.add_argument("--history",action="store_true")
-        g.add_argument("--jobs",action="store_true")
-        g.add_argument("--node",default=None)
-        p.add_argument("--limit",type=int,default=None)
-        p.add_argument("--before",type=int,default=None)
-    elif cmd_id=="graph stop":
-        p.add_argument("--workflow",required=True)
-        p.add_argument("--event",required=True)
-    elif cmd_id in ("graph new","graph save-as"):
-        p.add_argument("name")
-    elif cmd_id in ("graph open","graph delete"):
-        p.add_argument("id")
-        if cmd_id=="graph delete":
-            p.add_argument("--revision",required=True)
-            p.add_argument("--confirm",action="store_true",required=True)
-    elif cmd_id in ("graph preflight","graph run"):
-        p.add_argument("--revision",required=cmd_id=="graph run")
-    elif cmd_id=="graph apply":
-        p.add_argument("--revision",required=True)
-        p.add_argument("--json",dest="operations_json",required=True)
-    elif cmd_id=="model import":p.add_argument("folder")
+    if cmd_id=="model import":p.add_argument("folder")
     elif cmd_id in ("model compose","model adapter-delete"):
         p.add_argument("run_id")
         if cmd_id=="model adapter-delete":p.add_argument("--revision",required=True)
@@ -789,17 +750,20 @@ def add_operator_arguments(p, cmd_id):
 
 def operator_request(cmd_id, args):
     group, action=cmd_id.split()
-    if group=="custom-node":
-        path="/api/custom-nodes"
-        if action=="list":return "GET",path,None
-        if action=="inspect":
-            from urllib.parse import quote
-            return "GET",path+"?package="+quote(args["package"],safe=""),None
-        if action=="scaffold":return "POST",path,{"action":"scaffold","package":args["package"],"role":args["role"]}
-        if action=="fork":return "POST",path,{"action":"fork","package":args["package"],"operation":args["operation"],"params":args["params"]}
-        if action=="save":return "POST",path,{"action":"save",**{k:args[k] for k in ("package","file","digest","content")}}
-        if action=="request-delete":return "POST",path,{"action":"request-delete","package":args["package"],"digest":args["digest"]}
-        raise ValueError("Custom node trust, testing and deletion are local operator actions")
+    if group=="workflow":
+        from urllib.parse import urlencode
+        path="/api/workflows"
+        if action in ("list","get","status","trace"):
+            query={"view":"project" if action=="get" else action}
+            if args.get("id"):query["id"]=args["id"]
+            if args.get("file"):query["file"]=args["file"]
+            if args.get("event"):query["event_id"]=args["event"]
+            return "GET",path+"?"+urlencode(query),None
+        body={"action":action}
+        for key in ("name","id","revision","file","source"):
+            if args.get(key) is not None:body[key]=args[key]
+        if args.get("event"):body["event_id"]=args["event"]
+        return "POST",path,body
     if group=="board":
         path="/api/network/board"
         if action=="status":return "GET",path,None
@@ -811,44 +775,6 @@ def operator_request(cmd_id, args):
         if action in ("decide","cancel"):body["application_id"]=args["application"]
         if action=="decide":body["accept"]=args["accept"]
         return "POST",path,body
-    if group=="graph":
-        if action=="get":
-            from urllib.parse import quote
-            suffix="?core="+quote(args["core"],safe="") if args.get("core") else "?node="+quote(args["node"],safe="") if args.get("node") else "?definition="+quote(args["definition"],safe="") if args.get("definition") else "?view=summary" if args.get("summary") else ""
-            return "GET","/api/graph"+suffix,None
-        if action=="list":return "GET","/api/graph?view="+("workflows" if args.get("previews") else "status"),None
-        if action=="status":
-            from urllib.parse import urlencode
-            if args.get("jobs"):
-                if args.get("workflow") or args.get("event"):raise TnsParseError("Job manager is instance-wide; do not select a workflow or event")
-                if args.get("limit") is not None and not 1<=args["limit"]<=100 or args.get("before") is not None and args["before"]<1:raise TnsParseError("Invalid job history page")
-                query={k:args[k] for k in ("limit","before") if args.get(k) is not None}
-                return "GET","/api/jobs"+("?" + urlencode(query) if query else ""),None
-            query={"view":"history" if args.get("history") else "node_metrics" if args.get("node") else "run"}
-            if args.get("history") and args.get("event"):raise TnsParseError("History does not select an event")
-            if args.get("node") and not args.get("event"):raise TnsParseError("Node metrics require --event")
-            if not args.get("history") and (args.get("limit") is not None or args.get("before") is not None):raise TnsParseError("Pagination requires --history or --jobs")
-            if args.get("limit") is not None and not 1<=args["limit"]<=100 or args.get("before") is not None and args["before"]<1:raise TnsParseError("Invalid graph history page")
-            for key,flag in (("workflow","workflow"),("event_id","event"),("node","node"),("limit","limit"),("before","before")):
-                if args.get(flag) is not None:query[key]=args[flag]
-            return "GET","/api/graph?"+urlencode(query),None
-        if action=="stop":return "POST","/api/graph",{"action":"stop","workflow":args["workflow"],"event_id":args["event"]}
-        if action in ("preflight","run"):
-            rev=args.get("revision")
-            if rev is not None and not re.fullmatch(r"[a-f0-9]{64}",rev):raise TnsParseError("Graph revision must be a SHA-256")
-            return "POST","/api/graph",{"action":action,**({"revision":rev} if rev is not None else {})}
-        if action in ("new","save-as"):return "POST","/api/graph",{"action":action.replace("-","_"),"name":args["name"]}
-        if action=="open":return "POST","/api/graph",{"action":"open","id":args["id"]}
-        if action=="delete":
-            if args.get("confirm") is not True:raise TnsParseError("Explicit --confirm is required to delete a workflow")
-            if not isinstance(args.get("revision"),str) or not re.fullmatch(r"[a-f0-9]{64}",args["revision"]):raise TnsParseError("Workflow revision must be a SHA-256")
-            return "POST","/api/graph",{"action":"delete","id":args["id"],"revision":args["revision"],"confirm":True}
-        if action=="apply":
-            try:ops=json.loads(args["operations_json"])
-            except (ValueError,TypeError) as ex:raise TnsParseError("Invalid graph operations JSON") from ex
-            if not isinstance(ops,list) or not ops:raise TnsParseError("Graph operations must be a nonempty JSON list")
-            if not re.fullmatch(r"[a-f0-9]{64}",args["revision"]):raise TnsParseError("Graph revision must be a SHA-256")
-            return "POST","/api/graph",{"action":"apply","revision":args["revision"],"operations":ops}
     if group=="model":
         if action=="list":return "GET","/api/inference/catalog",None
         if action=="imports":return "GET","/api/inference/imports",None
@@ -910,7 +836,7 @@ def corpus_build_request(a):
 
 def _build_subparser(cmd_id: str, topic: str) -> _SafeArgumentParser:
     p = _SafeArgumentParser(prog=f"tns {cmd_id}", topic=topic)
-    if cmd_id.startswith(("sources ","web ","posttrain ","model ","graph ","board ","custom-node ")):
+    if cmd_id.startswith(("sources ","web ","posttrain ","model ", "workflow ","board ")):
         add_operator_arguments(p,cmd_id)
     elif cmd_id.startswith("arch "):
         add_arch_arguments(p, cmd_id.split(" ", 1)[1])
@@ -1104,7 +1030,7 @@ def parse_tns_command(raw_command: str) -> Dict[str, Any]:
     # Command-specific argument normalization & validation
     if cmd_id.startswith("arch "):
         parsed_args = arch_payload(cmd_id.split(" ", 1)[1], parsed_args)
-    elif cmd_id in ("posttrain config","graph apply","graph preflight","graph run","graph delete","graph status","graph stop"):
+    elif cmd_id in ("posttrain config","workflow save","workflow preflight","workflow run","workflow status","workflow stop"):
         operator_request(cmd_id,parsed_args)
     elif cmd_id == "help":
         parsed_args = {"topic": " ".join(parsed_args.get("topic") or []).strip()}

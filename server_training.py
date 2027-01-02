@@ -16,7 +16,7 @@ import torch.nn as nn
 
 import config
 import core
-import nodetorch_ops
+import torch_optim
 import architecture
 import corpus_tokens
 import dataset
@@ -985,10 +985,8 @@ def stop_training_jobs(node_filter: str = ""):
         target = server_workers._resolve_worker_id(target)
     # Freeze pipeline dispatch before removing queued jobs. Workers already
     # dispatched are deliberately not marked terminal until their receipts arrive.
-    graph_stopped = False
-    if not target:
-        import server_graph_runtime
-        graph_stopped=server_graph_runtime.request_stop()
+    # Python workflows are stopped by their exact execution ID, never by
+    # a native training stop which might have been issued by the script.
     pipeline_stopped = stop_pipeline("Stopped by user") if not target else False
     cancelled_queued = []
     active_list = []
@@ -1012,18 +1010,16 @@ def stop_training_jobs(node_filter: str = ""):
         cancel_queued_job(job, "Cancelled before worker dispatch")
         if target and job:
             advance_pipeline(completed_job=job, error="Queued worker job cancelled", worker_name=target)
-    if cancelled_queued or active_list or pipeline_stopped or graph_stopped:
+    if cancelled_queued or active_list or pipeline_stopped:
         server_state.event("Coordinator", f"Stop requested (cancelled queued: {cancelled_queued}, active: {active_list}, pipeline_stopped={pipeline_stopped})")
     return {
         "cancelled_queued": cancelled_queued,
         "active_jobs_running": active_list,
         "merge_running": mr,
         "pipeline_stopped": pipeline_stopped,
-        "graph_stopped": graph_stopped,
         "message": (
             f"Cancelled {len(cancelled_queued)} queued job(s)."
             + (" Pipeline stopped." if pipeline_stopped else "")
-            + (" Graph stop requested; any current model operation finishes without launching successors." if graph_stopped else "")
             + (f" {len(active_list)} active worker job(s) remain running until completion; active cancellation is not supported." if active_list else "")
         ),
     }
@@ -1043,8 +1039,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
     graph_resume=(graph_context or {}).get("resume")
     graph_flex=bool((graph_context or {}).get("assignment"))
     graph_specialist=graph_flex and typ=="expert"
-    min_graph_protocol=(nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL if graph_flex else
-                        nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL)
+    min_graph_protocol=(torch_optim.GRAPH_FLEXOLMO_PROTOCOL if graph_flex else
+                        torch_optim.GRAPH_RESUME_PROTOCOL if graph_resume else torch_optim.GRAPH_PROTOCOL)
     if selected_training["model"]["arch_type"] in ("qwen3","flexolmo") and core.model_backends.transformers_version()!=architecture.TRANSFORMERS_VERSION:
         return {"error":f"Coordinator needs transformers=={architecture.TRANSFORMERS_VERSION}; update dependencies"},409
     current_plan=architecture.manifest_for_training(selected_training)["plan"]
@@ -1061,8 +1057,8 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
     exact_product=None
     if exact_prepared and not graph_specialist:
         try:
-            import graph_data_jobs
-            exact_product=graph_data_jobs.product_for_artifact(exact_prepared)
+            import prepared_artifacts
+            exact_product=prepared_artifacts.product_for_artifact(exact_prepared)
             if len(exact_product["shards"])!=architecture.data_shard_count(selected_training):
                 raise ValueError("Prepared shard count differs from the selected architecture")
             selected_node=server_state.nodes.get(d.get("node"),{})
@@ -1268,7 +1264,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
         if server_state.nodes.get(name,{}).get("protocol",1)<corpus_worker_protocol(run_training_copy):
             return {"error":f"Pinned corpus requires worker protocol {corpus_worker_protocol(run_training_copy)}"},409
         if graph_resume:
-            import graph_resume as continuation
+            import checkpoint_resume as continuation
             continuation.stage_source(graph_resume,rdir_active)
         token_product=pin_token_preparation(run_training_copy,rdir_active,product=exact_product)
         if token_product is None and (run_training_copy.get("tokenizer") or {}).get("type", "byte") == "bpe":
@@ -1343,7 +1339,7 @@ def enqueue_training_job(d, *, pipeline_id=None, on_queued=None, training_overri
             "private_swarm": bool(server_state.settings["network"].get("private_swarm", False)),
         }
         if graph_context:
-            import graph_resume as continuation
+            import checkpoint_resume as continuation
             identity=continuation.data_identity(load_run_meta(rid),rdir_active,run_training_copy,
                 tokenizer_sha256_for_run(run_training_copy,run_dir=rdir_active))
             if graph_resume and identity!=graph_resume["data_identity"]:
@@ -1494,7 +1490,7 @@ def _dispatch_pipeline_experts():
                 _cancel_failed_graph_specialists_locked(pipe)
                 _pipeline_terminal(pipe)
                 return []
-            free_workers=_available_enabled_workers_locked(selected,min_protocol=nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL,require_slot=False)
+            free_workers=_available_enabled_workers_locked(selected,min_protocol=torch_optim.GRAPH_FLEXOLMO_PROTOCOL,require_slot=False)
             for slot in pipe["remaining_experts"][:]:
                 worker=assignment["experts"][slot]
                 if worker in pipe["dispatched_experts"]:
@@ -1557,7 +1553,7 @@ def start_pipeline(*, steps=None, new_run=False, resume=False, resume_run_id=Non
         if graph_context and (server_state.preparing_jobs or server_state.inference_lock.locked()):raise RuntimeError("Wait for active jobs or inference")
         graph_resume=(graph_context or {}).get("resume")
         assignment=(graph_context or {}).get("assignment")
-        min_proto=(nodetorch_ops.GRAPH_FLEXOLMO_PROTOCOL if assignment else nodetorch_ops.GRAPH_RESUME_PROTOCOL if graph_resume else nodetorch_ops.GRAPH_PROTOCOL) if graph_context else 1
+        min_proto=(torch_optim.GRAPH_FLEXOLMO_PROTOCOL if assignment else torch_optim.GRAPH_RESUME_PROTOCOL if graph_resume else torch_optim.GRAPH_PROTOCOL) if graph_context else 1
         free_workers = _available_enabled_workers_locked(selected,min_protocol=min_proto,require_slot=not bool(assignment))
         if worker:free_workers=[n for n in free_workers if n==worker]
         if not free_workers:

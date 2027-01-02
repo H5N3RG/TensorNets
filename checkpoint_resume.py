@@ -49,7 +49,7 @@ def _check_data(t,folder,identity):
 
 
 def inspect_source(model_ref):
-    import server_graph_artifacts as artifacts
+    import model_artifacts as artifacts
     import server_training as training
     if not isinstance(model_ref,str) or not model_ref.endswith(":trunk"):
         raise ValueError("Select an exact saved training checkpoint (run_id:trunk), not Safetensors")
@@ -86,7 +86,7 @@ def validate_recipe(source,t,ref,optimizer,scheduler):
 
 def stage_source(source,child):
     """Snapshot the parent checkpoint and verified tokenizer/preparation."""
-    import server_graph_artifacts as artifacts
+    import model_artifacts as artifacts
     import server_training as training
     ref,folder,path,t,tok=artifacts.inspect_artifact(source["artifact"])
     manifest=training.load_run_meta(ref["run_id"])

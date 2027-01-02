@@ -46,8 +46,8 @@ def _parse_agent_json():
 
 def _internal_api(method: str, path: str, payload=None):
     """Invoke our own coordinator Flask routes via WSGI test_client for 100% consistent behavior."""
-    if path.split("?",1)[0].rstrip("/") == "/api/operator/custom-node-approval":
-        raise ValueError("Agent cannot grant or revoke custom-node trust")
+    if path.split("?",1)[0].rstrip("/") == "/api/operator/workflow-approval":
+        raise ValueError("Agent cannot approve Python source execution")
     client = _flask_app.test_client()
     headers = {"X-Token": server_state.TOKEN,"X-TNS-Internal-Agent":"1"}
     if method == "GET":
@@ -880,7 +880,7 @@ def _tns_corpus_build(args):
 
 
 def _tns_operator(cmd_id,args):
-    if cmd_id.startswith(("web ","custom-node ")) or cmd_id in ("graph apply","graph new","graph save-as"):
+    if cmd_id.startswith(("web ","workflow save")) or cmd_id in ("workflow new","workflow clone"):
         serialized=json.dumps(args,ensure_ascii=False)
         if any(secret in serialized for secret in _runtime_secrets()) or agent_tns._SECRET_VALUE_RE.search(serialized):
             raise ValueError("Credentials must not be sent to web providers or stored in workflow graphs")
@@ -936,7 +936,7 @@ _TNS_HANDLERS = {
     "corpus cancel": lambda a:_internal_api("POST","/api/data/builder",{"action":"cancel","id":a["id"]}),
     "files delete": _tns_files_delete,
     **{c["id"]: _tns_arch for c in agent_tns.list_commands() if c["id"].startswith("arch ")},
-    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model ","graph ","board ","custom-node "))},
+    **{c["id"]: (lambda a, key=c["id"]: _tns_operator(key,a)) for c in agent_tns.list_commands() if c["id"].startswith(("sources ","web ","posttrain ","model ", "workflow ","board "))},
 }
 
 
@@ -950,8 +950,8 @@ def _agent_tool_tns(args):
 
 def _current_wait_events():
     """Explicit wait enrolls the active graph, otherwise only the current run."""
-    import server_graph_runtime
-    graph = server_graph_runtime.active_summary()
+    import server_workflows
+    graph = server_workflows.active_summary()
     if graph and graph.get("event_id"):
         return [graph["event_id"]]
     with server_state.lock:

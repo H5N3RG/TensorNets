@@ -116,76 +116,14 @@ def run_board_loop(stop):
 
 
 def requirements(workflow,revision):
-    """Derive a conservative workload description without requiring a currently
-    available worker. This is metadata inspection, not execution preflight.
-    """
-    import nodetorch
-    import server_nodetorch
-    import server_graph_runtime as runtime
-    import graph_data_jobs
-    import core
-    with state.lock:
-        doc=server_nodetorch._read()
-        if workflow not in doc["workflows"]:raise ValueError("Unknown saved workflow")
-        graph=nodetorch.validate(doc["workflows"][workflow])[0]
-        if server_nodetorch._revision(workflow,graph)!=revision:raise ValueError("Workflow revision changed; reload the saved graph")
-        precision=state.settings["hardware"]["precision"]
-    if nodetorch.diagnostics(graph):raise ValueError("Connect all required graph inputs before publishing")
-    nodes,links=runtime._flatten(graph)
-    if any(n.get("kind")!="core" or n.get("operation") not in runtime.PLANNERS for n in nodes.values()):
-        raise ValueError("Publish only native executable workflows")
-    import nodetorch_ops
-    used={binding[0] for ports in links.values() for binding in ports.values() if binding}
-    if not any(nodetorch_ops.CORE[n["operation"]]["role"]=="init" for n in nodes.values()) or not any(nodetorch_ops.CORE[n["operation"]]["role"]=="exit" for n in nodes.values()):
-        raise ValueError("Workflow needs a valid source and output")
-    for key,n in nodes.items():
-        spec=nodetorch_ops.CORE[n["operation"]]
-        if key not in used and spec["role"]!="exit":raise ValueError("Connect all non-terminal operations before publishing")
-        if any(binding is None and port not in spec.get("optional_inputs",[]) for port,binding in links[key].items()):raise ValueError("Connect all required leaf inputs before publishing")
-
-    if any(n.get("operation")=="tns-posttrain" for n in nodes.values()):
-        raise ValueError("Posttraining workload offers are not yet supported")
-    rows=[]
-    for key,n in nodes.items():
-        if n.get("operation")!="tns-train":continue
-        model_link=links[key].get("model"); data_link=links[key].get("tokens")
-        if not model_link or not data_link:raise ValueError("Trainer needs a model and prepared tokens")
-        model=nodes[model_link[0]]
-        provider=nodes[data_link[0]]
-        if model.get("operation")!="tns-model" or (links[model_link[0]].get("tokenizer") or ("",))[0]!=data_link[0]:
-            raise ValueError("Model/tokenizer lineage differs from the training data")
-        opt_link=links[key].get("optimizer");sched_link=links[key].get("scheduler")
-        if not opt_link or not sched_link or nodes[opt_link[0]].get("operation")!="torch-optimizer" or nodes[sched_link[0]].get("operation")!="torch-scheduler" or links[opt_link[0]].get("model")!=model_link or links[sched_link[0]].get("optimizer")!=opt_link:
-            raise ValueError("Trainer optimizer/scheduler model lineage is inconsistent")
-        p=provider["params"]
-        operation=provider["operation"]
-        if operation=="tns-prepare-data":
-            tokenizer_type=p["tokenizer_type"]; vocab=p["vocab_size"] if tokenizer_type=="bpe" else 256
-        elif operation=="tns-tokenizer":
-            tokenizer_type=p["type"]; vocab=p["vocab_size"] if tokenizer_type=="bpe" else 256
-        elif operation=="tns-prepared-dataset":
-            artifact=graph_data_jobs.prepared_artifact(p["preparation_id"],p["preparation_sha256"])
-            tokenizer_type=artifact["recipe"]["tokenizer_type"]; vocab=artifact["recipe"]["vocab_size"] if tokenizer_type=="bpe" else 256
-        else:raise ValueError("Unsupported prepared-token provider")
-        m=dict(model["params"]);arch=m.pop("architecture");specialists=m.pop("specialist_count") if arch=="flexolmo" else 0
-        m.pop("specialist_count",None);top=m.pop("flex_top_k")
-        t=config.operator_default_training()
-        t["model"].update(m,arch_type=arch,vocab_size=vocab)
-        t["tokenizer"].update(type=tokenizer_type,vocab_size=vocab,path="")
-        t["experts"]=[]
-        if arch=="flexolmo":
-            t["model"]["flex_top_k"]=top
-            t["experts"]=[{"name":f"specialist{i}","width":m["d_model"]*m["ffn_mult"]} for i in range(specialists)]
-        t=config.validate_training(t)
-        count=core.count_parameters(t)["total"]
-        p=n["params"]
-        # These are descriptive estimates, NOT a GPU fit guarantee. The total
-        # parameter footprint is for all model weights, not per FlexOlmo worker.
-        # Full forward/backward activations, optimizer and framework overhead
-        # are not included. Different workers can use different precisions.
-        rows.append({"architecture":arch,"parameters":int(count),"context":int(m["ctx_len"]),"batch_size":max(p["batch_size"],p["expert_batch_size"]) if specialists else p["batch_size"],"steps":max(p["steps"],p["expert_steps"]) if specialists else p["steps"],"precision":precision,"specialists":specialists,"weight_bytes_lower_bound":int(count)*2})
-    if not rows:raise ValueError("No supported causal LM trainer in this workflow")
-    return rows
+    import server_workflows
+    with server_workflows._LOCK:
+        project=server_workflows._project(server_workflows._index(),workflow)
+        if project["revision"]!=revision:raise ValueError("Python source changed; reload the project")
+        if not server_workflows.preflight(project)["ready"]:raise ValueError("Python source has syntax errors")
+    # Arbitrary Python cannot have its compute requirements reliably inferred
+    # from static source. An offer is coordination metadata, not code dispatch.
+    return [{"kind":"python","placement":"operator-managed","requirements":"not-inferred"}]
 
 
 def api():

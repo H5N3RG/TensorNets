@@ -1233,22 +1233,8 @@ def _operator_defaults(args,url,token):
     from tensornets.operator import confirm
     group,action=args.command,args.action
     def get(path):return _cli_library_request(url,token,"GET",path)
-    if group=="graph":
-        if action=="run" and not args.revision:
-            row=get("/api/graph?view=status");args.revision=row["revision"]
-        elif action=="stop" and (not args.workflow or not args.event):
-            active=get("/api/graph?view=run").get("active")
-            if not active:raise ValueError("No active graph job")
-            if args.workflow and args.workflow!=active["workflow_id"] or args.event and args.event!=active["event_id"]:
-                raise ValueError("The specified workflow or event is not the active graph job")
-            args.workflow=active["workflow_id"];args.event=active["event_id"]
-        elif action in ("open","delete"):
-            row=_exact_operator_target(get("/api/graph?view=status")["workflows"],args.id)
-            args.id=row["id"]
-            if action=="delete":
-                if not args.revision:args.revision=row["revision"]
-                confirm("Delete saved workflow "+row["name"]+" ("+row["id"]+")? Datasets and models stay.",bool(args.confirm or args.yes))
-                args.confirm=True
+    if group=="workflow" and action in ("run","preflight","save","clone") and not args.revision:
+        args.revision=get("/api/workflows")["project"]["revision"]
     if group=="sources" and action=="delete" and not args.revision:
         row=_exact_operator_target(get("/api/data/sources")["sources"],args.id)
         confirm("Remove dataset source "+str(row.get("name",args.id))+"? Downloaded data stays.",args.yes)
@@ -1257,6 +1243,36 @@ def _operator_defaults(args,url,token):
         row=_exact_operator_target(get("/api/inference/adapters")["adapters"],args.run_id,"run_id")
         confirm("Delete adapter "+row["run_id"]+"? Its existing merged model stays.",args.yes)
         args.revision=row["revision"]
+
+
+def cmd_jobs(args):
+    from urllib.parse import urlencode
+    from tensornets.operator import emit
+    cfg=config.load()
+    query={"limit":args.limit}
+    if args.before is not None:query["before"]=args.before
+    out=_cli_library_request(f"http://127.0.0.1:{cfg['network']['port']}",config.token(),"GET","/api/jobs?"+urlencode(query))
+    emit(out,args,"jobs")
+    return 0
+
+
+def cmd_workflow_approve(args):
+    from urllib.parse import quote
+    from tensornets.operator import confirm
+    cfg=config.load();url=f"http://127.0.0.1:{cfg['network']['port']}";tok=config.token()
+    path="/api/operator/workflow-approval"
+    review=_cli_library_request(url,tok,"GET",path+"?event_id="+quote(args.event,safe=""))
+    if args.revision and review["revision"]!=args.revision:raise ValueError("Source revision changed")
+    if args.yes and not args.revision:raise ValueError("--yes requires the exact reviewed --revision")
+    print("Source revision:",review["revision"],file=sys.stderr)
+    print(review["warning"],file=sys.stderr)
+    for filename,source in review["files"].items():
+        safe="".join(ch if ch in "\n\t" or ch.isprintable() else repr(ch)[1:-1] for ch in source)
+        print("\n--- "+filename+" ---\n"+safe,file=sys.stderr)
+    confirm("Decline this execution?" if args.decline else "Execute exactly this Python source?",args.yes)
+    result=_cli_coord_request(url,tok,"POST",path,{"event_id":args.event,"revision":review["revision"],"approve":not args.decline})
+    print(json.dumps(result,ensure_ascii=False))
+    return 0
 
 
 def cmd_operator(args):
@@ -1273,7 +1289,7 @@ def cmd_operator(args):
         except (ValueError,TypeError,AttributeError):message=str(ex)
         raise ValueError(message) from ex
     emit(out,args)
-    return 1 if args.command=="posttrain" and args.action=="preflight" and not out.get("ready") else 0
+    return 1 if args.command in ("posttrain","workflow") and args.action in ("preflight","run") and not out.get("ready",True) else 0
 
 
 def _cli_library_request(url,token,method,path):
@@ -1730,12 +1746,22 @@ def _sync_update_files(src_root: Path, dst_root: Path):
     # Retired source modules from pre-static-corpus copied installations.
     # Preserve them outside the import path; never touch datasets/checkpoints.
     retired=("data_providers.py","dataset_registry.py","german_commons.py","hf_corpus.py","open_catalog.py","token_shards.py")
+    if (src_root/"server_workflows.py").is_file() and (src_root/"nodetorch_runner.py").is_file():
+        retired += ("nodetorch_ops.py","server_nodetorch.py","server_graph_runtime.py",
+                    "graph_data_jobs.py","graph_posttraining.py","graph_resume.py",
+                    "server_graph_artifacts.py","workflow_export.py","torch_export_runtime.py",
+                    *("tensornets/extensions/"+x+".py" for x in
+                      ("__init__","sdk","runner","server","references","custom_nodes")))
     if (src_root/"corpus_store.py").is_file():
         for name in retired:
             old=dst_root/name
-            if old.is_file() and not (src_root/name).exists():
+            if old.is_file() and not old.is_symlink() and not (src_root/name).exists():
+                if any((dst_root / parent).is_symlink() for parent in Path(name).parents):continue
                 backup=dst_root/".tensornets"/"retired_source"/name
                 backup.parent.mkdir(parents=True,exist_ok=True)
+                if backup.exists() and backup.read_bytes()!=old.read_bytes():
+                    suffix=__import__("hashlib").sha256(old.read_bytes()).hexdigest()[:12]
+                    backup=backup.with_name(backup.name+"."+suffix)
                 if not backup.exists():shutil.copyfile(old,backup)
                 old.unlink()
                 changed+=1
@@ -1935,14 +1961,13 @@ def _output_flags(parser):
 
 def build_parser():
     ap = argparse.ArgumentParser(prog="tns", description="TensorNets operator and automation CLI.",
-        epilog="Quick commands: nodes (custom package list), approve PACKAGE, cn, g, jobs, models, datasets, runs. Place --json or --light before a command to choose its output mode.")
+        epilog="Quick commands: w (workflow), jobs, models, datasets, runs. Place --json or --light before a command to choose its output mode.")
     _output_flags(ap)
     sub = ap.add_subparsers(dest="command", required=True)
-    try:
-        from tensornets.extensions.custom_nodes import add_cli
-    except ModuleNotFoundError as ex:
-        if (Path(__file__).resolve().parent / "server.py").is_file():raise
-    else:add_cli(sub)
+    jobs = sub.add_parser("jobs",help="List the shared job ledger")
+    jobs.add_argument("--limit",type=int,default=25)
+    jobs.add_argument("--before",type=int,default=None)
+    jobs.set_defaults(func=cmd_jobs);_output_flags(jobs)
     cfg = sub.add_parser("config", help="Show or change .tensornets/config.json")
     cfg.set_defaults(func=cmd_show, json=False)
     csub = cfg.add_subparsers(dest="action", required=False)
@@ -2186,8 +2211,8 @@ def build_parser():
     except ModuleNotFoundError as ex:
         if ex.name!="agent_tns":raise
     else:
-        for group in ("sources","web","posttrain","model","graph","board"):
-            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Legacy direct posttraining configuration and jobs","model":"Local model import and LoRA adapters","graph":"Standard shared workflow editor and executor","board":"Optional broker bulletin board"}[group])
+        for group in ("sources","web","posttrain","model","workflow","board"):
+            group_parser=sub.add_parser(group,help={"sources":"Dataset source library","web":"Public web research","posttrain":"Legacy direct posttraining configuration and jobs","model":"Local model import and LoRA adapters","workflow":"Python projects and observed execution","board":"Optional broker bulletin board"}[group])
             actions=group_parser.add_subparsers(dest="action",required=True)
             for entry in research_cli.list_commands(group):
                 action=entry["id"].split(" ",1)[1]
@@ -2195,11 +2220,19 @@ def build_parser():
                 research_cli.add_operator_arguments(parser,entry["id"])
                 _output_flags(parser)
                 # The agent parser still requires exact revisions and IDs.
-                if (group,action) in (("graph","run"),("graph","delete"),("graph","stop"),("sources","delete"),("model","adapter-delete")):
+                if (group,action) in (("workflow","run"),("workflow","preflight"),("workflow","save"),("workflow","clone"),("sources","delete"),("model","adapter-delete")):
                     for flag in ("--revision","--workflow","--event","--confirm"):
                         if flag in parser._option_string_actions:parser._option_string_actions[flag].required=False
                     if action in ("delete","adapter-delete"):parser.add_argument("-y","--yes",action="store_true",help="Confirm this exact deletion")
                 parser.set_defaults(func=cmd_operator)
+            if group=="workflow":
+                parser=actions.add_parser("approve",help="Review exact Python source and authorize or decline local execution")
+                parser.add_argument("event")
+                parser.add_argument("--decline",action="store_true")
+                parser.add_argument("--revision",default=None)
+                parser.add_argument("-y","--yes",action="store_true")
+                parser.set_defaults(func=cmd_workflow_approve)
+
 
     # Generate the architecture CLI from the same command registry used by
     # the in-process agent. Only the ordinary CLI permits local file input.
@@ -2225,7 +2258,7 @@ def build_parser():
             _output_flags(parser)
             parser.set_defaults(func=cmd_arch)
 
-    trn = sub.add_parser("train", help="Legacy direct-training jobs; use graph for new workflows")
+    trn = sub.add_parser("train", help="Native worker training services; use workflow for Python projects")
     tsub = trn.add_subparsers(dest="action", required=True)
     for t_act in ("status", "preflight"):
         tp = tsub.add_parser(t_act, help=f"Show training {t_act}")
@@ -2276,11 +2309,9 @@ def main(argv=None):
         if global_mode and global_mode!=mode:
             print("Choose either --json or --light",file=sys.stderr);return 2
         global_mode=mode
-    aliases={"nodes":["custom-node","list"],"approve":["custom-node","trust"],
-             "g":["graph"],"jobs":["graph","status","--jobs"],"models":["model","list"],
-             "datasets":["files","list"],"runs":["run","list"]}
+    aliases={"w":["workflow"],"models":["model","list"],"datasets":["files","list"],"runs":["run","list"]}
     if argv and argv[0] in aliases:argv=aliases[argv[0]]+argv[1:]
-    if len(argv)>1 and argv[0] in ("graph","model","files","run","sources") and argv[1]=="ls":argv[1]="list"
+    if len(argv)>1 and argv[0] in ("workflow","model","files","run","sources") and argv[1]=="ls":argv[1]="list"
     # The repair path must not import any optional application modules or build
     # their parsers: the previous updater may have omitted the package tree.
     if argv and argv[0] == "update":

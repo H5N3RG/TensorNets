@@ -561,7 +561,7 @@ def train(params, fwd, data, steps, dev, report, lr=3e-4, size=16, *,
     scaler = make_grad_scaler(dev, precision)
     scheduler=None
     if graph_recipe:
-        from nodetorch_ops import make_optimizer,make_scheduler
+        from torch_optim import make_optimizer,make_scheduler
         continuation=graph_checkpoint_state(resume_meta,graph_recipe) if resume_meta is not None else None
         if continuation:
             if continuation["device_type"]!=device_type(dev) or continuation["precision"]!=precision or continuation["torch_version"]!=str(torch.__version__):

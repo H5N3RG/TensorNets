@@ -9,93 +9,27 @@ import re
 import threading
 from pathlib import Path
 from flask import request
-from .extensions import custom_nodes as sdk
+from corpus_builder import atomic_json
 import server_auth
 import server_state as state
 
-TABS=("graph","network","data","inference","custom-nodes","settings","agent")
+TABS=("graph","network","data","inference","settings","agent")
 _lock=threading.RLock()
 _checks={}
-_STATIC_GRAPH=re.compile(r"required input|connect |valid source|valid output|same prepared artifact|lineage|context length|specialist count|choose native|invalid (?:graph|node|parameter)|unknown (?:node|parameter)|unsupported (?:optimizer|scheduler)|missing (?:optimizer|scheduler)|source.*design-only|not a valid|only one incoming",re.I)
+def _dismissed_path():return Path(state.ROOT)/".tensornets"/"attention-dismissed.json"
 
-def _root():return str(Path(state.ROOT).resolve())
-
-def record_graph(workflow,revision,result):
-    """Only explicit saved-workflow preflight/run checks; not routine drafts."""
-    with _lock:
-        key=(_root(),workflow)
-        if result.get("ready"):
-            _checks.pop(key,None)
-        else:
-            errors=[e for e in result.get("errors",[]) if isinstance(e,dict) and _STATIC_GRAPH.search(str(e.get("message",""))) and not re.search(r"worker|pending|trust|digest|available|waiting|dependency",str(e.get("message","")),re.I)]
-            if errors:_checks[key]=(revision,errors[:50])
-            else:_checks.pop(key,None)
-        while len(_checks)>64:_checks.pop(next(iter(_checks)))
+def _read_dismissed():
+    p=_dismissed_path()
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
 
 def _notice(tab,kind,target,message,*,title=None,dismissible=False,attempt=""):
     identity=hashlib.sha256(json.dumps([tab,kind,target,attempt],sort_keys=True).encode()).hexdigest()[:24]
     return {"id":identity,"tab":tab,"kind":kind,"target":str(target),"title":title or str(target),
             "message":str(message)[:350],"dismissible":dismissible}
 
-def _nodes(graph):
-    for node in graph.get("nodes",[]):
-        if node.get("kind")=="subgraph":yield from _nodes(node.get("graph",{}))
-        elif node.get("kind")=="core":yield node
-
-def _graph_packages(packages):
-    import server_nodetorch as graph_api
-    notices=[];needed=set()
-    doc=graph_api._read();wid=doc["active"];graph=doc["workflows"][wid]
-    rows={p.get("operation"):p for p in packages if p.get("operation")}
-    already=set()
-    for node in _nodes(graph):
-        op=node.get("operation","")
-        match=re.fullmatch(r"custom-([a-z][a-z0-9_-]{0,47})-([a-f0-9]{64})",op)
-        if not match:continue
-        row=rows.get(op)
-        if row and not row.get("ready"):
-            needed.add(row["package"])
-        elif row is None and op not in already:
-            already.add(op)
-            notices.append(_notice("graph","missing-custom",node["id"],
-                "Pinned custom-node revision is missing or changed; restore it or replace this graph node.",
-                title=match[1]+" · "+node.get("label","custom node"),attempt=op))
-    with _lock:checked=_checks.get((_root(),wid))
-    # Persisted graph is normalized on save. A changed revision invalidates
-    # every old static preflight diagnosis.
-    if checked and checked[0]==graph_api._revision(wid,graph_api.nodetorch.validate(graph)[0]):
-        groups={}
-        for error in checked[1]:
-            key=error.get("node") or "workflow"
-            groups.setdefault(key,[]).append(error["message"])
-        for key,errors in groups.items():
-            notices.append(_notice("graph","preflight",key,"; ".join(dict.fromkeys(errors)),title="Preflight · "+key,attempt=checked[0]))
-    return notices,needed
-
-def _custom(packages,needed):
-    out=[]
-    try:requests=sdk._read_state(state.ROOT,"custom-node-delete-requests.json")
-    except (ValueError,OSError):requests={}
-    for row in packages:
-        name=row["package"]
-        req=requests.get(name,{})
-        if isinstance(req,dict) and req.get("digest")==row.get("digest") and row.get("digest"):
-            out.append(_notice("custom-nodes","delete-request",name,"Agent requested deletion. Review affected saved workflows before confirming.",title=name,dismissible=True,attempt=str(req.get("requested_at"))+row["digest"]))
-            continue
-        if row.get("error"):
-            # Invalid, intentionally editable drafts are not requests for
-            # operator intervention unless referenced by the current graph.
-            continue
-        if row.get("ready"):continue
-        if row.get("review_declined") and name not in needed:continue
-        if row.get("missing_dependencies"):
-            message="Install required dependencies: "+", ".join(row["missing_dependencies"])
-            kind="dependency"
-        else:
-            message="Review and approve this exact package revision before it can run."
-            kind="package-review"
-        out.append(_notice("custom-nodes",kind,name,message,title=name,attempt=row["digest"]))
-    return out
+def _python():
+    import server_workflows
+    return [_notice("graph","python-approval",r["event_id"],"Review exact Python source before local execution.",title=r["name"],attempt=r["revision"]) for r in server_workflows.pending_approvals()]
 
 def _network():
     radar=getattr(state,"radar_manager",None)
@@ -176,15 +110,10 @@ def snapshot():
     tabs={tab:[] for tab in TABS}
     def add(rows):
         for row in rows:tabs[row["tab"]].append(row)
-    try:packages=sdk.discover(state.ROOT)
-    except (ValueError,OSError,TypeError):packages=[]
-    try:graph,needed=_graph_packages(packages);add(graph)
-    except (ValueError,KeyError,OSError,TypeError,RecursionError):needed=set()
-    add(_custom(packages,needed))
-    for fn in (_network,_data,_models,_settings,_agent):
+    for fn in (_python,_network,_data,_models,_settings,_agent):
         try:add(fn())
         except (ValueError,KeyError,OSError,TypeError,RuntimeError,AttributeError):continue
-    try:dismissed=set(sdk._read_state(state.ROOT,"attention-dismissed.json"))
+    try:dismissed=set(_read_dismissed())
     except (ValueError,OSError):dismissed=set()
     for tab in tabs:
         tabs[tab]=[item for item in tabs[tab] if not item["dismissible"] or item["id"] not in dismissed]
@@ -201,10 +130,11 @@ def api():
         if request.headers.get("X-TNS-Internal-Agent")=="1":raise ValueError("Operator dismissal required")
         notice=next((row for rows in snapshot()["tabs"].values() for row in rows if row["id"]==body["id"]),None)
         if not notice or not notice["dismissible"]:raise ValueError("This notice requires resolving the actual request")
-        with sdk._mutation(state.ROOT):
-            saved=sdk._read_state(state.ROOT,"attention-dismissed.json")
+        with _lock:
+            saved=_read_dismissed()
             saved[notice["id"]]=True
-            while len(saved)>1000:saved.pop(next(iter(saved)),None)
-            sdk._atomic(sdk._state(state.ROOT,"attention-dismissed.json"),sdk._json(saved))
+            while len(saved)>1000:saved.pop(next(iter(saved)))
+            _dismissed_path().parent.mkdir(parents=True,exist_ok=True)
+            atomic_json(_dismissed_path(),saved)
         return server_auth.json_response(snapshot())
     except (ValueError,OSError,KeyError,TypeError) as ex:return server_auth.json_response({"error":str(ex)[:300]},code=400)

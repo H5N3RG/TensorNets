@@ -52,16 +52,9 @@ def _caps(data):
 
 
 def _requirements(value):
-    # Reject every unpublished field: graph source, dataset paths, secrets,
-    # worker names and arbitrary payloads never enter the board.
-    if not isinstance(value,list) or not 1<=len(value)<=64:raise ValueError("Invalid trainer requirements")
-    result=[]
-    fields={"architecture","parameters","context","batch_size","steps","precision","specialists","weight_bytes_lower_bound"}
-    for row in value:
-        if not isinstance(row,dict) or set(row)!=fields:raise ValueError("Invalid trainer requirements")
-        if row["architecture"] not in ("modern","qwen3","flexolmo") or row["precision"] not in ("auto","fp32","fp16","bf16"):raise ValueError("Unsupported architecture or precision")
-        result.append({k:row[k] if k in ("architecture","precision") else _number(row[k],k,0 if k=="specialists" else 1,10**18) for k in fields})
-    return result
+    expected=[{"kind":"python","placement":"operator-managed","requirements":"not-inferred"}]
+    if value!=expected:raise ValueError("Invalid Python coordination offer metadata")
+    return expected
 
 
 class BulletinBoard:

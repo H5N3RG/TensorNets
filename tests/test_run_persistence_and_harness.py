@@ -136,7 +136,7 @@ class HarnessPersistenceTest(unittest.TestCase):
 
     def test_every_read_only_tool_runs(self):
         self.register_local(enabled=True, slot=0)
-        skip = {"infer", "compare", "hf search"}  # require positional args, trained model, or live HF Hub network
+        skip = {"infer", "compare", "hf search", "board preview", "workflow preflight", "workflow trace"}  # require positional args, trained model, or live HF Hub network
         for spec in agent_tns.COMMAND_REGISTRY:
             if spec["mode"] != "read" or spec["id"] in skip:
                 continue

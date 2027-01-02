@@ -160,7 +160,7 @@ def test_force_local_byte_preparation_protocol_and_pinned_spec(workspace,tmp_pat
     import server_data
     import prepared_peer
     import preprocessing_worker
-    from test_graph_execution import setup_graph
+    from workspace_fixtures import setup_workspace as setup_graph
     client,hdr=setup_graph(workspace,tmp_path,monkeypatch)
     # Existing direct-byte training still works without preparation, but
     # explicit graph preparation must actually publish an immutable product.

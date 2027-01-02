@@ -80,25 +80,6 @@ def _evaluation(receipt):
             "baseline_validation_loss": number(receipt.get("baseline_loss"))}
 
 
-def _sample(key, node):
-    import server_state
-    import server_agent
-    result = node["inference"]
-    # This is generated content, not a supervisor instruction. Limit length
-    # and remove known local credentials before it enters any provider context.
-    secrets = (server_state.TOKEN, server_state.BROKER_TOKEN, *server_agent._runtime_secrets())
-    prompt = node.get("prompt_excerpt")
-    return {"node_id": key, "status": node.get("status"),
-            "model_ref": (node.get("input_artifact") or {}).get("model_ref"),
-            "generated_tokens": number(result.get("generated_tokens")),
-            "seed": number(result.get("seed")),
-            "prompt_excerpt": eventlog.clean_text(prompt, 300, secrets) if isinstance(prompt, str) else None,
-            "temperature": number(node.get("temperature")),
-            "finish_reason": result.get("finish_reason"),
-            "continuation_excerpt": eventlog.clean_text(result.get("continuation", ""), 600,
-                                         secrets)}
-
-
 def report_for(event):
     """Report each stage separately (including FlexOlmo), without inventing evals."""
     training, evaluations, samples = [], [], []
@@ -115,29 +96,9 @@ def report_for(event):
             e = _evaluation(child)
             if e:
                 evaluations.append(e)
-    elif kind == "graph":
-        import server_graph_runtime
-        wid, eid = event.get("workflow_id"), event["event_id"]
-        row = job_events.graph_snapshot(wid, eid) if wid else None
-        if not row:
-            return {"report_status": "unavailable", "reason": "Exact graph snapshot not retained"}
-        for key, node in row.get("node_results", {}).items():
-            if node.get("operation") in ("tns-train", "tns-posttrain") and node.get("run_id"):
-                # Reuse the exact-worker and exact-export provenance checks
-                # from the same monitor that serves the Graph UI.
-                m = server_graph_runtime.node_metrics(wid, eid, key)
-                stages = m.get("stages", [m])
-                for stage in stages:
-                    if stage.get("available") and stage.get("job"):
-                        training.append({"node_id": key, **training_report(stage)})
-            if node.get("operation") == "tns-save-model" and node.get("validation_event_id"):
-                v = job_events.get(node["validation_event_id"])
-                if v and v.get("run_id") == node.get("run_id"):
-                    e = _evaluation(v)
-                    if e:
-                        evaluations.append({"node_id": key, **e})
-            if node.get("operation") == "tns-inference" and node.get("status") == "completed" and isinstance(node.get("inference"), dict):
-                samples.append(_sample(key, node))
+    elif kind == "python":
+        import server_workflows
+        return server_workflows.report(event["event_id"])
     else:
         return None
     return {"report_status": "available" if training or evaluations or samples else "no_measurements",

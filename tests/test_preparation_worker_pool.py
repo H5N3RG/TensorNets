@@ -12,8 +12,8 @@ import server_agent
 import server_data
 import server_preprocessing
 import server_state as state
-from test_dataset_workspace import RECIPE, finish_preparation, make_peer, prepared_graph
-from test_graph_execution import setup_graph
+from test_dataset_workspace import RECIPE, finish_preparation, make_peer
+from workspace_fixtures import setup_workspace as setup_graph
 from test_nodetorch import workspace
 from test_network_rework import isolated_net_server  # noqa: F401
 

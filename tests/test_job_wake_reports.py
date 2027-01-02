@@ -8,73 +8,12 @@ import pytest
 
 import job_events
 import job_reports
-import server_graph_runtime as runtime
 import server_state as state
 import server_training
-from test_graph_execution import setup_graph, graph, add_native, save_graph, run_worker_job, wait_graph
-from test_nodetorch import workspace, edge
+from workspace_fixtures import setup_workspace as setup_graph
+from test_nodetorch import workspace
 from test_network_rework import isolated_net_server
 from test_harness_pipeline_wait import _event_chat, _tc, _agent_status
-
-
-def test_graph_agent_wake_after_validation_and_inference(workspace, tmp_path, monkeypatch):
-    client, headers = setup_graph(workspace, tmp_path, monkeypatch)
-    g = graph()
-    add_native(g, "sample", "tns-inference", {"prompt":"The sun", "max_tokens":3, "temperature":0.0})
-    g["edges"].append(edge("sample-link", "out", "artifact", "sample", "artifact"))
-    revision = save_graph(client, headers, g)
-    entered, release = threading.Event(), threading.Event()
-    real_merge = server_training.merge_job
-    def delayed_merge(*args, **kwargs):
-        entered.set()
-        if not release.wait(15):
-            raise RuntimeError("test timed out waiting for export")
-        return real_merge(*args, **kwargs)
-    monkeypatch.setattr(server_training, "merge_job", delayed_merge)
-    sid, calls = _event_chat(client, headers, monkeypatch, [
-        _tc("tns graph run --revision "+revision),
-        {"content":"Reviewed the actual report.", "model":"fake", "tool_calls":[]},
-    ], mode="auto")
-    url = f"/api/agent/sessions/{sid}"
-    assert client.post(url+"/message", headers=headers, json={"content":"Train and evaluate the graph."}).status_code == 200
-    waiting = _agent_status(client, headers, sid, "waiting_for_jobs")
-    watch = waiting["job_wake"]["pending"][0]
-    assert watch["kind"] == "graph"
-    try:
-        job = run_worker_job(client, headers, monkeypatch)
-        assert entered.wait(10)
-        time.sleep(.15)
-        assert job_events.get(job["event_id"])["status"] == "completed"
-        assert job_events.get(watch["event_id"])["status"] == "pending"
-        assert len(calls) == 1
-        assert _agent_status(client, headers, sid, "waiting_for_jobs")
-    finally:
-        release.set()
-    done = wait_graph(client, headers)
-    assert done["status"] == "completed", done
-    final = _agent_status(client, headers, sid, "idle")
-    assert len(calls) == 2
-    content = [m["content"] for m in final["messages"] if m["role"] == "event"][-1]
-    receipt = json.loads(content.split("\n", 1)[1])[0]
-    assert receipt["event_id"] == watch["event_id"]
-    assert receipt["report"]["quality_status"] == "not_assessed"
-    t, = receipt["report"]["training_reports"]
-    assert t["event_id"] == job["event_id"]
-    assert t["checkpoint_committed"] is True
-    assert t["steps_processed_this_execution"] == 2
-    assert t["tokens_processed_this_execution"] == 2*2*32
-    assert t["stage_parameters"] > 0
-    assert math.isfinite(t["last_observed_training_loss"])
-    assert t["validation_loss"] == pytest.approx(server_training.load_run_eval(job["run_id"])["val_losses"]["merged"])
-    assert t["validation_perplexity"] == pytest.approx(math.exp(t["validation_loss"]))
-    e, = receipt["report"]["evaluation_reports"]
-    assert e["validation_loss"] == t["validation_loss"]
-    sample, = receipt["report"]["inference_samples"]
-    assert sample["node_id"] == "sample"
-    assert sample["generated_tokens"] <= 3
-    assert sample["prompt_excerpt"] == "The sun"
-    assert "continuation_excerpt" in sample
-    assert "not a quality verdict" in receipt["report"]["note"]
 
 
 def test_missing_values_are_not_success_and_posttrain_baseline_is_not_final():

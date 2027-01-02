@@ -16,7 +16,6 @@ import server_state
 import agent_tns
 import server_agent
 from test_nodetorch import workspace, isolated_net_server
-from test_graph_execution import graph
 
 ROOT=Path(__file__).resolve().parents[1]
 TOKEN="board-test-admission-token"
@@ -40,10 +39,8 @@ def call(url,member,body):
 
 
 def save_graph(client,h):
-    before=client.get("/api/graph",headers=h).json
-    r=client.post("/api/graph",headers=h,json={"action":"apply","revision":before["revision"],"operations":[{"op":"replace","graph":graph()}]})
-    assert r.status_code==200,r.data
-    return {"workflow":r.json["workflow_id"],"revision":r.json["revision"]}
+    p=client.get("/api/workflows",headers=h).json["project"]
+    return {"workflow":p["id"],"revision":p["revision"]}
 
 
 def test_real_board_requests_permissions_and_no_training(workspace,live_broker,monkeypatch):
@@ -55,7 +52,7 @@ def test_real_board_requests_permissions_and_no_training(workspace,live_broker,m
     target=save_graph(client,h)
     p=client.post("/api/network/board",headers=h,json={"action":"preview",**target})
     assert p.status_code==200,p.data
-    assert p.json["requirements"][0]["parameters"]>0
+    assert p.json["requirements"]==[{"kind":"python","placement":"operator-managed","requirements":"not-inferred"}]
     assert not server_state.nodes  # publication before any eligible Worker exists
     assert client.post("/api/network/board",headers=h,json={"action":"join","url":"http://example.org","token":TOKEN,"roles":["coordinator"]}).status_code==400
     joined=client.post("/api/network/board",headers=h,json={"action":"join","url":url,"token":TOKEN,"roles":["coordinator"]})
@@ -70,7 +67,7 @@ def test_real_board_requests_permissions_and_no_training(workspace,live_broker,m
     pub=client.post("/api/network/board",headers=h,json=request)
     assert pub.status_code==200,pub.data
     offer=pub.json["board"]["offers"][0]
-    assert set(offer["requirements"][0])=={"architecture","parameters","context","batch_size","steps","precision","specialists","weight_bytes_lower_bound"}
+    assert set(offer["requirements"][0])=={"kind","placement","requirements"}
     assert "file:graph.txt" not in json.dumps(offer) and "contact_url" not in offer
     received=call(url,worker,{"action":"apply","offer_id":offer["id"]})
     application=received["applications"][0]
@@ -107,7 +104,7 @@ def test_expiry_and_broker_identity():
     w=b.join({"name":"worker","roles":["worker"],"capabilities":{},"contact_url":""})
     def run(m,p):return b.operate(m["member"]["id"],m["credential"],p)
     r=run(c,{"action":"publish","revision":"a"*64,"title":"Test","slots":1,"ttl_hours":1,
-        "requirements":[{"architecture":"qwen3","parameters":123,"context":32,"batch_size":1,"steps":2,"specialists":0,"precision":"auto","weight_bytes_lower_bound":246}]})
+        "requirements":[{"kind":"python","placement":"operator-managed","requirements":"not-inferred"}]})
     a=run(w,{"action":"apply","offer_id":r["offers"][0]["id"]})["applications"][0]
     run(c,{"action":"decide","application_id":a["id"],"accept":True})
     clock[0]+=31
@@ -159,7 +156,7 @@ def test_board_browser_join_publish_and_decide(workspace,live_broker,monkeypatch
             expect(page.locator("#board-workflow")).to_have_value(target["workflow"])
             page.locator("#board-title").fill("Browser offer")
             page.locator("#board-preview").click()
-            expect(page.locator("#board-requirements")).to_contain_text("parameters")
+            expect(page.locator("#board-requirements")).to_contain_text("not-inferred")
             page.locator("#board-publish").click()
             expect(page.locator("#board-offers")).to_contain_text("Browser offer")
             w=join(url,"Browser worker",["worker"])

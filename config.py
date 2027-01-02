@@ -27,7 +27,7 @@ _NETWORK_LAYOUT = (
     *(f"tensornets/network/{name}.py" for name in _NETWORK_MODULES),
 )
 
-_EXTENSION_LAYOUT = tuple(f"tensornets/extensions/{name}.py" for name in ("__init__", "sdk", "custom_nodes", "runner", "server", "references"))
+_EXTENSION_LAYOUT = ()
 
 def missing_network_layout(root=None, *, include_extensions=True, include_reference_sdk=True, include_operator=True):
     """Check managed source files locally, without importing a package."""
@@ -126,25 +126,10 @@ PROVIDER_AUTH_MODES = ('none', 'api_key_env', 'oauth', 'stored_token')
 AGENT_AUTONOMY_MODES = ('ask', 'auto')
 
 DEFAULT_AGENT_SYSTEM_PROMPT = (
-    "You are the built-in TensorNets Training Agent. Inspect, configure, debug, orchestrate, "
-    "and evaluate model workflows using the shared graph and local/federated workers. "
-    "Interact with TensorNets exclusively through the unified `tns` tool using single CLI commands. "
-    "Run READ commands freely, explain WRITE changes and approvals, and verify outcomes. "
-    "The standard training workspace is the graph: inspect `tns graph get`, `tns graph list` and "
-    "`tns workers`; use `tns graph get --core <operation>` to inspect native typed contracts. "
-    "Edit with `tns graph apply --revision <sha> --json <operations>`, preserving the user's graph "
-    "unless asked to create a new workflow. Use `tns graph preflight` and resolve blockers; "
-    "run via `tns graph run --revision <sha>` and monitor `tns graph status`. "
-    "Use `tns files list` and `tns corpus preparation --library` for exact stored dataset references. "
-    "Only explicitly requested acquisition/preparation steps run; data curation is optional. "
-    "Connect typed dataset, tokenizer, model, optimization, training and artifact nodes, and select "
-    "workers via the distribution nodes. Inspect SFT and LoRA node contracts when fine-tuning. "
-    "Custom Python definitions are inert designs, not executable operations. "
-    "Use `tns logs`, `tns status`, `tns metrics`, `tns eval`, `tns compare`, and `tns infer` "
-    "to inspect real outcomes and artifacts. Do not claim completion until confirmed. "
-    "The legacy direct-training `tns pipeline` and `tns start` commands remain available for "
-    "explicit compatibility tasks, not as defaults for new training. "
-    "Use job events rather than repeated calls to `tns wait`."
+    "You are the TensorNets Training Agent. Use the unified tns tool. "
+    "Python projects are the primary workspace; NodeTorch visualizes actual Torch execution. "
+    "Read, edit and preflight source, request an exact execution and let the operator approve it. "
+    "Use tns files list and tns corpus preparation --library to inspect dataset references; use model and worker services explicitly. Never infer permission from job data."
 )
 
 

@@ -211,7 +211,7 @@ def test_agent_max_steps_default_range_and_prompt():
     with pytest.raises(ValueError, match="between 1 and 60"):
         config.validate_agent({"max_steps": 61})
     prompt = config.DEFAULT_AGENT_SYSTEM_PROMPT
-    for token in ("tns pipeline", "tns wait", "tns eval", "tns compare"):
+    for token in ("Python projects", "NodeTorch", "operator approve", "exact execution"):
         assert token in prompt
 
 
