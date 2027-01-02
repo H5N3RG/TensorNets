@@ -117,7 +117,7 @@ structured output; explicitly select `tns --light …` or `tns --json …`.
 `tns nodes`, `tns cn inspect PACKAGE`, `tns approve PACKAGE`, `tns jobs`,
 `tns models`, `tns datasets` and `tns runs` are quick operator aliases. `tns graph run`
 and `tns graph stop` resolve the current saved revision/job, while canonical
-agent commands retain explicit identities. `tns approve PACKAGE --yes` is
+agent commands retain explicit identities. The compatibility command `tns train status` shows the current run's checkpoint names; use `tns jobs` for graph execution status. `tns approve PACKAGE --yes` is
 explicit noninteractive authorization of the current single package; use the
 legacy `--sha256 DIGEST` to pin an independently reviewed revision. No global
 permission is implied. Red sidebar counts identify outstanding actionable

@@ -1352,10 +1352,17 @@ def cmd_train(args):
         if getattr(args, "json", False):
             print(json.dumps(st, indent=2, ensure_ascii=False))
         else:
+            if not isinstance(st, dict):
+                raise ValueError("Invalid training status response from coordinator")
+            # /api/state returns artifact names as a list; older coordinators
+            # may use a name-to-metadata mapping. Keep JSON output untouched.
+            files = st.get("files", [])
+            if not isinstance(files, (list, dict)) or any(not isinstance(name, str) for name in files):
+                raise ValueError("Invalid artifact list in coordinator status")
             print(f"Run ID       : {st.get('run_id') or '-'}")
             print(f"Corpus ready : {st.get('corpus_ready')}")
             print(f"Workers      : {len(st.get('nodes', {}))}")
-            print(f"Artifacts    : {', '.join(st.get('files', {}).keys()) or 'none'}")
+            print(f"Artifacts    : {', '.join(files) or 'none'}")
         return 0
     if act == "preflight":
         out = _cli_coord_request(base_url, tok, "GET", "/api/training/preflight")
