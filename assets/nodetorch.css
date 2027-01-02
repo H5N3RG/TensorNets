@@ -1,23 +1,77 @@
-/* Python is the workflow. The viewport is a read-only projection of actual Torch calls. */
-.python-workspace{display:flex;flex-direction:column;min-height:calc(100vh - 36px);gap:10px;padding:12px}
-.python-toolbar,.python-filebar,.python-tracebar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.python-toolbar select{max-width:260px;min-width:170px}.python-toolbar button{white-space:nowrap}
-.python-layout{display:flex;flex:1;min-height:72vh;border:1px solid var(--border,#d0ddd7);border-radius:12px;overflow:hidden}
-.python-editor{width:min(37%,600px);min-width:240px;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--card,#fff);border-right:1px solid #d0ddd7}
-.python-editor[hidden]{display:none}
-.python-filebar select{flex:1;min-width:80px}
-#python-source{flex:1;width:100%;min-height:54vh;resize:vertical;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;tab-size:4;padding:12px;background:#10231b;color:#e3f3e7;border-radius:8px}
-.python-view{min-width:0;flex:1;position:relative;display:flex;flex-direction:column;gap:8px;padding:10px;background:#f1f5f3}
-.python-tracebar select{max-width:260px}
-.python-canvas{position:relative;flex:1;min-height:54vh;overflow:auto;background-color:#f5f8f6;background-image:radial-gradient(#bed0c7 1px,transparent 1px);background-size:16px 16px;cursor:grab}
-.python-canvas:active{cursor:grabbing}.python-canvas svg{display:block;max-width:none;max-height:none;flex:none}
-.python-canvas #python-empty{position:absolute;inset:40% 10px auto;text-align:center;pointer-events:none}
-.python-trace-node{fill:#fff;stroke:#9cb7a9;stroke-width:1.3;cursor:pointer}
-.python-trace-name{font:600 12px system-ui;fill:#143b2b;pointer-events:none}
-.python-trace-sub{font:10px system-ui;fill:#4a665a;pointer-events:none}
-.python-detail{position:absolute;right:13px;top:66px;max-width:min(420px,90%);max-height:65%;overflow:auto;z-index:4;padding:12px;border:1px solid #bed0c7;border-radius:10px;background:#fff;box-shadow:0 6px 24px #172c2420}
-.python-detail pre,#python-review-source{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
-.python-metric svg{width:120px;height:30px;max-height:none}.python-metrics{display:flex;flex-wrap:wrap;gap:12px}.python-metric{display:flex;align-items:center;gap:5px;font-size:12px;color:#245b46}
-@media(max-width:850px){.python-layout{flex-direction:column}.python-editor{width:100%;min-width:0;border:0;border-bottom:1px solid #d0ddd7}#python-source{min-height:30vh}}
+/* The original full-bleed graph workspace, now a read-only runtime projection.
+   Dragging cards changes layout only. Python is the sole execution contract. */
+.workspace-body:has(#page-graph:not([hidden])){padding:0!important;gap:0;min-height:0}
+#page-graph{min-height:100dvh;width:100%;flex:1}
+.graph-editor{position:relative;flex:1;min-width:0;min-height:100dvh;height:100dvh;overflow:hidden;background:var(--surface2);container-type:inline-size}
+.graph-canvas{position:absolute;inset:0;min-width:0;overflow:hidden;transition:left .18s ease}
+.graph-editor.editor-open .graph-canvas{left:min(440px,100%)}
+.graph-editor.workflows-open .graph-canvas{left:min(338px,100%)}
+.graph-scroll{position:absolute;inset:0;overflow:clip;background:var(--surface2);background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:18px 18px;overscroll-behavior:contain;touch-action:none;user-select:none;cursor:grab}
+.graph-scroll.panning,.graph-scroll.panning *{cursor:grabbing!important}
+.graph-surface{position:absolute;top:0;left:0;width:1px;height:1px;overflow:visible;transform-origin:top left}
+#python-svg,#python-nodes{position:absolute;inset:0;width:1px;height:1px;overflow:visible;pointer-events:none}
+.graph-edge{fill:none;stroke:var(--accent);stroke-width:2.5;pointer-events:none;opacity:.8}
+.graph-edge.containment{stroke-dasharray:6 4}
+.sidebar nav .graph-library-toggle{width:calc(100% - 23px);margin:-4px 0 0 23px;min-height:32px;height:32px;padding:4px 9px;gap:6px;font-size:12px;color:var(--accent);border:1px solid transparent;border-radius:8px;font-weight:600;background:transparent}
+#graph-nav:not([aria-current])~.graph-library-toggle{display:none!important}
+.sidebar nav .graph-library-toggle:hover,.sidebar nav .graph-library-toggle[aria-expanded=true]{background:var(--accent-soft);border-color:var(--line)}
+.sidebar .graph-library-toggle .graph-library-arrow{width:17px;flex-basis:17px;font-size:16px}
+.graph-library-arrow svg{display:block;width:17px;height:17px;margin:auto}
+.graph-library-chevron{margin-left:auto;font-size:19px;line-height:1;transition:transform .18s}
+.graph-library-toggle[aria-expanded=true] .graph-library-chevron{transform:rotate(180deg)}
+.sidebar-compact .sidebar nav .graph-library-toggle{width:32px;height:32px;min-height:32px;margin:-2px auto 0;padding:0}
+.graph-library-drawer{position:absolute;inset:0 auto 0 0;width:min(338px,100%);z-index:8;display:flex;flex-direction:column;background:var(--surface);border-right:1px solid var(--line);box-shadow:6px 0 20px #0000000c;overflow:hidden;opacity:0;visibility:hidden;pointer-events:none;transform:translateX(-100%);transition:transform .18s ease,opacity .18s ease,visibility .18s}
+.python-editor.graph-library-drawer{width:min(440px,100%)}
+.graph-editor.editor-open #python-editor,.graph-editor.workflows-open #python-workflows{transform:translateX(0);opacity:1;visibility:visible;pointer-events:auto}
+.graph-library-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;padding:16px 14px 12px;border-bottom:1px solid var(--line)}
+.graph-library-head h3{margin:0;font-size:17px}.graph-library-head button{min-width:30px;padding:4px 9px}
+.graph-library-body{flex:1;min-height:0;overflow:auto;padding:10px 14px 16px;scrollbar-width:thin}
+.python-editor-body{padding:12px 14px;min-height:0;flex:1;display:flex;flex-direction:column;gap:10px}
+.python-editor-project{display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.python-filebar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.python-filebar select{flex:1;min-width:80px}.python-filebar button{font-size:12px;padding:7px}
+#python-source{flex:1;min-height:120px;width:100%;resize:none;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;tab-size:4;padding:12px;background:var(--surface2);color:var(--ink);border-radius:8px;overflow:auto}
+.python-example{width:100%;margin-bottom:4px}.graph-workflow-head-actions{display:flex;align-items:center;gap:6px}.graph-workflow-add{font-size:21px;color:var(--accent);line-height:1}
+#python-workflow-list{display:grid;gap:12px}.graph-workflow-card{position:relative;min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--surface)}
+.graph-workflow-card.active,.graph-workflow-card:hover{border-color:var(--accent)}.graph-workflow-card.active{box-shadow:0 0 0 1px var(--accent)}
+.graph-workflow-tab{display:block;text-align:left;width:100%;padding:0;border:0;border-radius:0;background:transparent;overflow:hidden}.graph-workflow-tab:hover{background:var(--surface2)}
+.graph-workflow-preview{display:grid;place-items:center;width:100%;height:auto;aspect-ratio:300/138;background-color:var(--surface2);background-image:radial-gradient(var(--line) 1px, transparent 1px);background-size:12px 12px;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}
+.graph-workflow-preview svg{width:100%;height:100%;display:block}.graph-workflow-caption{display:flex;flex-direction:column;gap:4px;padding:10px 12px;min-width:0}.graph-workflow-caption strong{overflow-wrap:anywhere;white-space:normal;font-size:14px}
+.graph-workflow-card .graph-workflow-delete,.graph-workflow-card .graph-workflow-more{position:absolute;top:7px;right:7px;min-width:31px;width:31px;height:31px;padding:4px;display:grid;place-items:center;box-shadow:0 1px 5px #0001;background:var(--surface);border:1px solid var(--line);border-radius:8px;color:var(--danger,#b33)}
+.graph-workflow-card .graph-workflow-more{right:44px;color:var(--ink);font-size:21px;line-height:1}
+.graph-node{position:absolute;width:196px;border-radius:11px;border:1px solid var(--line);background:var(--surface);box-shadow:0 3px 14px #00000014;pointer-events:auto;font-size:12px;z-index:2;overflow:hidden}
+.graph-node.selected{outline:2px solid var(--accent);box-shadow:0 0 0 3px var(--accent-soft);z-index:3}.graph-node.expanded{width:350px}
+.graph-node-head{position:relative;min-height:54px;padding:10px 36px 10px 11px;background:var(--accent-soft);cursor:grab;touch-action:none;user-select:none;display:flex;flex-direction:column;gap:4px}
+.graph-node-head strong{font-size:13px;overflow-wrap:anywhere;line-height:1.35}.graph-node-kind{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.graph-node-toggle{position:absolute;top:7px;right:6px;min-width:24px;width:25px;height:25px;padding:0;line-height:1;font-size:15px;background:transparent;border:0;border-radius:6px;cursor:pointer}
+.graph-node-toggle:hover,.graph-node-toggle:focus-visible{background:var(--surface);outline:1px solid var(--accent)}
+.graph-port-list{display:grid;padding:6px 6px 8px;gap:3px}.graph-port{display:flex;gap:6px;align-items:center;padding:3px 4px;min-height:23px;white-space:normal;overflow-wrap:anywhere;font-size:11px;color:var(--ink)}
+.graph-port[data-direction=out]{justify-content:flex-end;text-align:right}.graph-port[data-direction=in]::before,.graph-port[data-direction=out]::after{content:"";flex:none;width:9px;height:9px;border-radius:50%;border:2px solid var(--accent);background:var(--surface)}
+.graph-port.connected[data-direction=in]::before{background:var(--accent)}.graph-node-summary{font-size:11px;padding:5px 9px;color:var(--muted);border-top:1px solid var(--line);overflow-wrap:anywhere}
+.graph-inline-observation{padding:9px 11px 12px;border-top:1px solid var(--line);max-height:350px;overflow:auto;cursor:default;user-select:text;touch-action:pan-y;scrollbar-width:thin}
+.graph-observation-details{display:grid;gap:6px}.graph-observation-details dt{font-size:11px;color:var(--muted);font-weight:600}.graph-observation-details dd{margin:0;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap}.graph-observation-details pre{margin:0;font:11px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.graph-popover,.graph-context-menu{position:absolute;z-index:7;background:var(--surface);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow);padding:12px;max-height:calc(100% - 85px);overflow:auto}
+.graph-popover[hidden],.graph-context-menu[hidden],.python-empty[hidden],.graph-map[hidden]{display:none!important}
+.graph-popover-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.graph-popover-head h3{margin:0;font-size:14px}.graph-popover-head button{padding:3px 9px}
+.graph-inspector{top:68px;right:17px;width:min(290px,calc(100% - 34px));max-height:calc(100% - 102px)}
+.graph-context-menu{z-index:10;width:min(230px,calc(100% - 12px));padding:5px;max-height:calc(100% - 12px)}.graph-context-menu button{display:block;width:100%;padding:7px 8px;text-align:left;border:0;background:transparent;font-size:12px;border-radius:6px}.graph-context-menu button:hover{background:var(--accent-soft)}
+.graph-run-controls{position:absolute;top:17px;left:17px;display:flex;gap:6px;z-index:5}.graph-top-tools{position:absolute;top:17px;right:17px;display:flex;gap:6px;z-index:5}
+.graph-run-controls button,.graph-top-tools button{height:42px;padding:0 12px;font-size:13px;border-radius:12px}.graph-top-tools button[aria-expanded=true],#python-preflight[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+.graph-jobs-toggle{display:flex;align-items:center;gap:6px}.graph-monitor-toggle{min-width:110px}.graph-monitor-toggle span{display:flex;gap:6px;align-items:center;font-size:11px;white-space:nowrap}.graph-monitor-toggle svg{width:78px;height:29px;display:block}
+.graph-preflight-report{top:68px;left:17px;width:min(385px,calc(100% - 34px))}.graph-jobs{top:68px;right:17px;width:min(360px,calc(100% - 34px))}.graph-monitor{top:68px;right:17px;width:min(720px,calc(100% - 34px))}
+#python-stop{width:100%;margin-bottom:10px}.graph-job-group{margin:10px 0}.graph-job-group h4{display:flex;justify-content:space-between;font-size:12px;margin:0 0 6px}.graph-job-entry{border:1px solid var(--line);border-radius:8px;padding:8px;display:grid;gap:4px;margin-bottom:5px;width:100%;text-align:left;overflow-wrap:anywhere;font-size:12px;background:var(--surface)}.graph-job-entry-head{display:flex;justify-content:space-between;align-items:center;gap:6px}.graph-job-entry[aria-current=true]{border-color:var(--accent);background:var(--accent-soft)}
+#python-outputs button{display:block;margin:5px 0;width:100%;overflow-wrap:anywhere;white-space:normal}
+.graph-monitor-chart{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}.graph-monitor-chart h4{font-size:13px;margin:0 0 6px}.graph-monitor-chart svg{display:block;width:100%;height:auto}.graph-monitor-legend{display:flex;flex-wrap:wrap;gap:10px;font-size:11px}.graph-monitor-swatch{display:inline-block;width:12px;border-top:3px solid currentColor;margin-right:4px}
+.python-view-controls{position:absolute;left:17px;top:66px;display:flex;align-items:center;gap:5px;z-index:4;max-width:calc(100% - 34px);flex-wrap:wrap}.python-view-controls select{max-width:180px;font-size:11px;min-height:28px;padding:4px 6px}.python-view-controls .pill{font-size:10px}
+.python-empty{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(350px,85%);text-align:center;cursor:default;color:var(--muted);user-select:text}.python-empty strong{color:var(--ink);font-size:16px}.python-empty p{font-size:13px}
+.graph-zoom{position:absolute;bottom:15px;left:17px;display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;z-index:4;color:var(--muted)}.graph-zoom button{padding:4px 8px;background:transparent;border:0;border-radius:5px}.graph-zoom button:hover{background:var(--accent-soft)}.graph-zoom span{min-width:42px;text-align:center}
+#graph-status{position:absolute;bottom:16px;right:18px;max-width:65%;text-align:right;pointer-events:none;z-index:4;text-shadow:0 0 6px var(--surface2);overflow-wrap:anywhere}
+.graph-map{position:absolute;bottom:48px;right:17px;width:170px;max-width:35%;padding:5px;border-radius:8px;background:var(--surface);border:1px solid var(--line);z-index:4;text-align:center;box-shadow:0 2px 8px #00000012}.graph-map svg{display:block;width:100%;height:90px;cursor:crosshair;touch-action:none}.graph-map button{font-size:11px;width:100%;padding:4px 6px}
+.graph-canvas:has(.graph-popover:not([hidden])) .graph-map{visibility:hidden}
+#python-review-dialog{max-width:min(900px,92vw);border:1px solid var(--line);border-radius:12px;padding:20px;background:var(--surface);color:var(--ink)}#python-review-dialog::backdrop{background:#0005}#python-review-source{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
+@container(max-width:780px){.graph-editor.editor-open .graph-canvas,.graph-editor.workflows-open .graph-canvas{left:0}}
+@container(max-width:570px){.graph-top-tools{top:66px}.python-view-controls{top:116px}.graph-jobs,.graph-monitor,.graph-inspector{top:155px;max-height:calc(100% - 190px)}#graph-status{max-width:45%;font-size:10px}}
+@media(prefers-reduced-motion:reduce){.graph-canvas,.graph-library-drawer,.graph-library-chevron{transition:none!important}}
 
-#python-review-dialog,#python-jobs-dialog{max-width:min(900px,92vw);border:1px solid #bdd0c5;border-radius:12px;padding:20px;background:#fff;color:#143b2b}#python-review-dialog::backdrop,#python-jobs-dialog::backdrop{background:#0005}
+.graph-top-tools .pill[hidden],.graph-run-controls button[hidden],#python-stop[hidden]{display:none!important}
+
+#python-run{display:inline-flex;align-items:center;gap:4px}

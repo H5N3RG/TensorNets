@@ -38,7 +38,7 @@ parameters and tensor shapes; a bounded eager dispatcher sample records
 operator names, input/output metadata and actual dependencies between
 observed tensor objects. Parameter gradient hooks record metadata without
 altering gradient values. A snapshot is an observation, not an executable
-representation of Python. It does not claim complete tracing of arbitrary
+representation of Python. The full-bleed Graph workspace is a visual projection: its movable cards, expanded observations, pan/zoom, minimap and observed workflow previews are local presentation state, never execution inputs. Python source lives in the sidebar editor. It does not claim complete tracing of arbitrary
 Python, compiled kernels, concurrent threads, unobserved aliases or other
 processes. Host wall timing is not GPU execution time. No tensor values,
 activations, model weights or dataset contents are sent in the trace by default.

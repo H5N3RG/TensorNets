@@ -42,11 +42,11 @@ Model files, training data and user configuration are not deleted by the Python-
 
 ## Python workflows and NodeTorch
 
-1. Open **Python workflows**. The first project contains an ordinary tiny PyTorch synthetic-data example. Create separate projects, add/edit Python files and keep `main.py` as the entry point.
+1. Open **Graph**. The **Python editor** and **Workflows** subitems slide in from the sidebar; the first project contains an ordinary tiny PyTorch synthetic-data example. Create projects, add/edit Python files and keep `main.py` as the entry point. Workflows show previews of their latest observed module graph, never a fabricated graph before execution.
 2. **Preflight** compiles Python syntax without running it. It cannot certify arbitrary Python's dependencies, training semantics or device memory requirements.
 3. **Run** requests execution of the exact source revision. Review the full source, then explicitly approve or decline it. An agent cannot approve its own code.
-4. The subprocess runs the actual source with the installation's Python/PyTorch environment. The viewport shows called modules, parameter counts, tensor shapes and gradient metadata, and sampled real eager operators with observed tensor-object dependencies. The view is read-only; edit Python to change the program.
-5. The execution ledger, console and optional reported metrics show real outcomes. A zero exit code is not a model-quality verdict.
+4. The subprocess runs the actual source with the installation's Python/PyTorch environment. The viewport shows called modules, parameter counts, tensor shapes and gradient metadata, and sampled real eager operators with observed tensor-object dependencies. Drag cards to arrange the read-only view, pan or scroll to zoom, and use Fit or the minimap to locate the graph. Compact cards open a detail inspector; expanded cards show the same recorded metadata inline. Dashed module containment edges are distinct from solid observed operator dependencies. Edit Python to change the program.
+5. The canvas-local **Jobs** and metrics controls show the shared execution ledger, Python-run outputs and actual reported scalar curves. The console remains independently available. A zero exit code is not a model-quality verdict.
 
 The observer uses forward hooks and a bounded sampled eager Torch dispatch trace. Module containment and observed tensor-object edges are distinct views; no missing edge is fabricated. A functional operator that is not exposed as a Python module can still appear in the sampled operator view. Compiled kernels, other threads and device-specific operations may be opaque. Operator wall times are host dispatch times, not synchronized GPU timings. The optional helper `nodetorch.metric(step=..., loss=...)` reports scalar measurements without defining a training contract.
 

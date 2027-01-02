@@ -290,7 +290,7 @@ function isEditingForm(formId){if(dirtyForms.has(formId))return true;const f=$(f
 function clearDirtyForm(formId){dirtyForms.delete(formId);}
 ['roles-form','network-form','checkpoint-upload-form','private-swarm-form','radar-fw-form','fed-config-form','remote-form'].forEach(trackDirtyForm);
 const workerLabel=n=>n.replace(/ \(lokal\)$/, ' (local)');
-const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Python workflows'};
+const titles={overview:'Jobs & saved runs',training:'Classic pretraining',posttraining:'Classic posttraining',network:'Network',data:'Training data',inference:'Model Gallery',settings:'Settings',graph:'Graph'};
 const compatibilityPages={overview:'All instances and historical execution receipts; managed independently of the current graph.',training:'Compatibility editor for existing direct training configurations. Create new training programs in Python workflows.',posttraining:'Compatibility editor for direct posttraining. New workflows use ordinary Python.'};
 let userNavigated=false,initialRoleRouted=false;
 let settingsView='providers';

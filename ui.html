@@ -30,7 +30,7 @@
   </g>
 </svg></div><div class="brand-label"><b>TensorNets</b><div class="small muted">Nursery · Coordinator</div></div>
 <button type="button" id="sidebar-toggle" aria-label="Collapse navigation" aria-expanded="true" aria-controls="primary-navigation" title="Collapse navigation"><span aria-hidden="true">«</span></button></div>
-<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Python workflows" title="Python workflows" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Python workflows</span><span class="nav-badge" data-attention-tab="graph" hidden>0</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" data-attention-tab="network" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span><span class="nav-badge" data-attention-tab="data" hidden>0</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span><span class="nav-badge" data-attention-tab="inference" hidden>0</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span><span class="nav-badge" data-attention-tab="settings" hidden>0</span></button></nav>
+<nav id="primary-navigation" aria-label="Sidebar"><button data-page="graph" aria-label="Graph" title="Graph" id="graph-nav" aria-current="page"><span class="nav-icon" aria-hidden="true">⛶</span><span class="nav-label">Graph</span><span class="nav-badge" data-attention-tab="graph" hidden>0</span></button><button id="python-editor-toggle" class="graph-library-toggle" type="button" aria-controls="python-editor" aria-expanded="false" aria-label="Python editor" title="Python editor"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Python editor</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button id="python-workflows-toggle" class="graph-library-toggle" type="button" aria-controls="python-workflows" aria-expanded="false" aria-label="Workflows" title="Workflows"><span class="nav-icon graph-library-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v9h10m-4-4 4 4-4 4"/></svg></span><span class="nav-label">Workflows</span><span class="graph-library-chevron nav-label" aria-hidden="true">›</span></button><button data-page="network" aria-label="Network" title="Network"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Network</span><span id="radar-pending-badge" data-attention-tab="network" class="nav-badge" hidden>0</span></button><button data-page="data" aria-label="Training data" title="Training data"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Training data</span><span class="nav-badge" data-attention-tab="data" hidden>0</span></button><button data-page="inference" aria-label="Model Gallery" title="Model Gallery"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Model Gallery</span><span class="nav-badge" data-attention-tab="inference" hidden>0</span></button><button data-page="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙︎</span><span class="nav-label">Settings</span><span class="nav-badge" data-attention-tab="settings" hidden>0</span></button></nav>
 <div class="sidebar-tools" role="group" aria-label="Workspace tools">
   <button id="agent-toggle" class="sidebar-command" type="button" aria-controls="agent-drawer" aria-expanded="false" aria-label="Agent" title="Agent"><span class="nav-icon" aria-hidden="true">⚡︎</span><span class="nav-label">Agent</span><span class="nav-badge" data-attention-tab="agent" hidden>0</span></button>
   <button id="log-toggle" class="sidebar-command" type="button" aria-controls="log-drawer" aria-expanded="false" aria-label="Log console" title="Log console"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">Log console</span></button>
@@ -167,7 +167,7 @@
     <p id="node-connect-msg" class="status-text small" role="status"></p>
     <section class="net-subsection" id="network-worker-roster" hidden>
       <div class="net-subhead"><h3>Registered workers</h3><span id="worker-count" class="pill">0 workers</span></div>
-      <p class="small muted">Enable worker resources here. Native services use registered Workers; Python programs execute locally in <button type="button" class="subtle" data-page="graph">Python workflows</button>.</p>
+      <p class="small muted">Enable worker resources here. Native services use registered Workers; Python programs execute locally in <button type="button" class="subtle" data-page="graph">Graph</button>.</p>
       <label id="network-legacy-slot-label" class="small muted" hidden><input type="checkbox" id="network-legacy-slots"> Show classic expert slots</label>
       <div id="nodes" class="worker-list"></div>
     </section>
@@ -960,41 +960,40 @@
 </div>
 </section>
 <section class="page" id="page-graph">
-  <div class="python-workspace">
-    <div class="python-toolbar">
-      <select id="python-project" aria-label="Python project"></select>
-      <button id="python-new" type="button" class="subtle">+ Project</button><button id="python-qwen" type="button" class="subtle">Qwen3 example</button>
-      <button id="python-clone" type="button" class="subtle">Duplicate</button>
-      <button id="python-export" type="button" class="subtle">Export source</button>
-      <button id="python-delete" type="button" class="subtle danger-action">Remove project</button>
-      <button id="python-editor-toggle" type="button" class="subtle">Code</button>
-      <button id="python-preflight" type="button" class="subtle">Preflight</button>
-      <button id="python-run" type="button" class="primary">▶ Run</button>
-      <button id="python-review" type="button" class="primary" hidden>Review execution</button>
-      <button id="python-stop" type="button" class="danger" hidden>Stop</button><button id="python-jobs" type="button" class="subtle">Jobs</button>
-    </div>
-    <div id="graph-status" class="small status-text" role="status">Loading Python projects…</div>
-    <div class="python-layout">
-      <div id="python-editor" class="python-editor">
-        <div class="python-filebar"><select id="python-file" aria-label="Python file"></select><button id="python-add-file" class="subtle" type="button">+ File</button><button type="button" id="python-import-source" class="subtle">Import .py</button><input id="python-import-file" type="file" accept=".py,text/x-python" hidden><button id="python-save" class="primary" type="button">Save</button></div>
+  <div class="graph-editor" id="python-workspace">
+    <aside id="python-editor" class="graph-library-drawer python-editor" aria-label="Python editor" aria-hidden="true" inert>
+      <div class="graph-library-head"><h3>Python editor</h3><button id="python-editor-close" type="button" class="subtle" aria-label="Close Python editor">×</button></div>
+      <div class="python-editor-body">
+        <div class="python-editor-project"><strong id="python-project-name">Loading…</strong><span id="python-source-state" class="small muted"></span></div>
+        <div class="python-filebar"><select id="python-file" aria-label="Python file"></select><button id="python-add-file" class="subtle" type="button" title="Add file">+</button><button type="button" id="python-import-source" class="subtle">Import .py</button><input id="python-import-file" type="file" accept=".py,text/x-python" hidden><button id="python-save" class="primary" type="button">Save</button></div>
         <textarea id="python-source" spellcheck="false" aria-label="Python source" placeholder="import torch"></textarea>
-        <span class="small muted">Python is the source of truth. No node manifest or graph compilation.</span>
+        <span class="small muted">Python source is the workflow. Canvas changes affect only its observed layout.</span>
       </div>
-      <div class="python-view">
-        <div class="python-tracebar">
-          <label>Execution <select id="python-execution" aria-label="Execution"></select></label>
-          <label>View <select id="python-mode" aria-label="Trace view"><option value="modules">Module hierarchy</option><option value="operators">Observed Torch operators</option></select></label>
-          <button id="python-zoom-out" class="subtle">−</button><button id="python-zoom-in" class="subtle">+</button><button id="python-fit" class="subtle">Fit</button>
-          <span id="python-live" class="pill">No execution</span>
-        </div>
-        <div id="python-canvas" class="python-canvas" tabindex="0" aria-label="Read-only execution visualization"><svg id="python-svg" xmlns="http://www.w3.org/2000/svg" aria-label="Observed execution"></svg><p id="python-empty" class="small muted">Run a Python project to see what PyTorch actually executes.</p></div>
-        <div id="python-detail" class="python-detail" hidden></div>
-        <div id="python-metrics" class="python-metrics" aria-label="Reported metrics"></div>
-        <div id="python-outputs" class="small muted"></div>
+    </aside>
+    <aside id="python-workflows" class="graph-library-drawer graph-workflow-drawer" aria-label="Workflows" aria-hidden="true" inert>
+      <div class="graph-library-head"><h3>Workflows</h3><div class="graph-workflow-head-actions"><button id="python-new" type="button" class="subtle graph-workflow-add" aria-label="Add workflow" title="Add workflow">+</button><button id="python-workflows-close" type="button" class="subtle" aria-label="Close workflows">×</button></div></div>
+      <div class="graph-library-body"><button id="python-qwen" type="button" class="subtle python-example">+ Qwen3 example</button><p id="python-workflow-status" class="small muted">Saved Python projects</p><div id="python-workflow-list" aria-label="Saved workflows"></div></div>
+      <div id="python-workflow-menu" class="graph-context-menu" role="menu" hidden></div>
+    </aside>
+    <div class="graph-canvas" id="python-viewport">
+      <div id="python-canvas" class="graph-scroll" tabindex="0" aria-label="Read-only execution visualization">
+        <div id="python-surface" class="graph-surface"><svg id="python-svg" xmlns="http://www.w3.org/2000/svg" aria-label="Observed connections"></svg><div id="python-nodes"></div></div>
+        <div id="python-empty" class="python-empty" hidden><strong>No observed execution yet</strong><p>Run a Python workflow to see the actual PyTorch calls.</p><button id="python-empty-edit" type="button" class="subtle">Open Python editor</button></div>
       </div>
+      <div class="graph-run-controls"><button id="python-run" type="button" class="primary"><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 1v14l11-7z"/></svg> Run</button><button id="python-preflight" type="button" class="subtle" aria-controls="python-preflight-report" aria-expanded="false">Preflight</button><button id="python-review" type="button" class="primary" hidden>Review</button></div>
+      <div class="graph-top-tools"><button id="python-monitor-toggle" type="button" class="subtle graph-monitor-toggle" aria-controls="python-monitor" aria-expanded="false"><span id="python-monitor-preview">Metrics · waiting</span></button><button id="python-jobs" type="button" class="subtle graph-jobs-toggle" aria-controls="python-jobs-panel" aria-expanded="false">Jobs <span id="python-jobs-badge" class="pill" hidden></span></button></div>
+      <div class="python-view-controls"><select id="python-mode" aria-label="Trace view" title="Module containment or observed data dependencies"><option value="modules">Modules</option><option value="operators">Operators</option></select><select id="python-execution" aria-label="Execution" title="Recorded Python execution"></select><span id="python-live" class="pill">No execution</span></div>
+      <aside id="python-preflight-report" class="graph-popover graph-preflight-report" hidden aria-label="Preflight report"><div class="graph-popover-head"><h3>Preflight</h3><button id="python-preflight-close" class="subtle" aria-label="Close preflight">×</button></div><div id="python-preflight-message" class="small muted"></div></aside>
+      <aside id="python-monitor" class="graph-popover graph-monitor" aria-label="Execution metrics" hidden><div class="graph-popover-head"><h3>Execution metrics</h3><button id="python-monitor-close" class="subtle" aria-label="Close metrics">×</button></div><p class="small muted">Scalar measurements explicitly reported by the running Python program.</p><div id="python-metrics" aria-label="Reported metrics"></div></aside>
+      <aside id="python-jobs-panel" class="graph-popover graph-jobs" aria-label="Job manager" hidden><div class="graph-popover-head"><h3>Job manager</h3><button id="python-jobs-close" class="subtle" aria-label="Close job manager">×</button></div><button id="python-stop" type="button" class="subtle danger-action" hidden>Abort active Python execution</button><div id="python-job-list"></div><div id="python-outputs" class="small muted"></div></aside>
+      <aside id="python-detail" class="graph-popover graph-inspector" aria-label="Observed node details" hidden></aside>
+      <div id="python-context" class="graph-context-menu" role="menu" hidden></div>
+      <div class="graph-zoom"><button id="python-zoom-out" type="button" aria-label="Zoom out">−</button><span id="python-zoom-level">100%</span><button id="python-zoom-in" type="button" aria-label="Zoom in">+</button><button id="python-fit" type="button" title="Fit observed graph (F)">Fit</button></div>
+      <div id="python-map" class="graph-map" hidden><svg id="python-minimap" aria-label="Graph miniature"></svg><button id="python-locate" type="button" class="subtle">Locate graph</button></div>
+      <div id="graph-status" class="small status-text" role="status">Loading Python projects…</div>
     </div>
   </div>
-  <dialog id="python-jobs-dialog"><h3>Coordinator jobs</h3><div id="python-job-list"></div><button id="python-jobs-close" class="subtle">Close</button></dialog><dialog id="python-review-dialog"><h3>Review exact Python execution</h3><p>Only approve trusted code. It runs locally with your OS-user permissions, not inside a security sandbox.</p><p id="python-review-revision" class="small muted"></p><pre id="python-review-source"></pre><div class="controls"><button id="python-review-close" class="subtle">Later</button><button id="python-review-decline" class="danger">Decline</button><button id="python-review-confirm" class="primary">Approve and run</button></div></dialog>
+  <dialog id="python-review-dialog"><h3>Review exact Python execution</h3><p>Only approve trusted code. It runs locally with your OS-user permissions, not inside a security sandbox.</p><p id="python-review-revision" class="small muted"></p><pre id="python-review-source"></pre><div class="controls"><button id="python-review-close" class="subtle">Later</button><button id="python-review-decline" class="danger">Decline</button><button id="python-review-confirm" class="primary">Approve and run</button></div></dialog>
 </section>
 
 </div></main></div>

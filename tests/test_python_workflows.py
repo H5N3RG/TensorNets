@@ -1,5 +1,6 @@
 """Code-first observer and exact operator approval through actual HTTP/agent."""
 import json
+import re
 import time
 from pathlib import Path
 import pytest
@@ -142,21 +143,92 @@ def test_browser_code_editor_live_trace_and_exact_review(workspace):
             page.route("http://tns.test/**",serve)
             page.goto("http://tns.test/")
             page.locator("#graph-nav").click()
+            expect(page.locator("#python-editor")).to_have_attribute("aria-hidden", "true")
+            page.locator("#python-editor-toggle").click()
+            expect(page.locator("#python-editor")).to_have_attribute("aria-hidden", "false")
             expect(page.locator("#python-source")).not_to_have_value("",timeout=10000)
             assert "import torch" in page.locator("#python-source").input_value()
+            page.locator("#python-editor-close").click()
+            expect(page.locator("#python-editor")).to_have_attribute("aria-hidden", "true")
+            page.locator("#python-preflight").click()
+            expect(page.locator("#python-preflight-message")).to_contain_text("Syntax valid")
+            page.locator("#python-preflight-close").click()
             expect(page.locator("#python-run")).to_be_enabled()
             page.locator("#python-run").click()
             expect(page.locator("#python-review-dialog")).to_be_visible(timeout=5000)
             expect(page.locator("#python-review-source")).to_contain_text("import torch")
+            page.locator("#python-review-close").click()
+            page.locator("#python-jobs").click()
+            expect(page.locator("#python-job-list")).to_contain_text("queued")
+            expect(page.locator("#python-stop")).to_be_visible()
+            page.locator("#python-jobs-close").click()
+            page.locator("#python-review").click()
             page.locator("#python-review-confirm").click()
             expect(page.locator("#python-live")).to_contain_text("completed",timeout=20000)
-            expect(page.locator("#python-svg g[role=button]").first).to_be_visible()
+            expect(page.locator("#python-nodes .graph-node").first).to_be_visible()
+            expect(page.locator("#python-map")).to_be_visible()
+            expect(page.locator("#python-svg path.containment").first).to_be_attached()
+            first=page.locator("#python-nodes .graph-node").first
+            first.locator(".graph-node-summary").click()
+            expect(page.locator("#python-detail")).to_be_visible()
+            expect(page.locator("#python-detail")).to_contain_text("Direct parameters")
+            first.locator(".graph-node-toggle").click()
+            expect(first).to_have_class(re.compile(r"expanded"))
+            expect(page.locator("#python-detail")).to_be_hidden()
+            first.locator(".graph-node-toggle").click()
+            page.locator("#python-detail button").click()
+            before=page.locator("#python-surface").evaluate("e=>e.style.transform")
+            box=page.locator("#python-canvas").bounding_box()
+            page.mouse.move(box["x"]+box["width"]-50,box["y"]+box["height"]-160)
+            page.mouse.down();page.mouse.move(box["x"]+box["width"]-170,box["y"]+box["height"]-260,steps=6);page.mouse.up()
+            after=page.locator("#python-surface").evaluate("e=>e.style.transform")
+            assert before!=after
+            page.locator("#python-fit").click()
+            # Moving a node changes its visual location and observed edge paths only.
+            source_before=client.get("/api/workflows",headers=hdr).json["project"]["revision"]
+            card=first.locator(".graph-node-head").bounding_box()
+            edge_before=page.locator("#python-svg path").first.get_attribute("d")
+            left_before=first.evaluate("e=>e.style.left")
+            page.mouse.move(card["x"]+12,card["y"]+12);page.mouse.down()
+            page.mouse.move(card["x"]+100,card["y"]+70,steps=6);page.mouse.up()
+            assert first.evaluate("e=>e.style.left")!=left_before
+            assert page.locator("#python-svg path").first.get_attribute("d")!=edge_before
+            assert client.get("/api/workflows",headers=hdr).json["project"]["revision"]==source_before
+            page.locator("#python-fit").click()
+            page.locator("#python-workflows-toggle").click()
+            expect(page.locator("#python-workflow-list .graph-workflow-preview svg").first).to_be_visible(timeout=5000)
+            page.locator("#python-workflows-close").click()
+            page.locator("#python-monitor-toggle").click()
+            expect(page.locator("#python-metrics")).to_contain_text("loss")
+            page.locator("#python-monitor-close").click()
+            page.locator("#python-jobs").click()
+            expect(page.locator("#python-job-list")).to_contain_text("Finished")
+            page.locator("#python-jobs-close").click()
             if os.environ.get("TNS_WORKFLOW_SCREENSHOT"):
+                page.locator("#python-editor-toggle").click()
+                page.wait_for_timeout(250)
+                page.locator("#python-fit").click()
                 page.screenshot(path=os.environ["TNS_WORKFLOW_SCREENSHOT"])
+                page.locator("#python-editor-close").click()
             page.locator("#python-mode").select_option("operators")
             expect(page.locator("#python-svg path").first).to_be_attached()
-            page.locator("#python-svg g[role=button]").first.click()
+            assert page.locator("#python-svg path.containment").count()==0
+            page.locator("#python-nodes .graph-node").first.locator(".graph-node-summary").click()
             expect(page.locator("#python-detail")).to_be_visible()
+            expect(page.locator("#python-detail")).to_contain_text("Host dispatch time")
+            # Agent/API edits refresh a clean editor, but never overwrite an unsaved draft.
+            p=client.get("/api/workflows",headers=hdr).json["project"]
+            edited=p["files"]["main.py"]+"\n# Agent supplied comment\n"
+            q=client.post("/api/workflows",headers=hdr,json={"action":"save","id":p["id"],"revision":p["revision"],"file":"main.py","source":edited}).json["project"]
+            page.locator("#python-editor-toggle").click()
+            expect(page.locator("#python-source")).to_have_value(edited,timeout=10000)
+            draft=edited+"# Unsaved local draft\n"
+            page.locator("#python-source").fill(draft)
+            client.post("/api/workflows",headers=hdr,json={"action":"save","id":q["id"],"revision":q["revision"],"file":"main.py","source":edited+"# New agent change\n"})
+            page.wait_for_timeout(5000)
+            expect(page.locator("#python-source")).to_have_value(draft)
+            page.locator("nav [data-page=network]").click()
+            expect(page.locator("#python-editor-toggle")).to_be_hidden()
             assert not errors,errors
         finally:browser.close()
 
