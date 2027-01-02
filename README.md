@@ -13,12 +13,15 @@ Early proof of concept for Linux. NodeTorch is an observer of actual Python/PyTo
 
 ## Quick start
 
-Review the Linux user-space installer before running it:
+Install on Linux in one command (review [install.sh](install.sh) first if you prefer):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh -o install.sh
-less install.sh
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/H5N3RG/TensorNets/main/install.sh | bash
+```
+
+Then start TensorNets and check its status:
+
+```bash
 tns start
 tns status
 ```
