@@ -6,9 +6,11 @@ PyTorch process remain the source of truth. No TNS imports.
 from __future__ import annotations
 
 import contextvars
+import inspect
 import json
 import math
 import os
+import sys
 import threading
 import time
 import weakref
@@ -61,7 +63,7 @@ class Observer:
     inferred, and compiled kernels may be opaque. Dispatch timings are
     host-side wall time, not synchronized GPU timings.
     """
-    def __init__(self, sink, *, max_ops=240, interval=2.0):
+    def __init__(self, sink, *, max_ops=240, interval=2.0, source_locator=None):
         self.sink = sink
         self.max_ops = max(8, min(600, int(max_ops)))
         self.interval = max(.25, float(interval))
@@ -83,11 +85,31 @@ class Observer:
         self.last_flush = 0.
         self.closed = False
         self.dispatch_available = False
+        self.source_locator = source_locator
+        self.constructors = weakref.WeakKeyDictionary()
 
     def _stack(self):
         if not hasattr(self.local, "stack"):
             self.local.stack = []
         return self.local.stack
+
+    def _registration(self, module, name, value):
+        # Registration happens during actual construction. No mutation, global
+        # profiler or replacement of Torch functions; return None unchanged.
+        try:
+            with self.lock:
+                if len(self.constructors) < 2048 and module not in self.constructors:
+                    located = self.source_locator.constructor(module, sys._getframe(1))
+                    if located:
+                        self.constructors[module] = located
+        except Exception:
+            pass
+
+    def _source_call(self):
+        try:
+            return self.source_locator.nearest(sys._getframe(1)) if self.source_locator else None
+        except Exception:
+            return None
 
     def _module(self, m):
         key = self.module_ids.get(m)
@@ -109,6 +131,25 @@ class Observer:
         self.modules[key] = {"id": key, "parent": parent, "name": name,
             "class": type(m).__name__, "parameters": sum(p.numel() for _, p in params),
             "calls": 0, "inputs": [], "outputs": [], "gradients": {}}
+        if self.source_locator:
+            origin = self.constructors.get(m)
+            if origin:
+                self.modules[key]["constructor_source"] = origin
+                # Introspect the actual object's Python initializer, never a
+                # hardcoded Torch catalog. Only named positional parameters
+                # are advertised; dynamic *args stay unnamed.
+                try:
+                    init = inspect.getattr_static(type(m), "__init__")
+                    if inspect.isfunction(init):
+                        positional = []
+                        for parameter in inspect.signature(init, follow_wrapped=False).parameters.values():
+                            if parameter.kind not in (parameter.POSITIONAL_ONLY,parameter.POSITIONAL_OR_KEYWORD):break
+                            positional.append(parameter.name)
+                        self.modules[key]["constructor_positional"] = positional[1:33]
+                except (TypeError,ValueError,AttributeError):
+                    pass
+            call = self._source_call()
+            if call:self.modules[key]["invocation_source"] = call
         # Observe parameter gradient metadata without retaining gradients, or
         # inserting backward module wrappers that can change view semantics.
         for n, p in params:
@@ -170,6 +211,7 @@ class Observer:
                     index = len(self.ops)
                     nid = f"op{self.window}-{index}"
                     inputs = _shapes((args, kwargs))
+                    source_call = self._source_call()
                     parents = set()
                     for tensor in _tensors((args, kwargs)):
                         ref = self.producers.get(id(tensor))
@@ -187,6 +229,7 @@ class Observer:
                 if nid:
                     row = {"id": nid, "op": str(func), "module": self._stack()[-1] if self._stack() else None,
                            "inputs": inputs, "outputs": _shapes(result), "host_ms": round(elapsed, 4)}
+                    if source_call:row["invocation_source"] = source_call
                     self.ops.append(row)
                     self.edges.extend([parent, nid] for parent in sorted(parents))
                     for tensor in _tensors(result):
@@ -235,6 +278,11 @@ class Observer:
         self.token=_ACTIVE.set(self)
         self.handles=[torch.nn.modules.module.register_module_forward_pre_hook(self._before),
                       torch.nn.modules.module.register_module_forward_hook(self._after,always_call=True)]
+        if self.source_locator:
+            registration = torch.nn.modules.module
+            for kind in ("parameter", "module", "buffer"):
+                hook = getattr(registration, "register_module_"+kind+"_registration_hook", None)
+                if hook is not None:self.handles.append(hook(self._registration))
         try:
             from torch.utils._python_dispatch import TorchDispatchMode
         except ImportError:

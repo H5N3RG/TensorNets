@@ -75,3 +75,18 @@
 .graph-top-tools .pill[hidden],.graph-run-controls button[hidden],#python-stop[hidden]{display:none!important}
 
 #python-run{display:inline-flex;align-items:center;gap:4px}
+
+/* Source expressions are editable projections, never executable node records. */
+#python-source-controls{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#python-source-controls[hidden]{display:none}
+#python-projection-query{max-width:145px;font-size:11px;min-height:28px;padding:4px 6px}
+#python-source-controls button{min-height:28px;padding:3px 8px}
+.graph-source-fields{display:grid;gap:9px;margin:9px 0}
+.graph-source-field{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:6px;min-width:0}
+.graph-source-field label{min-width:0;font-size:11px;font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.graph-source-field input,.graph-source-field textarea{width:100%;min-width:0;font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap;padding:6px;resize:vertical;box-sizing:border-box}
+.graph-source-field button{font-size:11px;justify-self:end;padding:6px 8px}.graph-source-field>span{grid-column:1/-1}
+.graph-source-fields p{margin:0;overflow-wrap:anywhere}
+.graph-source-link{font-size:11px;margin:4px 0;padding:5px 8px;white-space:normal;text-align:left}
+.graph-source-location{font:11px ui-monospace,monospace;overflow-wrap:anywhere}
+.graph-source-kind{color:var(--accent)}

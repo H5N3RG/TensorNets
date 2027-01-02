@@ -5,7 +5,7 @@ from nodetorch import metric
 
 torch.manual_seed(42)
 device="cuda" if torch.cuda.is_available() else "cpu"
-model=nn.Sequential(nn.Linear(4,16),nn.GELU(),nn.Linear(16,2)).to(device)
+model=nn.Sequential(nn.Linear(4,16,bias=True),nn.GELU(),nn.Linear(16,2)).to(device)
 optimizer=torch.optim.AdamW(model.parameters(),lr=0.01)
 for step in range(20):
     x=torch.randn(32,4,device=device)

@@ -127,6 +127,7 @@ def test_browser_code_editor_live_trace_and_exact_review(workspace):
         try:
             page=browser.new_page(viewport={"width":1550,"height":920})
             errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+            page.on("dialog",lambda d:d.accept())
             page.add_init_script("localStorage.setItem('tn','test-python-workflow-token')")
             def serve(route):
                 u=urlparse(route.request.url)
@@ -150,6 +151,30 @@ def test_browser_code_editor_live_trace_and_exact_review(workspace):
             assert "import torch" in page.locator("#python-source").input_value()
             page.locator("#python-editor-close").click()
             expect(page.locator("#python-editor")).to_have_attribute("aria-hidden", "true")
+            # No execution is necessary to project ordinary source.
+            original=client.get("/api/workflows",headers=hdr).json["project"]
+            page.locator("#python-mode").select_option("source")
+            page.locator("#python-projection-query").fill("AdamW")
+            optimizer=page.locator("#python-nodes .graph-node").filter(has_text="torch.optim.AdamW")
+            expect(optimizer).to_have_count(1,timeout=5000)
+            optimizer.locator(".graph-node-summary").click()
+            detail=page.locator("#python-detail")
+            expect(detail.get_by_role("textbox",name="lr",exact=True)).to_have_value("0.01")
+            detail.get_by_role("textbox",name="lr",exact=True).fill("0.02")
+            detail.locator(".graph-source-field").filter(has=page.get_by_role("textbox",name="lr",exact=True)).get_by_role("button",name="Apply").click()
+            expect(page.locator("#graph-status")).to_contain_text("Python source updated",timeout=5000)
+            q=client.get("/api/workflows",headers=hdr).json["project"]
+            assert q["files"]["main.py"]==original["files"]["main.py"].replace("lr=0.01","lr=0.02")
+            page.locator("#python-editor-toggle").click()
+            expect(page.locator("#python-source")).to_have_value(q["files"]["main.py"])
+            edited=q["files"]["main.py"].replace("lr=0.02","lr=0.03")
+            page.locator("#python-source").fill(edited)
+            page.locator("#python-save").click()
+            expect(page.locator("#python-source-state")).to_contain_text("Saved revision")
+            page.locator("#python-editor-close").click()
+            optimizer.locator(".graph-node-summary").click()
+            expect(detail.get_by_role("textbox",name="lr",exact=True)).to_have_value("0.03")
+            page.locator("#python-mode").select_option("modules")
             page.locator("#python-preflight").click()
             expect(page.locator("#python-preflight-message")).to_contain_text("Syntax valid")
             page.locator("#python-preflight-close").click()
@@ -172,11 +197,13 @@ def test_browser_code_editor_live_trace_and_exact_review(workspace):
             first.locator(".graph-node-summary").click()
             expect(page.locator("#python-detail")).to_be_visible()
             expect(page.locator("#python-detail")).to_contain_text("Direct parameters")
+            expect(page.locator("#python-detail")).to_contain_text("Observed constructor")
+            expect(page.locator("#python-detail")).to_contain_text("Edit Python source")
             first.locator(".graph-node-toggle").click()
             expect(first).to_have_class(re.compile(r"expanded"))
             expect(page.locator("#python-detail")).to_be_hidden()
             first.locator(".graph-node-toggle").click()
-            page.locator("#python-detail button").click()
+            page.get_by_role("button",name="Close node details").click()
             before=page.locator("#python-surface").evaluate("e=>e.style.transform")
             box=page.locator("#python-canvas").bounding_box()
             page.mouse.move(box["x"]+box["width"]-50,box["y"]+box["height"]-160)
@@ -216,6 +243,30 @@ def test_browser_code_editor_live_trace_and_exact_review(workspace):
             page.locator("#python-nodes .graph-node").first.locator(".graph-node-summary").click()
             expect(page.locator("#python-detail")).to_be_visible()
             expect(page.locator("#python-detail")).to_contain_text("Host dispatch time")
+            # Edit a constructor on the actual observed module, not a surrogate node.
+            page.locator("#python-mode").select_option("modules")
+            page.locator("#python-fit").click()
+            linear=page.locator("#python-nodes .graph-node").filter(has_text="Linear · 0")
+            expect(linear).to_have_count(1)
+            linear.locator(".graph-node-summary").click()
+            expect(detail.get_by_role("textbox",name="in_features",exact=True)).to_have_value("4")
+            expect(detail.get_by_role("textbox",name="bias",exact=True)).to_have_value("True")
+            if os.environ.get("TNS_BIDIR_SCREENSHOT"):
+                page.locator("#python-editor-toggle").click()
+                page.wait_for_timeout(250)
+                page.screenshot(path=os.environ["TNS_BIDIR_SCREENSHOT"])
+                page.locator("#python-editor-close").click()
+            detail.get_by_role("textbox",name="bias",exact=True).fill("False")
+            detail.locator(".graph-source-field").filter(has=page.get_by_role("textbox",name="bias",exact=True)).get_by_role("button",name="Apply").click()
+            expect(page.locator("#graph-status")).to_contain_text("Python source updated")
+            expect(detail).to_contain_text("different source revision")
+            assert "nn.Linear(4,16,bias=False)" in client.get("/api/workflows",headers=hdr).json["project"]["files"]["main.py"]
+            page.locator("#python-run").click()
+            expect(page.locator("#python-review-source")).to_contain_text("nn.Linear(4,16,bias=False)")
+            page.locator("#python-review-confirm").click()
+            expect(page.locator("#python-live")).to_contain_text("completed",timeout=20000)
+            latest=workflows._recent()[0]
+            assert next(m for m in workflows.trace(latest["event_id"])["modules"] if m["class"]=="Linear")["parameters"]==64
             # Agent/API edits refresh a clean editor, but never overwrite an unsaved draft.
             p=client.get("/api/workflows",headers=hdr).json["project"]
             edited=p["files"]["main.py"]+"\n# Agent supplied comment\n"
@@ -295,3 +346,84 @@ def test_copied_install_retires_only_old_application_sources(tmp_path):
     assert (dst/".tensornets"/"retired_source"/"server_graph_runtime.py").read_text()=="old graph runtime"
     assert (dst/"training_data"/"keep.txt").read_text()=="user corpus"
     assert (dst/"custom_nodes"/"keep.py").read_text()=="user source"
+
+
+def test_source_projection_lossless_and_not_a_language():
+    from nodetorch_source import Projection
+    source = (
+        "# Grüße and formatting\r\n"
+        "learning_rate = 0.01  # comment\r\n"
+        "def train(*, steps=20):\r\n"
+        "    a = custom('💡', lr=learning_rate); b = custom(3, lr=0.1)\r\n"
+        "    return a, b\r\n"
+        "raise RuntimeError('must never execute in projection')\r\n"
+    )
+    p=Projection(source)
+    calls=[r for r in p.rows if r["name"]=="custom"]
+    assert len(calls)==2 and calls[0]["id"]!=calls[1]["id"]
+    assert p.replace(calls[1]["id"],"kw:0","0.1","0.002")==source.replace("lr=0.1","lr=0.002")
+    assert p.replace(calls[0]["id"],"kw:0","learning_rate","learning_rate * 2")==source.replace("lr=learning_rate","lr=learning_rate * 2")
+    assign=next(r for r in p.rows if r["name"]=="learning_rate")
+    assert p.replace(assign["id"],"value","0.01","0.03")==source.replace("0.01","0.03")
+    defaults=next(r for r in p.rows if r["kind"]=="defaults")
+    assert p.replace(defaults["id"],"kwdefault:0","20","25")==source.replace("steps=20","steps=25")
+    with pytest.raises(ValueError):p.replace(calls[0]["id"],"kw:0","wrong","0.2")
+    with pytest.raises(ValueError):p.replace(calls[0]["id"],"kw:0","learning_rate","0.2); print('oops')")
+    with pytest.raises(ValueError):p.replace(calls[0]["id"],"kw:0","learning_rate","0.2, extra=5")
+    # Arbitrary expressions remain Python, even where precedence needs fixing.
+    assert p.replace(calls[0]["id"],"callable","custom","lambda *a, **k: 1")==source.replace("custom('💡'","(lambda *a, **k: 1)('💡'")
+    assert Projection("x=1\ry=2\r").rows[1]["line"]==2
+
+
+def test_projection_api_real_bidirectional_training(workspace):
+    client,hdr=workspace
+    code=(
+        "import torch\nfrom torch import nn\nfrom nodetorch import metric\n"
+        "# keep this exact\n"
+        "torch.manual_seed(7)\n"
+        "model = nn.Linear(3, 2)\n"
+        "opt = torch.optim.AdamW(model.parameters(), lr=0.01)  # rationale\n"
+        "for step in range(2):\n"
+        "    opt.zero_grad()\n"
+        "    y = model(torch.ones(1, 3)).square().mean()\n"
+        "    y.backward(); opt.step()\n"
+        "    metric(loss=y.item(), lr=opt.param_groups[0]['lr'])\n"
+    )
+    p=create(client,hdr,code)
+    path="/api/workflows"
+    def project(p,**params):
+        return client.get(path,headers=hdr,query_string={"view":"projection","id":p["id"],"revision":p["revision"],**params}).json
+    def run(p):
+        response=client.post(path,headers=hdr,json={"action":"run","id":p["id"],"revision":p["revision"]})
+        assert response.status_code==200,response.data
+        eid=response.json["event_id"]
+        assert client.post("/api/operator/workflow-approval",headers=hdr,json={"event_id":eid,"revision":p["revision"],"approve":True}).status_code==200
+        assert wait(eid)["status"]=="completed"
+        return eid,workflows.trace(eid)
+    rows=project(p)["nodes"]
+    optimizer=next(r for r in rows if r["name"]=="torch.optim.AdamW")
+    field=next(f for f in optimizer["fields"] if f["label"]=="lr")
+    assert field["source"]=="0.01"
+    eid,t=run(p)
+    assert t["metrics"]["lr"][-1][1]==0.01
+    linear=next(r for r in t["modules"] if r["class"]=="Linear")
+    ref=linear["constructor_source"]
+    assert ref["sha256"]==project(p)["sha256"]
+    assert project(p,node=ref["node"])["nodes"][0]["name"]=="nn.Linear"
+    assert any(o.get("invocation_source") for o in t["operations"])
+    edit={"action":"edit_expression","id":p["id"],"revision":p["revision"],"file":"main.py","node":optimizer["id"],
+          "field":field["id"],"before":"0.01","expression":"0.025"}
+    q=client.post(path,headers=hdr,json=edit).json["project"]
+    assert q["files"]["main.py"]==code.replace("0.01","0.025")
+    assert p["revision"]!=q["revision"]
+    assert client.post(path,headers=hdr,json=edit).status_code==400
+    assert client.get(path,headers=hdr,query_string={"view":"projection","id":p["id"],"revision":p["revision"]}).status_code==400
+    # Saved editor / agent changes flow back into the projection, not a second schema.
+    q=client.post(path,headers=hdr,json={"action":"save","id":q["id"],"revision":q["revision"],"file":"main.py",
+        "source":q["files"]["main.py"].replace("0.025","0.04")}).json["project"]
+    assert next(f for r in project(q,query="AdamW")["nodes"] for f in r["fields"] if f["label"]=="lr")["source"]=="0.04"
+    _,t2=run(q)
+    assert t2["metrics"]["lr"][-1][1]==0.04
+    assert t2["metrics"]["loss"][-1][1]!=t["metrics"]["loss"][-1][1]
+    assert workflows.trace(eid)["metrics"]["lr"][-1][1]==0.01
+    assert workflows._read_sources(workflows._event_folder(eid)/"source")["main.py"]==code

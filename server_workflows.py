@@ -25,6 +25,7 @@ from flask import request, send_file
 
 import eventlog
 import job_events
+from nodetorch_source import Projection, PAGE_SIZE
 import server_auth
 import server_state as state
 from corpus_builder import atomic_json
@@ -91,7 +92,7 @@ def _read_sources(folder):
         rel=_filename(p.relative_to(folder).as_posix())
         size+=p.stat().st_size
         if size>_MAX_SOURCE or len(files)>=_MAX_FILES:raise ValueError("Project exceeds source size/file limit")
-        files[rel]=p.read_text(encoding="utf-8")
+        files[rel]=p.read_bytes().decode("utf-8")
     return files
 
 
@@ -105,7 +106,7 @@ def _write_source(folder,name,text):
     if p.is_symlink() or any(a.is_symlink() for a in p.parents if a==folder or folder in a.parents):raise ValueError("Project path is a symlink")
     p.parent.mkdir(parents=True,exist_ok=True)
     tmp=p.with_name(p.name+"."+secrets.token_hex(6)+".tmp")
-    tmp.write_text(text,encoding="utf-8")
+    tmp.write_bytes(text.encode("utf-8"))
     os.chmod(tmp,0o600)
     os.replace(tmp,p)
 
@@ -379,6 +380,20 @@ def api():
                     if path.is_symlink() or base.resolve() not in path.resolve().parents:raise ValueError("Invalid execution output")
                     return send_file(path,as_attachment=True,download_name=path.name,max_age=0)
                 p=_project(doc,request.args.get("id"))
+                if view=="projection":
+                    name=_filename(request.args.get("file","main.py"))
+                    if name not in p["files"]:raise ValueError("Unknown Python file")
+                    if request.args.get("revision")!=p["revision"]:raise ValueError("Project changed; reload exact revision")
+                    offset=int(request.args.get("offset",0))
+                    query=request.args.get("query","")
+                    if offset<0 or len(query)>200:raise ValueError("Invalid projection page")
+                    try:
+                        result=Projection(p["files"][name]).page(query=query,offset=offset,node=request.args.get("node"))
+                    except (SyntaxError,RecursionError) as ex:
+                        return server_auth.json_response({"revision":p["revision"],"file":name,"nodes":[],"total":0,
+                            "offset":0,"limit":PAGE_SIZE,"error":"Cannot project this source: "+str(ex)[:200]})
+                    return server_auth.json_response({**result,"revision":p["revision"],"file":name,
+                        "sha256":hashlib.sha256(p["files"][name].encode()).hexdigest()})
                 if view=="export":
                     stream=io.BytesIO()
                     with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as z:
@@ -410,6 +425,18 @@ def api():
             if action=="clone":
                 wid=_create(doc,body.get("name"),p["files"])
                 return server_auth.json_response({"project":_project(doc,wid)})
+            if action=="edit_expression":
+                filename=_filename(body.get("file"))
+                if filename not in p["files"]:raise ValueError("Unknown Python file")
+                try:
+                    source=Projection(p["files"][filename]).replace(body.get("node"),body.get("field"),
+                                                                     body.get("before"),body.get("expression"))
+                except (SyntaxError,RecursionError) as ex:
+                    raise ValueError("Cannot project this source; edit Python directly") from ex
+                files={**p["files"],filename:source}
+                if sum(len(s.encode()) for s in files.values())>_MAX_SOURCE:raise ValueError("Project exceeds source size limit")
+                if source!=p["files"][filename]:_write_source(_project_folder(p["id"]),filename,source)
+                return server_auth.json_response({"project":_project(doc,p["id"])})
             if action=="save":
                 filename=_filename(body.get("file"));source=body.get("source")
                 if not isinstance(source,str) or "\x00" in source:raise ValueError("Source must be Python text")

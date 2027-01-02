@@ -6,11 +6,11 @@ Python is the executable workflow. A project consists of ordinary .py files
 with a main.py entry point. Project selection and names are persistent metadata,
 not model architecture or execution contracts. A SHA-256 over the source-file
 map identifies the exact revision. Preflight compiles Python syntax only.
-No graph compiler, typed port registry, custom node manifest or reverse
-conversion from a graph into Python is part of the execution path.
+No graph compiler, typed port registry, custom node manifest or secondary
+executable representation of Python is part of the execution path.
 
 ```
-Python source editor / Agent / CLI
+Python source editor / Agent / CLI / source-bound visual fields
                   │ authenticated revisioned file operations
                   ▼
         server_workflows.py
@@ -22,7 +22,7 @@ Python source editor / Agent / CLI
                   │
         nodetorch.py observational hooks / sampled dispatch
                   ▼
-        trace snapshots → read-only browser viewport
+        trace snapshots → browser viewport / verified source links
         process exit → durable job event → jobs / agent wake
 ```
 
@@ -38,10 +38,42 @@ parameters and tensor shapes; a bounded eager dispatcher sample records
 operator names, input/output metadata and actual dependencies between
 observed tensor objects. Parameter gradient hooks record metadata without
 altering gradient values. A snapshot is an observation, not an executable
-representation of Python. The full-bleed Graph workspace is a visual projection: its movable cards, expanded observations, pan/zoom, minimap and observed workflow previews are local presentation state, never execution inputs. Python source lives in the sidebar editor. It does not claim complete tracing of arbitrary
+representation of Python. The full-bleed Graph workspace is a visual projection: its movable cards, pan/zoom, minimap and observed workflow previews are local presentation state, never execution inputs. Python source lives in the sidebar editor and can be changed through explicit source-bound visual fields. It does not claim complete tracing of arbitrary
 Python, compiled kernels, concurrent threads, unobserved aliases or other
 processes. Host wall timing is not GPU execution time. No tensor values,
 activations, model weights or dataset contents are sent in the trace by default.
+
+## Source projection and round-trip editing
+
+`nodetorch_source.py` projects standard Python AST call expressions,
+assignments and function defaults. It does not import, evaluate or execute
+the project. The source view presents lexical nesting, never fabricated
+runtime edges. Each field identifies an expression by an AST source span
+within one SHA-256 source revision and one project file. Fields contain the
+original expression text, including dynamic expressions; the renderer never
+claims a runtime value is an independently editable configuration variable.
+
+The reverse mapping re-resolves the node and field against the saved source
+using the same project revision, checks the old expression, splices its
+UTF-8 byte range, parses and compiles the result, and compares the entire AST
+against the intended single-expression substitution. Parentheses are added
+only if needed to preserve the surrounding AST. Bytes outside the replaced
+expression, including comments and formatting, are not regenerated. An exact
+revision mismatch, ambiguous or invalid expression edit is rejected.
+This is source synchronization, not code execution. The existing editor,
+CLI and agent continue to operate on the same plain Python files.
+
+The runtime observer associates sampled Python invocation positions using
+CPython bytecode source positions and exact call spans. PyTorch module
+registration hooks also recover direct constructor call locations where
+available; a module's Python initializer can provide positional argument
+names. Links identify the original file and content digest and are only
+writable against the same project revision. Indirect invocations are labeled
+as such, and inaccessible constructor origins are not invented. This is
+best-effort provenance, not full Python tracing, and does not instrument
+foreign threads, compiled graphs or arbitrary dynamically generated code.
+The immutable running source snapshot is never modified. The new revision
+must undergo the normal explicit execution review.
 
 ## Operator trust
 
@@ -99,7 +131,8 @@ automatically launch jobs.
 
 - nodetorch.py / nodetorch_runner.py: independent PyTorch observer and entrypoint.
 - server_workflows.py: Python file revision store, approval, subprocess and trace API.
-- assets/nodetorch.js / nodetorch.css: source editing and read-only runtime view.
+- nodetorch_source.py: inert Python expression projection, exact source spans and checked reverse patching.
+- assets/nodetorch.js / nodetorch.css: source editor, editable projection and runtime observations.
 - agent_tns.py / server_agent.py / agent_job_wake.py: shared tool grammar,
   operator boundary and exact durable event feedback.
 - server_training.py / server_posttraining.py / torch_optim.py / node.py:
